@@ -13,7 +13,7 @@ test('part number plus title becomes one noninteractive label before the actual 
   const {readingGroup,readGroupLabel}=helpers();
   const blocks=[heading('part',1,'I','I'),heading('desc',2,'Part title','分部标题'),heading('chapter',1,'1 Chapter','第一章'),heading('section',2),body];
   assert.equal(readingGroup(blocks,0),2);
-  assert.equal(readingGroup(blocks,2),0);
+  assert.equal(readingGroup(blocks,2),1);
   assert.equal(readingGroup(blocks,3),0);
   const row=readGroupLabel(blocks[0],blocks[1],false);
   assert.equal(row.tag,'div');
@@ -25,14 +25,14 @@ test('part number plus title becomes one noninteractive label before the actual 
   assert.equal(row.onclick,undefined);
   assert.equal(row.tabIndex,undefined);
 });
-test('nested or older equal-level heading-only sections are labels, but real content and chapter roots still work',()=>{
+test('consecutive headings become labels across levels until content begins',()=>{
   const {readingGroup}=helpers();
   assert.equal(readingGroup([heading('section',2),heading('child',3),body],0),1);
   assert.equal(readingGroup([heading('section',2),heading('child',2),body],0),1);
   for(const kind of ['paragraph','quote','figure','list','table','caption','note','gap']){
     assert.equal(readingGroup([heading('section',2),{...body,kind},heading('child',3)],0),0);
   }
-  assert.equal(readingGroup([heading('chapter',1),heading('section',2),body],0),0);
-  assert.equal(readingGroup([heading('section',2),heading('chapter',1),body],0),0);
-  assert.equal(readingGroup([heading('part',1,'I'),heading('title',2),body,heading('chapter',1,'1 Chapter')],0),0);
+  assert.equal(readingGroup([heading('chapter',1),heading('section',2),body],0),1);
+  assert.equal(readingGroup([heading('section',2),heading('chapter',1),body],0),1);
+  assert.equal(readingGroup([heading('part',1,'I'),heading('title',2),body,heading('chapter',1,'1 Chapter')],0),1);
 });

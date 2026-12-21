@@ -484,9 +484,9 @@ body[data-view=pure] #page{max-width:806px;width:100%;padding:34px 42px 72px}
 .numbered .passage{padding-top:11px}
 .numbered .passage::before{position:absolute;top:0;left:0;content:attr(data-id);color:#a3a8a2;font:10px/1.16 system-ui;letter-spacing:.02em}
 /* Structural titles label the group, without a selectable comparison row. */
-.reading-group-label{position:relative;display:flex;align-items:center;gap:.8em;margin:1.3em 0 .9em;scroll-margin-top:10px;color:#626d62;background:var(--paper);font:500 .76em/1.5 var(--ui);overflow-wrap:anywhere}
+.reading-group-label{position:relative;display:flex;justify-content:center;align-items:center;gap:1em;margin:1.6em 0 1em;scroll-margin-top:10px;color:#808780;font:500 14px/1.6 var(--ui);letter-spacing:.06em;text-align:center;overflow-wrap:anywhere;cursor:default}
 .reading-group-label span{min-width:0}
-.reading-group-label::after{content:"";flex:1 0 1em;border-top:1px dashed var(--line)}
+.reading-group-label::before,.reading-group-label::after{content:"";flex:0 1 3em;border-top:1px solid var(--line)}
 .read-cell{margin:0;white-space:pre-wrap}
 h2.read-cell{font-size:1.34em;line-height:1.58}
 blockquote.read-cell{padding-left:1em;border-left:2px solid #bdccbf;font-size:.95em}

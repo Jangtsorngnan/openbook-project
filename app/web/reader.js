@@ -394,7 +394,7 @@ const Reader=(() => {
     const level=+a.level||1, next=+b.level||1;
     if(level===1&&next===2&&c?.kind==='heading'&&(+c.level||1)===1&&
       isPartMarker(a.text)&&/^\d+(?:\s|[.、:：])/.test(String(c.text||'').trim()))return 2;
-    return level>1&&next>=level?1:0;
+    return 1;
   }
   function readGroupLabel(block, title, source) {
     const row=document.createElement('div');
@@ -402,7 +402,7 @@ const Reader=(() => {
     row.dataset.id=block.id;
     if(title)row.dataset.groupAlias=title.id;
     row.setAttribute('role','heading');
-    row.setAttribute('aria-level',String(title?2:Math.min(6,Math.max(2,+block.level||2))));
+    row.setAttribute('aria-level',String(title?2:Math.min(6,Math.max(1,+block.level||1))));
     const textOf=b=>String((source?b.text:b.translated||b.text)||'').trim();
     let label=textOf(block);
     if(title){
@@ -415,6 +415,18 @@ const Reader=(() => {
     row.appendChild(text);
     return row;
   }
+  function* chapterItems(ch) {
+    for (let i = 0; i < ch.blocks.length; i++) {
+      const block = ch.blocks[i];
+      const size = readingGroup(ch.blocks, i);
+      const subtitle = size === 2 ? ch.blocks[++i] : null;
+      yield {block, structural: size > 0, subtitle};
+    }
+  }
+  function groupLabel(ch, block, subtitle) {
+    const current = b => b && ({...b, translated: ch.workMap?.[b.id] || b.translated});
+    return readGroupLabel(current(block), current(subtitle), state.primary === 'en');
+  }
   function renderReading(ch){
     const f=document.createDocumentFragment();
     $('#code').textContent=state.book.name;
@@ -422,11 +434,9 @@ const Reader=(() => {
     $('#version').textContent='译文 · '+state.book.edition;
     activeRead=null;quickBar.hidden=copyBar.hidden=true;
     state.wsRows.clear();wsList.replaceChildren();
-    for(let i=0;i<ch.blocks.length;i++){
-      const b=ch.blocks[i], size=readingGroup(ch.blocks,i);
-      if(size){
-        f.appendChild(readGroupLabel(b,size===2?ch.blocks[i+1]:null,state.primary==='en'));
-        i+=size-1;
+    for (const {block: b, structural, subtitle} of chapterItems(ch)) {
+      if (structural) {
+        f.appendChild(groupLabel(ch, b, subtitle));
         continue;
       }
       if(b.kind==='figure'){f.appendChild(makeFigure(b));continue}
@@ -940,7 +950,12 @@ const Reader=(() => {
     $('#page').classList.toggle('is-index', /索引/.test(ch.title || ''));
     const frag = document.createDocumentFragment();
     let prevPartNum = false;
-    for (const b of ch.blocks) {
+    for (const {block: b, structural, subtitle} of chapterItems(ch)) {
+      if (structural) {
+        frag.appendChild(groupLabel(ch, b, subtitle));
+        prevPartNum = false;
+        continue;
+      }
       if (b.kind === 'figure') {
         frag.appendChild(makeFigure(b));
         prevPartNum = false;
@@ -1049,7 +1064,8 @@ const Reader=(() => {
   function renderWorkspace(ch) {
     const frag = document.createDocumentFragment();
     const rows = new Map();
-    for (const b of ch.blocks) {
+    for (const {block: b, structural} of chapterItems(ch)) {
+      if (structural) continue;
       const row = document.createElement('div');
       row.className = 'ws-row';
       row.dataset.id = b.id;
@@ -1481,6 +1497,9 @@ const Reader=(() => {
     if (ch) {
       const anchor = state.focusId ? blockEl(state.focusId) : null;
       const beforeTop = anchor ? anchor.getBoundingClientRect().top : null;
+      for (const row of content.querySelectorAll('.reading-group-label')) {
+        row.replaceWith(groupLabel(ch, state.blockById.get(row.dataset.id), state.blockById.get(row.dataset.groupAlias)));
+      }
       state.suppressAutoFocusUntil = performance.now() + 300;
       content.querySelectorAll('.blk').forEach(paintBlock);
       content.querySelectorAll('.blk-note').forEach(el => paintInlineNote(el, displayOf(el.dataset.parent)));
