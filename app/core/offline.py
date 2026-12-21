@@ -8,6 +8,8 @@ from urllib.parse import quote
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
+from core.discovery import public_discovery, reader_metadata
+
 # Offline storage is optional and device-local. Limit memory and disk per book.
 MAX_FILE = 32 * 1024 * 1024
 MAX_BOOK = 160 * 1024 * 1024
@@ -40,7 +42,7 @@ def book_manifest(folder, meta, chapters, cover):
         files[path] = {"sha256": hashlib.sha256(body).hexdigest(), "bytes": size}
 
     cover_path = cover(folder)
-    add(prefix, meta)
+    add(prefix, reader_metadata(meta))
     for entry in meta["toc"]:
         cid = entry["id"]
         rows, _, translation = chapters(folder, meta, cid)
@@ -54,4 +56,4 @@ def book_manifest(folder, meta, chapters, cover):
         add(prefix + "/cover", cover_path)
     revision = hashlib.sha256(JSONResponse(sorted(files.items())).body).hexdigest()
     shelf = {key: meta[key] for key in ("id", "title", "author", "edition", "public", "start", "color", "count")}
-    return {"revision": revision, "book": dict(shelf, cover=bool(cover_path)), "files": files}
+    return {"revision": revision, "book": dict(shelf, cover=bool(cover_path), **public_discovery(meta)), "files": files}

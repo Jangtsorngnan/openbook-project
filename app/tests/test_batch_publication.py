@@ -60,6 +60,87 @@ class BatchPublication(unittest.TestCase):
         (data/"资源/封面.png").write_bytes(PNG)
         return dict(book_id=name,path=name,edition="V1",chapters=["C001"])
 
+    def test_catalog_public_fields_and_private_tags_isolation(self):
+        first = self.book("catalog-a")
+        second = self.book("catalog-b")
+        third = self.book("catalog-c")
+        dump(self.dir/"catalog-a/数据/项目.json",{
+            "title":"第一本","author":"甲作者","public_tags":[" 文学 ","文学","翻译"],"public_source":"校订者提供的期刊资料",
+            "private_tags":["不可公开"],"source":"内部来源",
+        })
+        dump(self.dir/"catalog-b/数据/项目.json",{
+            "title":"第二本","author":"乙作者","public_tags":["历史"],
+        })
+        dump(self.dir/"catalog-c/数据/项目.json",{
+            "title":"第三本","author":"丙作者","public_tags":["文学"],"public_source":"另一来源",
+        })
+        rows = self.batch([first,second,third],"--apply")
+        first_id, second_id, third_id = (row["id"] for row in rows)
+        for row in rows:
+            key = row["id"]
+            path = self.store/"books"/key/"book.json"
+            data = json.loads(path.read_text())
+            data["public"] = key in {first_id,third_id}
+            data["private_tags"] = ["不可公开"]
+            dump(path,data)
+        with self.site():
+            from urllib.request import urlopen
+            def fetch(route):
+                with urlopen(self.base+route) as response:
+                    return json.load(response)
+            listing = fetch("/api/books")
+            self.assertEqual([book["id"] for book in listing["books"]],[first_id,third_id])
+            detail = fetch("/api/book/"+first_id)
+            offline = fetch("/api/offline/book/"+first_id)
+            for book in [listing["books"][0],detail,offline["book"]]:
+                self.assertEqual(book["author"],"甲作者")
+                self.assertEqual(book["public_tags"],["文学","翻译"])
+                self.assertEqual(book["public_source"],"校订者提供的期刊资料")
+                self.assertNotIn("private_tags",book)
+                self.assertNotIn("source",book)
+            with self.assertRaises(urllib.error.HTTPError) as private:
+                fetch("/api/offline/book/"+second_id)
+            self.assertEqual(private.exception.code,404)
+            if os.environ.get("OPENBOOK_BROWSER_TESTS")!="1":
+                return
+            from playwright.sync_api import expect, sync_playwright
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(executable_path=os.getenv("CHROMIUM"),args=["--no-sandbox"])
+                context=browser.new_context(viewport={"width":390,"height":800})
+                page=context.new_page()
+                page.goto(self.base)
+                cards=page.locator("#grid .card")
+                card=cards.filter(has_text="第一本")
+                expect(cards).to_have_count(2)
+                expect(card.get_by_text("文学",exact=True)).to_be_visible()
+                expect(card.get_by_text("来源：校订者提供的期刊资料")).to_be_visible()
+                page.locator("#subject").select_option("文学")
+                page.get_by_text("更多筛选",exact=True).click()
+                page.locator("#author").select_option("甲作者")
+                expect(cards).to_have_count(1)
+                page.locator("#source").select_option("另一来源")
+                expect(cards).to_have_count(0)
+                page.locator("#source").select_option("校订者提供的期刊资料")
+                expect(cards).to_have_count(1)
+                page.locator("#search").fill("甲作者 翻译 期刊资料")
+                expect(card).to_have_count(1)
+                page.locator("#search").fill("乙作者")
+                expect(page.get_by_text("没有符合条件的图书")).to_be_visible()
+                page.locator("#search").fill("")
+                card.locator("summary").click()
+                card.locator(".personal-tags input").fill("我的书架")
+                card.get_by_role("button",name="保存",exact=True).click()
+                page.reload()
+                page.locator("#search").fill("我的书架")
+                expect(card).to_have_count(1)
+                expect(card.locator("summary")).to_have_text("私人标签：我的书架")
+                other=browser.new_page()
+                other.goto(self.base)
+                other.locator("#search").fill("我的书架")
+                expect(other.get_by_text("没有符合条件的图书")).to_be_visible()
+                self.assertNotIn("我的书架",json.dumps(fetch("/api/books"),ensure_ascii=False))
+                browser.close()
+
     @contextmanager
     def site(self):
         with socket.socket() as listener:

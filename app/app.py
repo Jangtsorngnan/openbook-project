@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from core.chapter import validate_chapter
+from core.discovery import public_discovery, reader_metadata
 from core.policy import allowed
 
 ROOT = Path(__file__).resolve().parent
@@ -169,7 +170,8 @@ def summary(folder, edition=None):
     return dict(id=key,title=str(info.get("title") or folder.name),author=str(info.get("author") or ""),
                 edition=selected,editions=sorted(ranks,key=ranks.get,reverse=True),local=not DIRECT,
                 public=DIRECT,start=info.get("start") if isinstance(info.get("start"),str) and info["start"] in stems else files[0].stem,
-                color=int(key[1:],16)%4,count=len(files),cover=bool(cover_file(folder)))
+                color=int(key[1:],16)%4,count=len(files),cover=bool(cover_file(folder)),
+                **public_discovery(info))
 
 
 def version_chain(data,edition):
@@ -374,15 +376,20 @@ def books(req: Request):
     for path in sorted(BOOKS.glob("*/book.json")):
         if path.parent.name.startswith(".") or path.parent.is_symlink():
             continue
-        book = load(path)
-        if admin or book["public"]:
-            items.append(dict({k:book[k] for k in ("id","title","author","edition","public","start","color","count")},cover=bool(cover_file(path.parent))))
+        try:
+            book = load(path)
+            if not isinstance(book, dict) or (not admin and book.get("public") is not True):
+                continue
+            summary_fields = {k:book[k] for k in ("id","title","author","edition","public","start","color","count")}
+            items.append(dict(summary_fields, cover=bool(cover_file(path.parent)), **public_discovery(book)))
+        except (OSError, ValueError, KeyError):
+            continue
     return {"admin": admin, "books": items}
 
 
 @app.get("/api/book/{key}")
 def book(key: str, req: Request):
-    return resolve(req, key)[1]
+    return reader_metadata(resolve(req, key)[1])
 
 
 def chapter_files(folder, meta, cid):
@@ -464,7 +471,7 @@ def visibility(key: str, body: Publication, req: Request):
         meta["public"] = body.public
         if not DIRECT:
             save(folder/"book.json", meta)
-        return meta
+        return reader_metadata(meta)
 
 
 class Edit(BaseModel):
@@ -652,15 +659,20 @@ def import_book(source, key, title, author, edition, start="", color=0, public=F
                       cover=cover_path.relative_to(source).as_posix() if cover_path else None,
                       first_chapter=dict(id=start,title=preview["title"],excerpt=excerpt),
                       warnings=warnings,status="validated" if dry_run else "imported")
+        discovery = public_discovery(project_info(source))
+        report.update(discovery)
         meta = dict(id=key,title=title,author=author,edition=edition,public=public,
-                    start=start,color=color%4,count=len(toc),toc=toc)
+                    start=start,color=color%4,count=len(toc),toc=toc,**discovery)
         if work_id:
             file_hashes = {}
             for file in sorted(folder.rglob("*")):
                 if file.is_file():
                     with file.open("rb") as handle:
                         file_hashes[file.relative_to(folder).as_posix()]=hashlib.file_digest(handle,"sha256").hexdigest()
-            fingerprint = hashlib.sha256(json.dumps([title,author,edition,start,toc,file_hashes],
+            fingerprint_input = [title,author,edition,start,toc,file_hashes]
+            if discovery:
+                fingerprint_input.append(discovery)
+            fingerprint = hashlib.sha256(json.dumps(fingerprint_input,
                                                     ensure_ascii=False,sort_keys=True).encode()).hexdigest()
             meta.update(work_id=work_id,import_digest=fingerprint)
             if final.exists():

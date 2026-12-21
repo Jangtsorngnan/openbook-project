@@ -68,3 +68,17 @@ output{min-width:50px;text-align:center;font-size:15px}
 .offline-controls{display:flex;align-items:center;gap:8px;margin-top:8px}
 .offline-controls small{font-size:11px;color:var(--muted)}
 .offline-book{font-size:12px;color:var(--green);background:transparent;border:1px solid currentColor;border-radius:5px;padding:4px 7px}
+
+#subject-filter{display:flex;align-items:center;gap:.45rem;margin:.25rem 0 .8rem}
+#subject-filter[hidden]{display:none}
+.subject-tags{display:flex;flex-wrap:wrap;gap:.3rem;list-style:none;margin:.45rem 0;padding:0}
+.subject-tags li{border:1px solid currentColor;border-radius:1rem;padding:.1rem .48rem;font-size:.78rem;overflow-wrap:anywhere}
+.book-origin,.personal-tags{display:block;margin:.42rem 0;font-size:.8rem;overflow-wrap:anywhere}
+.personal-tags summary{cursor:pointer}
+.personal-tags label,.personal-tags input{display:block;width:100%}
+.personal-tags input{margin:.28rem 0;box-sizing:border-box}
+
+#extra-filters{margin:.25rem 0 .85rem}
+#extra-filters summary{cursor:pointer}
+#extra-filters label{display:inline-flex;align-items:center;gap:.35rem;margin:.35rem .8rem 0 0}
+#extra-filters select{max-width:min(65vw,18rem)}
