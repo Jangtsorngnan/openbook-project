@@ -292,7 +292,7 @@ const Reader=(() => {
     return views.includes(v)?v:small.matches?'pure':admin?'desk':'parallel';
   };
   const getFocus=()=>view==='desk'?state.focusId:activeRead;
-  const entry=id=>id&&[...content.children].find(el=>el.dataset.id===id);
+  const entry=id=>id&&[...content.children].find(el=>el.dataset.id===id||el.dataset.groupAlias===id);
   const asReader=()=>view!=='desk';
   const pairMode=()=>view==='parallel';
   const setPref=(k,v)=>rememberPref(k,String(v));
@@ -379,6 +379,35 @@ const Reader=(() => {
     setRichText(el,text||(fallback?b.text:'—'));
     return el;
   }
+  // A heading with no block of its own is structural. Same-level headings
+  // are also used for a section and its first subsection in older books.
+  function readingGroup(blocks, i) {
+    const a=blocks[i], b=blocks[i+1], c=blocks[i+2];
+    if(a?.kind!=='heading'||b?.kind!=='heading')return 0;
+    const level=+a.level||1, next=+b.level||1;
+    if(level===1&&next===2&&c?.kind==='heading'&&(+c.level||1)===1&&
+      isPartMarker(a.text)&&/^\d+(?:\s|[.、:：])/.test(String(c.text||'').trim()))return 2;
+    return level>1&&next>=level?1:0;
+  }
+  function readGroupLabel(block, title, source) {
+    const row=document.createElement('div');
+    row.className='reading-group-label';
+    row.dataset.id=block.id;
+    if(title)row.dataset.groupAlias=title.id;
+    row.setAttribute('role','heading');
+    row.setAttribute('aria-level',String(title?2:Math.min(6,Math.max(2,+block.level||2))));
+    const textOf=b=>String((source?b.text:b.translated||b.text)||'').trim();
+    let label=textOf(block);
+    if(title){
+      if(!source&&PART_CN[label])label='第'+PART_CN[label]+'部分';
+      const subtitle=textOf(title);
+      if(subtitle)label=label?label+'　'+subtitle:subtitle;
+    }
+    const text=document.createElement('span');
+    text.textContent=label;
+    row.appendChild(text);
+    return row;
+  }
   function renderReading(ch){
     const f=document.createDocumentFragment();
     $('#code').textContent=state.book.name;
@@ -386,7 +415,13 @@ const Reader=(() => {
     $('#version').textContent='译文 · '+state.book.edition;
     activeRead=null;quickBar.hidden=copyBar.hidden=true;
     state.wsRows.clear();wsList.replaceChildren();
-    for(const b of ch.blocks){
+    for(let i=0;i<ch.blocks.length;i++){
+      const b=ch.blocks[i], size=readingGroup(ch.blocks,i);
+      if(size){
+        f.appendChild(readGroupLabel(b,size===2?ch.blocks[i+1]:null,state.primary==='en'));
+        i+=size-1;
+        continue;
+      }
       if(b.kind==='figure'){f.appendChild(makeFigure(b));continue}
       const row=document.createElement('section');
       row.className='passage'+(pairMode()?' pair':'');
