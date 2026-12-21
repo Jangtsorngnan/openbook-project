@@ -1,0 +1,79 @@
+"""新版本以独立文件继承底本。待修段与已完成段分开记录。"""
+import hashlib
+from pathlib import Path
+from book_layout import version_dir
+from book_records import read_json
+
+
+def fingerprint(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def record(book, version):
+    version_dir(book, version)
+    path = book / "数据/参考/版本继承" / (version + ".json")
+    if not path.resolve().is_relative_to(book.resolve()):
+        raise ValueError("继承记录路径越界")
+    return path
+
+
+def pending(book, version):
+    path = record(book, version)
+    return read_json(path)["pending"] if path.exists() else {}
+
+
+def inherited(markers, bid, value):
+    return bid in markers and markers[bid] == fingerprint(value)
+
+
+def finish(book, version, keys):
+    from library import atomic, dump
+    path = record(book, version)
+    if not path.exists():
+        return
+    info = read_json(path)
+    for bid in keys:
+        info["pending"].pop(bid, None)
+    atomic(path, dump(info))
+
+
+def inherit(book, version, base, include_equal=False):
+    """新建时复制。补齐旧版时只填缺章、缺键及空值。"""
+    from library import atomic, dump
+    dest, src = version_dir(book, version), version_dir(book, base)
+    path = record(book, version)
+    if dest.resolve() == src.resolve() or path.exists():
+        raise ValueError("底本与目标相同，或该版本已有继承记录")
+    writes, markers = [], {}
+    for f in sorted(src.glob("*.json")):
+        target = dest/f.name
+        if f.is_symlink() or target.is_symlink():
+            raise ValueError("章节不能是链接")
+        parent = read_json(f)
+        existing = read_json(target) if target.exists() else {}
+        merged = dict(existing)
+        for bid, value in parent.items():
+            if not isinstance(value, str):
+                raise ValueError(f"{base}/{bid} 底稿格式错误")
+            old = existing.get(bid, "")
+            if not old.strip() or (include_equal and old == value):
+                merged[bid] = value
+                if value.strip():
+                    markers[bid] = fingerprint(value)
+        if not target.exists() or merged != existing:
+            writes.append((target, f.read_bytes() if merged == parent else dump(merged)))
+    if not markers and not writes:
+        return
+    atomic(path, dump({"base":base,"pending":markers}))
+    for target, body in writes:
+        atomic(target,body)
+
+
+if __name__ == "__main__":
+    import argparse
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("book",type=Path)
+    cli.add_argument("--version",required=True)
+    cli.add_argument("--base",required=True)
+    args=cli.parse_args()
+    inherit(args.book.resolve(), args.version, args.base)

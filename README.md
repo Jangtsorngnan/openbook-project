@@ -1,0 +1,33 @@
+<p align="center"><img src="app/web/icon.svg" width="88" height="88" alt=""></p>
+
+<h1 align="center">OpenBook Project</h1>
+<p align="center">打开一本书，读译文，随时对照原文。不满意这一句？我们一起来改。</p>
+<p align="center">
+  <a href="https://github.com/Jangtsorngnan/openbook-project/archive/refs/heads/main.zip"><strong>下载阅读器</strong></a>
+  · <a href="https://github.com/Jangtsorngnan/openbook-library">书库</a>
+  · <a href="Skill/SKILL.md">Skill</a>
+  · <a href="TODO.md">进度</a>
+</p>
+
+## 开始阅读
+
+Windows 安装 Python 3.11 或更高版本，解压后双击「启动.bat」。自带一本示例书。
+
+想读更多？把 [书库](https://github.com/Jangtsorngnan/openbook-library) 解压到程序旁边，文件夹命名为 <code>openbook-library</code>，重新启动。
+
+| 纯读 | 对照 | 工作台 |
+| --- | --- | --- |
+| 只看一种语言 | 左右读原文与译文 | 边看参照，边改译文 |
+
+## 一起完善
+
+改一句，注明书名、版本和段号。译一本，把 [Skill](Skill/SKILL.md) 交给自己的 Agent。新译本保留原段号，方便大家切换比较。
+
+[部署与管理](app/README.md) · [数据标准](Skill/数据标准.md) · [开发约定](AGENTS.md)
+
+---
+
+<p align="center">
+  <a href="https://github.com/Jangtsorngnan"><img src="docs/owner-profile.svg" width="136" alt="Jangtsorngnan"></a>
+  <img src="docs/along-profile.svg" width="136" alt="ChatGPT 阿龙">
+</p>

@@ -1,0 +1,133 @@
+'use strict';
+const $=s=>document.querySelector(s);
+function el(tag,text,cls){
+  const node=document.createElement(tag);
+  if(text!=null)node.textContent=text;
+  if(cls)node.className=cls;
+  return node;
+}
+let admin=false, library=[],ticket=0,timer;
+function pref(key){try{return localStorage.getItem(key)}catch{return null}}
+function rememberPref(key,value){try{localStorage.setItem(key,value)}catch{}}
+
+const url=(b,c)=>'#/read/'+b+'/'+c;
+function message(text){
+  $('#notice').textContent=text;$('#notice').hidden=false;
+  clearTimeout(timer);timer=setTimeout(()=>$('#notice').hidden=true,2900);
+}
+async function api(path,method='GET',data){
+  const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store'});
+  const result=await resp.json().catch(()=>({}));
+  if(!resp.ok)throw Error(typeof result.detail==='string'?result.detail:'请求失败，请刷新重试');
+  return result;
+}
+function art(index){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 240 180');svg.setAttribute('fill','none');
+  svg.setAttribute('stroke','#f3e2ba');svg.setAttribute('stroke-width','.85');
+  for(let i=0;i<18;i++){
+    const p=document.createElementNS(ns,'path'),r=70-i*3.2;
+    const shapes=[
+      'M'+(126+i*2-r)+' 89a'+r+' '+r+' 0 1 0 '+(r*2)+' 0a'+r+' '+r+' 0 1 0 '+(-r*2)+' 0',
+      'M-10 '+(65+i*5)+' Q95 '+(-25+i*3)+' 125 '+(94+i*2)+' T260 '+(32+i*7),
+      'M'+(45+i*3)+' '+(145-i*5)+' L'+(128+i*2)+' '+(15+i*3)+' L'+(212-i*4)+' '+(145-i*2)+' Z',
+      'M'+(54+i*5)+' 158V88 Q'+(54+i*5)+' '+(23+i*2)+' 124 '+(23+i*2)+' T'+(194-i*2)+' 88V158'
+    ];
+    p.setAttribute('d',shapes[index%4]);svg.append(p);
+  }
+  return svg;
+}
+let shelf='local';
+function editionOf(book){
+  const saved=pref('obl.edition.'+book.id);
+  return book.local&&book.editions?.includes(saved)?saved:book.edition;
+}
+function drawShelf(){
+  const hasLocal=library.some(b=>b.local),hasSite=library.some(b=>!b.local);
+  if(!hasLocal)shelf='site';else if(!hasSite)shelf='local';
+  $('#shelves').hidden=!(hasLocal&&hasSite);
+  for(const btn of $('#shelves').children)btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
+  const query=$('#search').value.trim().toLowerCase(),grid=$('#grid');
+  grid.replaceChildren();
+  for(const b of library){
+    if(!!b.local!==(shelf==='local'))continue;
+    if(!(b.title+b.author).toLowerCase().includes(query)) continue;
+    const card=el('section',null,'card'),a=el('a'),cover=el('div',null,'cover cloth'+b.color);
+    a.href=url(b.id,pref('obl.chapter.'+b.id)||b.start);
+    const fallback=()=>{
+      const title=el('strong',b.title);
+      const length=[...b.title].reduce((n,c)=>n+(/[^\x00-\xff]/.test(c)?1:.56),0);
+      if(length>11)title.className=length>17?'long':'medium';
+      cover.replaceChildren(title,art(b.color),el('small',b.author));
+    };
+    if(b.cover){
+      const img=el('img');img.alt=b.title;img.loading='lazy';
+      img.onerror=fallback;img.src='/api/book/'+b.id+'/cover';cover.append(img);
+    }else fallback();
+    const meta=el('div',null,'meta');
+    meta.append(el('span',b.author),el('span',b.count+' 章'));
+    if(b.local&&b.editions.length>1){
+      const select=el('select');
+      select.setAttribute('aria-label',b.title+' · 译本');
+      for(const name of b.editions)select.add(new Option(name,name));
+      select.value=editionOf(b);
+      select.onchange=()=>rememberPref('obl.edition.'+b.id,select.value);
+      meta.append(select);
+    }else meta.append(el('span',b.edition));
+    a.append(cover,el('h3',b.title));card.append(a,meta);
+    if(admin&&!b.local){
+      const btn=el('button',b.public?'下架':'上架','publish'+(b.public?'':' draft'));
+      btn.onclick=async()=>{
+        if(!confirm((b.public?'下架':'向所有访客开放')+'《'+b.title+'》的原文和 '+b.edition+' 译文？'))return;
+        try{await api('book/'+b.id,'PUT',{public:!b.public});await route()}catch(e){message(e.message)}
+      };
+      card.append(btn);
+    }
+    grid.append(card);
+  }
+  $('#amount').textContent=grid.childElementCount+' 本';
+  $('#empty').hidden=!!grid.childElementCount;
+}
+
+async function route(){
+  const current=++ticket;
+  try{
+    const state=await api('books');
+    if(current!==ticket)return;
+    admin=state.admin;library=state.books;
+    $('#account').textContent=admin?'退出管理':'管理员登录';
+    const [,kind,id,cid,jump]=location.hash.split('/');
+    const active=kind==='read' && library.find(b=>b.id===id);
+    if(!active){
+      if(!await Reader.hide())return;
+      if(kind==='read')history.replaceState(null,'','#/');
+      $('#shelf').hidden=false;document.title='OpenBook Project';drawShelf();scrollTo(0,0);return;
+    }
+    shelf=active.local?'local':'site';
+    const next=await api('book/'+id+(active.local?'?edition='+encodeURIComponent(editionOf(active)):''));
+    if(current!==ticket)return;
+    if(!next.toc.some(c=>c.id===cid)){location.replace(url(id,next.start));return}
+    if(!await Reader.show(next,cid,jump&&decodeURIComponent(jump),()=>current===ticket))return;
+    rememberPref('obl.chapter.'+id,cid);
+    document.title=next.title+' · OpenBook Project';
+    $('#notice').hidden=true;
+  }catch(e){if(current===ticket)message(e.message)}
+}
+$('#account').onclick=async()=>{
+  if(admin){await api('logout','POST');location.href='/';return}
+  $('#password').value='';$('#login .error').textContent='';$('#login').showModal();$('#password').focus();
+};
+$('#loginForm').onsubmit=async e=>{
+  e.preventDefault();$('#loginForm .ok').disabled=true;
+  try{await api('login','POST',{password:$('#password').value});$('#login').close();$('#password').value='';await route()}
+  catch(err){$('#login .error').textContent=err.message}finally{$('#loginForm .ok').disabled=false}
+};
+
+$('#shelves').onclick=e=>{
+  if(!e.target.dataset.shelf)return;
+  shelf=e.target.dataset.shelf;$('#search').value='';drawShelf();
+};
+$('#search').oninput=drawShelf;
+window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());route()};
+
+route();

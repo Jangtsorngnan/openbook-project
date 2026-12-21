@@ -1,0 +1,8 @@
+/.workbuddy/
+/venv/
+__pycache__/
+*.pyc
+*.zip
+*.pdf
+.env*
+/开放书库需求清单.md

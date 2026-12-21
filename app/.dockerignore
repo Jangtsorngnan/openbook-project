@@ -1,0 +1,10 @@
+*
+!app.py
+!library.py
+!requirements.txt
+!core/
+!core/*.py
+!web/
+!web/*
+!demo/
+!demo/**

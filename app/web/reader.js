@@ -1,0 +1,2530 @@
+'use strict';
+const Reader=(() => {
+  const $ = s => document.querySelector(s);
+  const content = $('#content');
+  const readerWrap = $('#reader-wrap');
+  const wsList = $('#ws-list');
+  const copyMenu = $('#copy-menu');
+  const quickBar = $('#blk-quick');
+  const copyBar = $('#blk-copy');
+  const panelEl = $('#panel');
+  const panelResizer = $('#panel-resizer');
+
+  const KEY = {
+    lastBook: 'reader.lastBook',
+    settings: p => 'reader.settings.' + p,
+    lastChapter: p => 'reader.chapter.' + p,
+    focus: p => 'reader.focus.' + p,
+    tocCollapsed: 'reader.tocCollapsed',
+  };
+  const naturalCompare = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }).compare;
+
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function readJSON(key, fb = null) { try { const r = localStorage.getItem(key); return r ? JSON.parse(r) : fb; } catch (e) { return fb; } }
+  function writeJSON(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  function fmtTime(d) { const p = n => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
+  let toastTimer = null;
+  function toast(text, isError = false) {
+    const t = $('#toast');
+    t.textContent = text;
+    t.classList.toggle('err', isError);
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 800);
+  }
+
+  const state = {
+    service: false,
+    booksRoot: '当前浏览器',
+    books: [],
+    book: null,
+    files: [],
+    raw: { versions: {}, images: new Map() },
+    versions: [],
+    base: null,
+    target: 'V1',
+    targetWasNew: true,
+    settingsReady: false,
+    primary: 'zh',
+    fontSize: 17.5,
+    panelFontSize: 14,
+    expandUp: 0,
+    expandDown: 0,
+    pageOffsetPct: -8,
+    notesOpen: true,
+    sentenceLocate: true,
+    autoSave: true,
+    cycleVersions: [],
+    switchButtons: null,
+    refFollow: true,
+    refMode: 'source',
+    refAttach: '',
+    refOverrides: new Map(),
+    focusRec: null,
+    focusDirty: false,
+    chapters: [],
+    current: null,
+    focusId: null,
+    displayOverrides: new Map(),
+    blockById: new Map(),
+    blockChapter: new Map(),
+    wsRows: new Map(),
+    lastSavedAt: null,
+    suppressAutoFocusUntil: 0,
+  };
+
+
+  // ------------------------------------------------------------------ 脚注标记
+  const MARKER_RE = /\[\^[^\]]+\]/g;
+  function markersOf(text) { return String(text ?? '').match(MARKER_RE) || []; }
+  function markersEqual(a, b) {
+    const x = markersOf(a), y = markersOf(b);
+    if (x.length !== y.length) return false;
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+  }
+  function setRichText(el, text) {
+    el.replaceChildren();
+    const s = String(text ?? '');
+    let last = 0, m;
+    MARKER_RE.lastIndex = 0;
+    while ((m = MARKER_RE.exec(s))) {
+      if (m.index > last) el.appendChild(document.createTextNode(s.slice(last, m.index)));
+      const span = document.createElement('span');
+      span.className = 'fnref';
+      span.contentEditable = 'false';
+      span.dataset.raw = m[0];
+      span.dataset.note = m[0].slice(2, -1);
+      span.title = '注脚 ' + span.dataset.note;
+      span.textContent = '注';
+      el.appendChild(span);
+      last = m.index + m[0].length;
+    }
+    if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
+  }
+  function serializeEl(el) {
+    let out = '';
+    const walk = node => {
+      for (const n of node.childNodes) {
+        if (n.nodeType === 3) out += n.nodeValue;
+        else if (n.nodeType === 1) {
+          if (n.dataset && n.dataset.raw) out += n.dataset.raw;
+          else if (n.tagName === 'BR') out += '\n';
+          else walk(n);
+        }
+      }
+    };
+    walk(el);
+    return out.replace(/\u00a0/g, ' ');
+  }
+
+  // ------------------------------------------------------------------ 索引解析
+  
+
+  // ------------------------------------------------------------------ 标题
+  const PART_CN = { I: '一', II: '二', III: '三', IV: '四', V: '五', VI: '六', VII: '七', VIII: '八', IX: '九', X: '十' };
+  const ROMAN_RE = /^[IVXLC]+$/;
+  const GENERIC_PART_RE = /^(?:第?[一二三四五六七八九十]+(?:部分|部|篇|卷)|[上中下](?:部分|篇|卷)|Part\s+[IVX]+)$/i;
+  const isPartMarker = t => ROMAN_RE.test(String(t || '').trim()) || GENERIC_PART_RE.test(String(t || '').trim());
+  function partCnPart(t) {
+    t = String(t || '').trim();
+    return PART_CN[t.toUpperCase()] || t;
+  }
+  function deriveTitle(ch) {
+    const txt = id => (ch.workMap[id] ?? ch.baseMap[id] ?? '').trim();
+    const hs = ch.blocks.filter(b => b.kind === 'heading');
+    for (let i = 0; i < hs.length; i++) {
+      const b = hs[i], t = txt(b.id);
+      if (!t) continue;
+      if ((+b.level || 1) === 1) {
+        if (isPartMarker(t)) {
+          const nb = hs[i + 1];
+          if (nb && (+nb.level || 1) === 2 && txt(nb.id)) return `第${partCnPart(t)}部分　${txt(nb.id)}`;
+          continue;
+        }
+        return t;
+      }
+    }
+    for (const b of hs) {
+      const t = txt(b.id) || String(b.text || '').trim();
+      if (t) return t;
+    }
+    return ch.code === 'C001' || ch.code === 'C000' ? '卷首' : ch.code;
+  }
+  // ------------------------------------------------------------------ 设置
+  function readSettings() {
+    if (!state.book) return null;
+    const s = readJSON(KEY.settings(state.book.path), null);
+    if (!s || typeof s !== 'object') return null;
+    if (s.base && !state.versions.includes(s.base)) return null;
+    return s;
+  }
+  function persistSettings() {
+    if (!state.book || !state.settingsReady) return;
+    writeJSON(KEY.settings(state.book.path), {
+      base: state.base, target: state.target, primary: state.editorLanguage||state.primary,
+      fontSize: state.fontSize, wsFont: state.panelFontSize,
+      expandUp: state.expandUp, expandDown: state.expandDown,
+      pageOffset: state.pageOffsetPct,
+      notesOpen: state.notesOpen,
+      sentenceLocate: state.sentenceLocate,
+      switchButtons: state.switchButtons,
+      refFollow: state.refFollow,
+      refMode: state.refMode,
+      refAttach: state.refAttach,
+      autoSave: state.autoSave,
+    });
+  }
+  function suggestTarget(base) {
+    const used = new Set(state.versions);
+    let n = 0;
+    for (const v of state.versions) { const m = /^V(\d+)$/i.exec(v); if (m) n = Math.max(n, +m[1]); }
+    if (base) { const m = /^V(\d+)$/i.exec(base); if (m) n = Math.max(n, +m[1]); }
+    let k = n + 1, name = 'V' + k;
+    while (used.has(name)) { k++; name = 'V' + k; }
+    return name;
+  }
+  function defaultBaseTarget(versions) {
+    const vs = versions || [];
+    if (!vs.length) return { base: null, target: 'V1' };
+    if (vs.length === 1) return { base: vs[0], target: suggestTarget(vs[0]) };
+    return { base: vs[vs.length - 2], target: vs[vs.length - 1] };
+  }
+  // 新书初始参与按钮：现、原、底（历史版本默认不勾）
+  function defaultSwitchButtons(base, target) {
+    const out = ['current', 'source'];
+    if (base && base !== target) out.push(base);
+    return out;
+  }
+  function buildChapterMaps(ch) {
+    const baseEntry = state.base ? state.raw.versions[state.base]?.[ch.code] : null;
+    const baseMap = baseEntry ? { ...baseEntry.map } : {};
+    const tgtEntry = state.raw.versions[state.target]?.[ch.code] || null;
+    const workMap = tgtEntry ? { ...baseMap, ...tgtEntry.map } : { ...baseMap };
+    ch.baseMap = baseMap;
+    ch.workMap = workMap;
+    applyDrafts(ch);
+    ch.targetSha = tgtEntry ? (tgtEntry.sha || null) : null;
+    ch.targetExists = !!tgtEntry;
+    ch.revision = 0;
+    ch.savedRev = 0;
+    ch.dirty = false;
+    ch.error = null;
+    ch.badBlocks = [];
+    ch.savedAt = null;
+  }
+  function applySettings(s) {
+    const base = s.base && state.versions.includes(s.base)
+      ? s.base : (state.versions.length ? state.versions[state.versions.length - 1] : null);
+    let target = String(s.target || '').trim();
+    if (!target || target.toLowerCase() === base?.toLowerCase()) target = suggestTarget(base);
+    if(state.book.local&&base&&base!==state.book.edition){
+      state.book.edition=base;state.book.path=state.book.id+'@'+base;
+      setPref('obl.edition.'+state.book.id,base);
+      for(const ch of state.chapters)for(const b of ch.blocks)b.translated=b.versions?.[base]||'';
+    }
+    state.base = base;
+    state.target = target;
+    drafts=readDrafts();
+    state.targetWasNew = !Object.prototype.hasOwnProperty.call(state.raw.versions, target);
+    state.primary = s.primary === 'en' ? 'en' : 'zh';
+    state.fontSize = +s.fontSize || 17.5;
+    state.panelFontSize = +s.wsFont || 14;
+    state.expandUp = Math.max(0, Math.min(3, parseInt(s.expandUp, 10) || 0));
+    state.expandDown = Math.max(0, Math.min(3, parseInt(s.expandDown, 10) || 0));
+    state.autoSave = s.autoSave !== false;
+    const allVers = state.versions.filter(v => v !== target);
+    state.cycleVersions = allVers.slice();
+    const allSteps = ['current', 'source', ...allVers];
+    state.switchButtons = Array.isArray(s.switchButtons)
+      ? s.switchButtons.filter(x => allSteps.includes(x))
+      : defaultSwitchButtons(base, target);
+    if (!state.switchButtons.length) state.switchButtons = defaultSwitchButtons(base, target);
+    const canOpp = state.switchButtons.includes('current') && state.switchButtons.includes('source');
+    state.refFollow = s.refFollow !== false && canOpp;
+    state.refMode = allSteps.includes(s.refMode) ? s.refMode : 'source';
+    const attRaw = typeof s.refAttach === 'string' ? s.refAttach : (s.refShowBase === true ? base : '');
+    state.refAttach = allSteps.includes(attRaw) && state.switchButtons.includes(attRaw) ? attRaw : '';
+    state.refOverrides.clear();
+    state.pageOffsetPct = Number.isFinite(+s.pageOffset) ? Math.max(-15, Math.min(15, +s.pageOffset)) : -8;
+    state.notesOpen = s.notesOpen !== false;
+    state.sentenceLocate = s.sentenceLocate !== false;
+    state.settingsReady = true;
+    clearSentenceHighlights();
+    document.body.classList.toggle('mode-en', state.primary === 'en');
+    document.documentElement.style.setProperty('--fs', state.fontSize + 'px');
+    document.documentElement.style.setProperty('--ws-fs', state.panelFontSize + 'px');
+    layoutReaderCenter();
+    for (const ch of state.chapters) {
+      buildChapterMaps(ch);
+      ch.title = ch.blocks.length ? deriveTitle(ch) : ch.originalTitle;
+    }
+    state.displayOverrides.clear();
+    state.focusId = null;
+    if (state.current) {
+      const ch = state.current;
+      renderChapter(ch);
+      renderToc();
+      renderChapterNav(ch);
+      requestAnimationFrame(() => {
+        readerWrap.scrollTop = ch.scrollTop || 0;
+        pickCenterBlock();
+        positionToggleForFocus();
+      });
+    }
+    renderTopbar();
+  }
+
+  // ------------------------------------------------------------------ 书本加载
+// 书架与本地阅读编辑台共用同样的书页、版本按钮和只读参照区。
+  const small=matchMedia('(max-width: 900px)');
+  const modeKey=()=> 'obl.layout.'+(small.matches?'mobile':'desktop');
+  const views=['pure','parallel','desk'];
+  let view='parallel', active=false, navigation=0, activeRead=null, locked=false;
+  const preferred=()=>{
+    const v=pref(modeKey());
+    return views.includes(v)?v:small.matches?'pure':admin?'desk':'parallel';
+  };
+  const getFocus=()=>view==='desk'?state.focusId:activeRead;
+  const entry=id=>id&&[...content.children].find(el=>el.dataset.id===id);
+  const asReader=()=>view!=='desk';
+  const pairMode=()=>view==='parallel';
+  const setPref=(k,v)=>rememberPref(k,String(v));
+  function applyMode(){
+    document.body.dataset.view=view;
+    $('#compact').value=view;
+    document.querySelectorAll('.layouts button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));
+    $('#btn-save').hidden=$('#more').hidden=asReader();
+    $('#lang').hidden=pairMode();
+    $('#mode-zh').textContent=asReader()?'译文':'现译';
+    $('#size').hidden=!asReader();
+    $('#branch-chip').hidden=asReader();
+    $('#lock').hidden=asReader()||!small.matches;
+    $('#focus-state').hidden=true;
+    $('#panel').hidden=asReader();
+    $('#reader-meta').hidden=!asReader();
+    $('#columns').hidden=!pairMode();
+    $('#menu').hidden=true;
+    document.body.classList.remove('drawer');
+    document.body.classList.toggle('toc-collapsed',asReader()||innerWidth<1110||readJSON(KEY.tocCollapsed,false));
+    applyReadStyle();
+    layoutReaderCenter();
+  }
+  function applyReadStyle(){
+    const size=Math.max(15,Math.min(29,Number(pref('obl.font'))||19));
+    const spacing=pref('obl.spacing')||'normal';
+    const numbers=pref('obl.numbers')!=='no';
+    document.body.dataset.spacing=spacing;
+    document.body.classList.toggle('numbered',numbers);
+    $('#page').style.setProperty('--read-size',size+'px');
+    $('#fontSize').textContent=size;
+    $('#smaller').disabled=size<=15;$('#larger').disabled=size>=29;
+    $('#numbers').checked=numbers;
+    document.querySelectorAll('[data-space]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.space===spacing)));
+  }
+  function anchorBlock(){
+    const top=readerWrap.getBoundingClientRect().top+12;
+    const picked=entry(getFocus()),rect=picked?.getBoundingClientRect();
+    if(rect&&rect.bottom>top&&rect.top<innerHeight)return picked;
+    return [...content.children].find(n=>n.getBoundingClientRect().bottom>top&&n.dataset.id);
+  }
+  function anchored(fn){
+    const el=anchorBlock(),id=el?.dataset.id,y=el?.getBoundingClientRect().top,sy=readerWrap.scrollTop;
+    fn();
+    const after=entry(id);
+    if(sy>5&&after)readerWrap.scrollTop+=after.getBoundingClientRect().top-y;
+  }
+  async function changeView(next,remember=true){
+    if(!active||!views.includes(next)||next===view||!state.current)return;
+    if(!await leaveDraft()){$('#compact').value=view;return}
+    const ch=state.current;
+    const picked=entry(getFocus()),rect=picked?.getBoundingClientRect();
+    const focus=rect&&rect.bottom>65&&rect.top<innerHeight?picked.dataset.id:null;
+    if(remember)setPref(modeKey(),next);
+    const u=new URL(location.href);u.searchParams.delete('mode');history.replaceState(null,'',u);
+    clearSentenceHighlights();closeCopyMenu();
+    clearTimeout(focusTimer);
+    state.suppressAutoFocusUntil=performance.now()+400;
+    anchored(()=>{
+      view=next;
+      state.primary=view==='desk'?state.editorLanguage||'zh':state.readerLanguage||'zh';
+      state.displayOverrides.clear();state.refOverrides.clear();
+      activeRead=state.focusId=null;
+      applyMode();renderTopbar();renderToc();renderChapter(ch);
+    });
+    if(view==='desk'){
+      if(focus&&blockEl(focus))setFocus(focus,{instant:true});else pickCenterBlock();
+      syncWorkspaceScroll();
+    }else if(focus&&pairMode())selectPair(entry(focus));
+  }
+  function pickLanguage(mode){
+    if(asReader()){
+      state.readerLanguage=state.primary=mode;
+      clearSentenceHighlights();renderTopbar();anchored(()=>renderReading(state.current));
+    }else{state.editorLanguage=mode;setPrimary(mode)}
+  }
+  function readCell(b,source){
+    const tag=b.kind==='heading'?'h2':b.kind==='quote'?'blockquote':'p';
+    const el=document.createElement(tag);
+    const text=source?b.text:b.translated;
+    const fallback=!text&&!pairMode();
+    el.className='read-cell '+(source||fallback?'side-source':'side-translation')+' '+b.kind;
+    if(!text&&!fallback)el.classList.add('empty');
+    setRichText(el,text||(fallback?b.text:'—'));
+    return el;
+  }
+  function renderReading(ch){
+    const f=document.createDocumentFragment();
+    $('#code').textContent=state.book.name;
+    $('#counter').textContent=(state.chapters.indexOf(ch)+1)+' / '+state.chapters.length+(pairMode()?'':'　'+state.book.edition);
+    $('#version').textContent='译文 · '+state.book.edition;
+    activeRead=null;quickBar.hidden=copyBar.hidden=true;
+    state.wsRows.clear();wsList.replaceChildren();
+    for(const b of ch.blocks){
+      if(b.kind==='figure'){f.appendChild(makeFigure(b));continue}
+      const row=document.createElement('section');
+      row.className='passage'+(pairMode()?' pair':'');
+      row.dataset.id=b.id;
+      if(pairMode()){
+        row.append(readCell(b,true),readCell(b,false));
+        row.tabIndex=0;
+        row.onmousedown=e=>{if(e.button===0)selectPair(row)};
+        row.onfocus=()=>selectPair(row);
+      }else row.append(readCell(b,state.primary==='en'));
+      f.appendChild(row);
+    }
+    content.replaceChildren(f);renderChapterNav(ch);
+  }
+  function selectPair(row){
+    if(!row||!pairMode()||!row.classList.contains('pair'))return;
+    if(activeRead!==row.dataset.id){
+      content.querySelector('.picked')?.classList.remove('picked');
+      row.classList.add('picked');activeRead=row.dataset.id;
+    }
+    copyBar.style.top=(row.offsetTop+4)+'px';
+    copyBar.hidden=false;
+  }
+  function renderLock(){
+    const lock=$('#lock');
+    lock.setAttribute('aria-pressed',String(locked));
+    lock.setAttribute('aria-label',locked?'解锁编辑':'锁定编辑');
+    $('#shackle').setAttribute('d',locked?'M8 10V6a4 4 0 0 1 8 0v4M12 14v3':'M8 10V6a4 4 0 0 1 8 0M12 14v3');
+  }
+  function protectedText(){return small.matches&&locked}
+  function bindModes(){
+    for(const b of document.querySelectorAll('.layouts button'))b.onclick=()=>changeView(b.dataset.view);
+    $('#compact').onchange=e=>changeView(e.target.value);
+    $('#size').onclick=()=>$('#preferences').showModal();
+    for(const [sel,delta] of [['#smaller',-2],['#larger',2]])$(sel).onclick=()=>anchored(()=>{
+      setPref('obl.font',Math.max(15,Math.min(29,Number($('#fontSize').textContent)+delta)));applyReadStyle();
+    });
+    document.querySelectorAll('[data-space]').forEach(btn=>btn.onclick=()=>anchored(()=>{
+      setPref('obl.spacing',btn.dataset.space);applyReadStyle();
+    }));
+    $('#numbers').onchange=e=>anchored(()=>{setPref('obl.numbers',e.target.checked?'yes':'no');applyReadStyle()});
+    $('#lock').onclick=()=>{
+      locked=!locked;setPref('obl.lock',locked?'on':'off');renderLock();
+      content.querySelectorAll('.blk').forEach(paintBlock);
+      content.querySelectorAll('.blk-note').forEach(el=>paintInlineNote(el,displayOf(el.dataset.parent)));
+      if(locked)doSave();
+    };
+    $('#btn-library').onclick=e=>{e.preventDefault();location.hash='#/'};
+    $('#veil').onclick=$('#closeToc').onclick=()=>{document.body.classList.remove('drawer');document.body.classList.add('toc-collapsed')};
+    $('#more').onclick=()=>{
+      $('#menu').hidden=!$('#menu').hidden;
+      const id=state.focusId,ch=state.current;
+      const figure=state.blockById.get(id)?.kind==='figure';
+      $('#restoreParagraph').hidden=figure||protectedText()||!id||!ch||ch.baseMap[id]==null||ch.baseMap[id]===ch.workMap[id];
+      $('#publishEdit').hidden=figure||state.book.local||!admin;
+      $('#exportDraft').disabled=!drafts.length&&!state.chapters.some(ch=>ch.dirty);
+    };
+    document.addEventListener('pointerdown',e=>{if(!e.target.closest('#more,#menu'))$('#menu').hidden=true});
+    document.addEventListener('keydown',e=>{
+      if(e.key!=='Escape')return;
+      $('#menu').hidden=true;
+      if(document.body.classList.contains('drawer'))$('#veil').click();
+    });
+    $('#menu').onclick=()=>{$('#menu').hidden=true};
+    $('#restoreParagraph').onclick=()=>{
+      const id=state.focusId;
+      if(id&&!protectedText()&&confirm('用底本替换本段的个人修改？'))restoreBase(id);
+    };
+    $('#exportDraft').onclick=exportDrafts;
+    $('#publishEdit').onclick=publishEdit;
+    small.addEventListener('change',async()=>{
+      if(!active)return;
+      const forced=new URLSearchParams(location.search).get('mode');
+      const next=views.includes(forced)?forced:preferred();
+      if(next!==view)await changeView(next,false);
+      else {
+        applyMode();
+        if(!asReader()){
+          content.querySelectorAll('.blk').forEach(paintBlock);
+          content.querySelectorAll('.blk-note').forEach(el=>paintInlineNote(el,displayOf(el.dataset.parent)));
+        }
+      }
+    });
+  }
+// 站点开放的是一份底本。个人改动分书、版次和现本保存。
+  let drafts=[];
+  const mainTarget='我的译稿';
+  function draftKey(){
+    const parts=[state.book.id,state.book.edition];
+    if(state.target!==mainTarget)parts.push(state.target);
+    return 'obl.edits.1.'+JSON.stringify(parts);
+  }
+  function readDrafts(){
+    const items=readJSON(draftKey(),[]);
+    return Array.isArray(items)?items.filter(x=>x&&typeof x.chapter==='string'&&typeof x.id==='string'&&typeof x.text==='string'):[];
+  }
+  function applyDrafts(ch){
+    for(const d of drafts)if(d.chapter===ch.code&&Object.hasOwn(ch.baseMap,d.id))ch.workMap[d.id]=d.text;
+    ch.lastLocal={...ch.workMap};
+  }
+  function flushChapter(ch){
+    if(!ch?.dirty)return;
+    const changed=Object.keys(ch.workMap).filter(id=>ch.workMap[id]!==ch.lastLocal[id]);
+    const latest=readDrafts();
+    const byId=items=>new Map(items.filter(x=>x.chapter===ch.code).map(x=>[x.id,x]));
+    const disk=byId(latest),known=byId(drafts);
+    for(const id of changed){
+      const prev=disk.get(id),text=ch.workMap[id],base=ch.baseMap[id]??'';
+      if(prev?.text!==known.get(id)?.text&&text!==(prev?.text??base)){
+        ch.error='另一窗口已改动 '+id+'，请先保留你的修改';updateSaveStatus();return;
+      }
+      if(text===base)disk.delete(id);
+      else disk.set(id,{chapter:ch.code,id,previous:prev?.previous??base,text});
+    }
+    const next=latest.filter(d=>d.chapter!==ch.code).concat([...disk.values()]);
+    try{
+      localStorage.setItem(draftKey(),JSON.stringify(next));
+      drafts=next;ch.lastLocal={...ch.workMap};ch.dirty=false;ch.error=null;ch.savedRev=ch.revision;
+    }catch{ch.error='此浏览器无法保存，请导出修改'}
+    updateSaveStatus();
+  }
+  async function leaveDraft(){
+    if(!active||view!=='desk')return true;
+    if(state.chapters.some(ch=>ch.dirty)&&!state.autoSave&&!confirm('保存个人改动后离开？'))return false;
+    await flushAll();
+    const problem=state.chapters.find(ch=>ch.error);
+    if(problem){toast(problem.error,true);return false}
+    persistFocusNow();return true;
+  }
+  async function exportDrafts(){
+    await flushAll();
+    let changes=drafts.slice();
+    for(const ch of state.chapters.filter(c=>c.dirty)){
+      changes=changes.filter(x=>x.chapter!==ch.code);
+      for(const [id,text] of Object.entries(ch.workMap))if(text!==ch.baseMap[id])changes.push({chapter:ch.code,id,previous:ch.baseMap[id],text});
+    }
+    if(!changes.length)return toast('暂无修改');
+    const payload={format:'open-book-library/revisions/1',book:{id:state.book.id,title:state.book.name,edition:state.book.edition},changes};
+    const a=document.createElement('a');a.download=state.book.name+'-'+state.target+'.json';
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
+    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+  }
+  async function publishEdit(){
+    if(!admin||protectedText()||!state.current||state.book.local)return;
+    await flushAll();
+    const ch=state.current,id=state.focusId,series=draftKey(),published=state.base;
+    const d=drafts.find(x=>x.chapter===ch.code&&x.id===id);
+    if(ch.error)return toast(ch.error,true);
+    if(!d)return toast('本段没有修改');
+    if(d.previous!==ch.baseMap[id])return toast('站内译文已更新，请先核对底本',true);
+    if(!confirm('把 '+id+' 的修改写入站内译本？'))return;
+    if(!d.text.trim()&&!confirm('这将清空该段的译文。确认继续？'))return;
+    try{
+      $('#publishEdit').disabled=true;
+      await api('book/'+state.book.id+'/chapter/'+ch.code,'PATCH',{id,previous:d.previous,text:d.text});
+      if(!active||series!==draftKey()||!state.chapters.includes(ch))return;
+      state.raw.versions[published][ch.code].map[id]=ch.baseMap[id]=d.text;
+      state.blockById.get(id).translated=d.text;
+      drafts=readDrafts().filter(x=>x.chapter!==ch.code||x.id!==id||x.text!==d.text||x.previous!==d.previous);
+      localStorage.setItem(series,JSON.stringify(drafts));
+      if(state.current===ch){updateWsRowView(id);if(displayOf(id)===published)paintBlock(blockEl(id))}
+      toast('已更新站内译文');
+    }catch(err){toast(err.message,true)}finally{$('#publishEdit').disabled=false}
+  }
+  async function loadReader(book,code,jump,started){
+    const token=++navigation;
+    if(!await leaveDraft()){
+      if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
+      return false;
+    }
+    if(token!==navigation||!started())return false;
+    const target=book.toc.find(c=>c.id===code);
+    if(!target)throw new Error('章节不存在');
+    const cache=new Map();
+    const fetchChapter=async cid=>{
+      const rows=await api('book/'+book.id+'/chapter/'+cid+(book.local?'?edition='+encodeURIComponent(book.edition):''));
+      cache.set(cid,rows);
+    };
+    await fetchChapter(code);
+    const notes=new Set();
+    for(const b of cache.get(code))for(const marker of markersOf(b.text)){
+      const chapter=marker.slice(2,-1).split('-')[0];
+      if(chapter!==code&&book.toc.some(c=>c.id===chapter))notes.add(chapter);
+    }
+    for(const c of notes){if(!started())return false;await fetchChapter(c)}
+    if(token!==navigation||!started())return false;
+    state.book={name:book.title,id:book.id,local:book.local,edition:book.edition,path:book.id+'@'+book.edition};
+    state.current=null;state.focusId=activeRead=null;state.blockById=new Map();state.blockChapter=new Map();
+    state.versions=book.local?book.editions:[book.edition];
+    state.raw={versions:Object.fromEntries(state.versions.map(v=>[v,Object.create(null)])),images:new Map()};
+    state.booksRoot='当前浏览器';state.settingsReady=false;
+    state.chapters=book.toc.map(c=>{
+      const blocks=cache.get(c.id)||[];
+      const ch={code:c.id,blocks,title:c.title,originalTitle:c.title,scrollTop:0};
+      const map=Object.create(null);
+      for(const b of blocks){
+        state.blockById.set(b.id,b);state.blockChapter.set(b.id,ch);
+        map[b.id]=b.translated??'';
+      }
+      state.raw.versions[book.edition][c.id]={map};
+      for(const v of state.versions)if(v!==book.edition){
+        const alt=Object.create(null);
+        for(const b of blocks)if(b.versions&&Object.hasOwn(b.versions,v))alt[b.id]=b.versions[v];
+        state.raw.versions[v][c.id]={map:alt};
+      }
+      return ch;
+    });
+    state.focusRec=readJSON(KEY.focus(state.book.path),null);
+    const settings=readSettings()||{};
+    state.editorLanguage=settings.primary==='en'?'en':'zh';
+    state.readerLanguage=state.readerLanguage||'zh';
+    const fromURL=new URLSearchParams(location.search).get('mode');
+    view=views.includes(fromURL)?fromURL:preferred();
+    locked=pref('obl.lock')==='on';renderLock();
+    const defaultTarget=book.edition===mainTarget?'我的译稿2':mainTarget;
+    $('#tb-bookname').textContent=$('#toc-bookname').textContent=book.title;
+    applySettings({fontSize:19,wsFont:16,pageOffset:0,target:defaultTarget,...settings,base:book.edition});
+    if(asReader())state.primary=state.readerLanguage;
+    $('#shelf').hidden=true;$('#reader').hidden=false;document.body.classList.add('reading');
+    active=true;applyMode();renderTopbar();
+    const restore=jump&&blockElSafe(jump,code);
+    if(restore)state.focusRec={code,id:jump,scrollTop:0};
+    openChapter(code,{restoreFocus:!asReader(),loaded:true});
+    if(asReader()&&restore)requestAnimationFrame(()=>{const el=entry(jump);if(el){el.scrollIntoView({block:'center'});selectPair(el)}});
+    requestAnimationFrame(()=>{$('#toc-list .active')?.scrollIntoView({block:'nearest'})});
+    return true;
+  }
+  function blockElSafe(id,code){return state.blockChapter.get(id)?.code===code}
+  async function hideReader(){
+    navigation++;
+    if(!await leaveDraft()){
+      if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
+      return false;
+    }
+    active=false;clearSentenceHighlights();clearTimeout(focusTimer);
+    closeCopyMenu();state.current=state.book=null;state.chapters=[];
+    state.blockById.clear();state.blockChapter.clear();state.wsRows.clear();
+    state.raw={versions:{},images:new Map()};drafts=[];
+    content.replaceChildren();wsList.replaceChildren();
+    $('#reader').hidden=true;
+    document.body.classList.remove('reading','drawer','mode-en','toc-collapsed');
+    return true;
+  }
+  function renderTopbar() {
+    $('#mode-zh').classList.toggle('on', state.primary !== 'en');
+    $('#mode-en').classList.toggle('on', state.primary === 'en');
+    $('#mode-en').setAttribute('aria-pressed',String(state.primary==='en'));
+    $('#mode-zh').setAttribute('aria-pressed',String(state.primary!=='en'));
+    renderWsMode();
+    const chip = $('#branch-chip');
+    if (state.book) {
+      chip.replaceChildren();
+      chip.appendChild(document.createTextNode('设置'));
+      chip.title = `设置（现本 ${state.target}${state.base ? '，底本 ' + state.base : ''}）`;
+    } else {
+      chip.textContent = '设置';
+      chip.title = '打开设置';
+    }
+    updateSaveStatus();
+    updateFocusState();
+  }
+  function renderToc() {
+    const ul = $('#toc-list');
+    ul.replaceChildren();
+    if (!state.book) return;
+    $('#toc-sub').textContent=asReader()?state.book.edition:state.target+'　·　底本 '+state.base;
+    for (const ch of state.chapters) {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toc-item' + (state.current === ch ? ' active' : '');
+      const no = /^C(\d+)$/i.test(ch.code) ? String(+ch.code.slice(1)) : ch.code;
+      btn.innerHTML = `<span class="n">${esc(no)}</span><span class="t">${esc(ch.title || ch.code)}</span>`;
+      btn.addEventListener('click', () => openChapter(ch.code));
+      li.appendChild(btn);
+      ul.appendChild(li);
+    }
+  }
+
+  // ------------------------------------------------------------------ 显示与正文
+  const defaultDisplay = () => (state.primary === 'en' ? 'source' : 'current');
+  const displayOf = id => {
+    const ov = state.displayOverrides.get(id);
+    return ov !== undefined ? ov : defaultDisplay();
+  };
+  function cycleSteps() {
+    const vers = (state.cycleVersions || []).filter(v => v !== state.target && state.versions.includes(v));
+    const all = ['current', 'source', ...vers];
+    if (!Array.isArray(state.switchButtons)) return all;
+    return all.filter(x => state.switchButtons.includes(x));
+  }
+  // 参照区：相反自动（原 ⇄ 现，逐段反向）+ 手动整栏（refMode）+ 焦点段临时切换（refOverrides）
+  function refSteps() {
+    const steps = cycleSteps().slice();
+    if (!steps.includes('source')) steps.unshift('source');
+    return steps;
+  }
+  function refAutoOf(id) {
+    const steps = refSteps();
+    if (state.refFollow) {
+      // 正文显示原文 → 参照区现译；正文显示任何译本 → 参照区原文
+      const want = (id && displayOf(id) === 'source') ? 'current' : 'source';
+      return steps.includes(want) ? want : (steps[0] || 'source');
+    }
+    const m = state.refMode;
+    if (steps.includes(m)) return m;
+    return steps.includes('source') ? 'source' : (steps[0] || 'source');
+  }
+  function refDisplayOf(id) {
+    const ov = state.refOverrides.get(id);
+    return ov !== undefined && refSteps().includes(ov) ? ov : refAutoOf(id);
+  }
+  function renderWsMode() {
+    const box = $('#ws-mode');
+    if (!box) return;
+    box.replaceChildren();
+    if (!state.book) return;
+    if (state.refFollow) {
+      const tag = document.createElement('span');
+      tag.className = 'ws-mode-auto';
+      tag.textContent = '自动 · 与正文相反';
+      tag.title = '正文显示现译 → 参照区显示原文；正文显示原文 → 参照区显示现译';
+      box.appendChild(tag);
+      return;
+    }
+    const cur = refAutoOf(null);
+    for (const st of refSteps()) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ws-mode-btn ' + stepClass(st) + (st === cur ? ' on' : '');
+      b.dataset.disp = st;
+      b.textContent = stepLabel(st);
+      const label = st === 'current' ? '现本' : st === 'source' ? '原文' : (st === state.base ? '底本 ' + st : st);
+      b.title = `参照区整栏显示${label}（只读）`;
+      box.appendChild(b);
+    }
+  }
+  function refreshWsAll() {
+    clearSentenceHighlights();
+    renderWsMode();
+    if (state.current) state.wsRows.forEach((_row, id) => updateWsRowView(id));
+  }
+  function blockEl(id) {
+    if (!id) return null;
+    return content.querySelector(`:is(.blk,.blk-figure)[data-id="${CSS.escape(id)}"]`);
+  }
+
+  function paintBlock(el) {
+    const id = el.dataset.id;
+    const b = state.blockById.get(id);
+    const ch = state.current;
+    if (!b || !ch) return;
+    const disp = displayOf(id);
+    const editable = disp === 'current' && !protectedText();
+    if (!editable && el.contains(document.activeElement)) document.activeElement.blur?.();
+    el.dataset.display = disp;
+    el.dataset.tone = stepClass(disp);
+    el.contentEditable = editable ? 'true' : 'false';
+    el.classList.toggle('readonly', !editable);
+    el.classList.toggle('src-view', disp === 'source');
+    el.classList.toggle('alt-view', disp !== 'source' && !editable);
+    let text = '';
+    if (disp === 'current') {
+      text = ch.workMap[id] ?? '';
+      el.dataset.ph = b.text || '…';
+    } else if (disp === 'source') {
+      text = b.text || '';
+    } else {
+      text = state.raw.versions[disp]?.[ch.code]?.map?.[id] ?? '';
+      el.dataset.ph = '—';
+    }
+    setRichText(el, text);
+    el.classList.toggle('marker-error', !!(ch.badBlocks && ch.badBlocks.includes(id)));
+  }
+
+  // 个人插图跟随书、译本、个人稿和原始图片。原图始终由书库提供。
+  let imageDatabase;
+  async function imageDraft(key, action, file) {
+    if (!imageDatabase) imageDatabase = new Promise((resolve,reject) => {
+      const req = indexedDB.open('obl.figures', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('drafts');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const db = await imageDatabase;
+    return new Promise((resolve,reject) => {
+      const tx = db.transaction('drafts', action==='get' ? 'readonly' : 'readwrite');
+      const store = tx.objectStore('drafts');
+      const request = action==='put' ? store.put(file, key) : store[action](key);
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  async function previewImage(file, label) {
+    // 只解码本地位图，不读取剪贴板中的 HTML 或外链。
+    if (file.type && !/^image\/(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.type)) throw Error();
+    const bitmap = await createImageBitmap(file);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.setAttribute('role','img');
+      canvas.setAttribute('aria-label',label);
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      return canvas;
+    } finally { bitmap.close() }
+  }
+
+  function bindFigure(fig,b) {
+    const key = [draftKey(),state.current.code,b.id,b.image||''];
+    const editable = () => active && !asReader() && !protectedText() &&
+      state.primary!=='en' && content.contains(fig);
+    fig.tabIndex = 0;
+    let revision = 0;
+    const focus = () => {
+      state.suppressAutoFocusUntil = performance.now()+400;
+      fig.focus({preventScroll:true});
+      setFocus(b.id,{instant:true});
+      syncWorkspaceScroll();
+    };
+    function show(canvas) {
+      fig.querySelector('canvas')?.remove();
+      if(canvas)fig.prepend(canvas);
+      fig.classList.toggle('has-draft',!!canvas);
+      positionToggleForFocus();
+      syncWorkspaceScroll();
+    }
+    async function replace(file) {
+      if(!editable())return;
+      focus();
+      const ticket=++revision;
+      let canvas;
+      if(file){
+        try{canvas=await previewImage(file,b.text||b.id)}
+        catch{toast('无法读取这张图片',true);return}
+      }
+      if(ticket!==revision||!editable())return;
+      try { await imageDraft(key,file?'put':'delete',file) }
+      catch { toast('图片未保存，请检查浏览器存储空间',true);return }
+      if(ticket===revision&&fig.isConnected)show(canvas);
+    }
+    imageDraft(key,'get').then(async file=>{
+      if(!file||revision||!fig.isConnected)return;
+      const canvas=await previewImage(file,b.text||b.id);
+      if(!revision&&fig.isConnected)show(canvas);
+    }).catch(()=>{if(fig.isConnected)toast('无法读取个人插图',true)});
+
+    fig.addEventListener('click',focus);
+    fig.addEventListener('paste',e=>{
+      if(!editable()||state.focusId!==b.id)return;
+      const file=Array.from(e.clipboardData?.files||[]).find(f=>f.type.startsWith('image/'));
+      if(file){e.preventDefault();replace(file)}
+    });
+    fig.addEventListener('contextmenu',e=>{
+      if(!editable()||!fig.classList.contains('has-draft'))return;
+      e.preventDefault();
+      replace(null);
+    });
+    fig.addEventListener('dragover',e=>{
+      e.preventDefault();
+      const accept=editable()&&Array.from(e.dataTransfer.types).includes('Files');
+      e.dataTransfer.dropEffect=accept?'copy':'none';
+      fig.classList.toggle('drop-ready',accept);
+    });
+    fig.addEventListener('dragleave',e=>{
+      if(!fig.contains(e.relatedTarget))fig.classList.remove('drop-ready');
+    });
+    fig.addEventListener('drop',e=>{
+      e.preventDefault();
+      fig.classList.remove('drop-ready');
+      if(!editable())return;
+      const files=e.dataTransfer.files;
+      if(files.length!==1){toast('请拖入一张图片',true);return}
+      replace(files[0]);
+    });
+  }
+
+  function makeFigure(b, reference=false) {
+    const fig = document.createElement('figure');
+    fig.className = reference ? 'ref-figure' : 'blk-figure';
+    fig.dataset.id = b.id;
+    const asset = String(b.asset || '').replace(/^\.\//, '');
+    const imgPath=b.image;
+    if (imgPath) {
+      const img = document.createElement('img');
+      img.src='/api/book/'+state.book.id+'/image/'+encodeURIComponent(imgPath);
+      img.alt = b.text || '';
+      img.draggable = false;
+      fig.appendChild(img);
+    } else {
+      const ph = document.createElement('div');
+      ph.className = 'fig-missing';
+      ph.textContent = '［插图］' + (asset || b.text || '');
+      fig.appendChild(ph);
+    }
+    if (b.text) {
+      const cap = document.createElement('figcaption');
+      cap.textContent = b.text;
+      fig.appendChild(cap);
+    }
+    if (!reference && !asReader()) bindFigure(fig,b);
+    return fig;
+  }
+
+  function renderChapter(ch) {
+    if(asReader())return renderReading(ch);
+    $('#page-book').textContent = state.book?.name || '';
+    $('#page').classList.toggle('is-index', /索引/.test(ch.title || ''));
+    const frag = document.createDocumentFragment();
+    let prevPartNum = false;
+    for (const b of ch.blocks) {
+      if (b.kind === 'figure') {
+        frag.appendChild(makeFigure(b));
+        prevPartNum = false;
+        continue;
+      }
+      const lvl = +b.level || 1;
+      let tag = 'p', cls = 'blk', isPartNum = false;
+      if (b.kind === 'heading') {
+        tag = 'h' + Math.min(lvl, 3);
+        cls += ` heading h${Math.min(lvl, 3)}`;
+        if (lvl === 1 && ROMAN_RE.test(String(b.text || '').trim())) { cls += ' part-num'; isPartNum = true; }
+        else if (lvl === 2 && prevPartNum) cls += ' part-title';
+      } else if (b.kind === 'quote') { tag = 'blockquote'; cls += ' quote'; }
+      else if (b.kind === 'note') cls += ' note';
+      else if (b.kind === 'list') cls += ' list';
+      const el = document.createElement(tag);
+      el.className = cls;
+      el.dataset.id = b.id;
+      el.dataset.kind = b.kind;
+      el.dataset.level = lvl;
+      el.spellcheck = false;
+      paintBlock(el);
+      frag.appendChild(el);
+      for (const raw of markersOf(b.text || '')) {
+        const nid = raw.slice(2, -1);
+        if (state.blockById.has(nid)) frag.appendChild(makeInlineNote(nid, b.id, displayOf(b.id)));
+      }
+      prevPartNum = isPartNum;
+    }
+    content.replaceChildren(frag);
+    renderWorkspace(ch);
+    renderChapterNav(ch);
+  }
+
+  function paintInlineNote(el, disp) {
+    const nid = el.dataset.note;
+    const nb = state.blockById.get(nid);
+    const nch = state.blockChapter.get(nid);
+    if (!nb) return;
+    if (disp === 'source') {
+      el.contentEditable = 'false';
+      el.spellcheck = false;
+      el.classList.add('src-note');
+      setRichText(el, nb.text || '');
+    } else if (disp === 'current') {
+      el.contentEditable = protectedText()?'false':'true';
+      el.spellcheck = false;
+      el.classList.remove('src-note');
+      setRichText(el, nch ? (nch.workMap[nid] ?? '') : '');
+    } else {
+      el.contentEditable = 'false';
+      el.spellcheck = false;
+      el.classList.remove('src-note');
+      const v = state.raw.versions[disp]?.[nch?.code]?.map?.[nid];
+      setRichText(el, v ?? (nch ? (nch.workMap[nid] ?? '') : ''));
+    }
+  }
+
+  function makeInlineNote(nid, parentId, disp) {
+    const div = document.createElement('div');
+    div.className = 'blk-note';
+    div.dataset.note = nid;
+    div.dataset.parent = parentId || '';
+    div.hidden = !state.notesOpen;
+    paintInlineNote(div, disp || 'current');
+    return div;
+  }
+
+  function updateInlineNotes(parentId) {
+    const disp = displayOf(parentId);
+    content.querySelectorAll('.blk-note').forEach(el => {
+      if (el.dataset.parent === parentId) paintInlineNote(el, disp);
+    });
+  }
+
+  function paintWsNote(el, disp) {
+    const nid = el.dataset.note;
+    const nb = state.blockById.get(nid);
+    const nch = state.blockChapter.get(nid);
+    if (!nb) return;
+    el.contentEditable = 'false';
+    el.spellcheck = false;
+    if (disp === 'source') {
+      el.classList.add('src-note');
+      setRichText(el, nb.text || '');
+    } else {
+      el.classList.remove('src-note');
+      let text = '';
+      if (nch) {
+        if (disp === 'current') text = nch.workMap[nid] ?? '';
+        else text = state.raw.versions[disp]?.[nch.code]?.map?.[nid] ?? (nch.workMap[nid] ?? '');
+      }
+      setRichText(el, text);
+    }
+  }
+
+  function makeWsNote(nid, disp) {
+    const el = document.createElement('div');
+    el.className = 'ws-note';
+    el.dataset.note = nid;
+    el.hidden = !state.notesOpen;
+    paintWsNote(el, disp);
+    return el;
+  }
+
+  function renderWorkspace(ch) {
+    const frag = document.createDocumentFragment();
+    const rows = new Map();
+    for (const b of ch.blocks) {
+      const row = document.createElement('div');
+      row.className = 'ws-row';
+      row.dataset.id = b.id;
+      if (b.kind==='figure') {
+        row.classList.add('ws-figure');
+        row.dataset.tone='c-src';
+        const label=document.createElement('span');
+        label.className='ws-id';
+        label.textContent=b.id;
+        row.append(label,makeFigure(b,true));
+        frag.appendChild(row);
+        rows.set(b.id,row);
+        continue;
+      }
+      const dispNow = refDisplayOf(b.id);
+      row.dataset.display = dispNow;
+      row.dataset.tone = stepClass(dispNow);
+      const top = document.createElement('div');
+      top.className = 'ws-top';
+      const idEl = document.createElement('span');
+      idEl.className = 'ws-id';
+      idEl.textContent = b.id;
+      const badge = document.createElement('span');
+      badge.className = 'ws-badge';
+      top.append(idEl, badge);
+      const vers = document.createElement('div');
+      vers.className = 'ws-vers';
+      const src = document.createElement('div');
+      src.className = 'ws-src';
+      setRichText(src, b.text || '');
+      const cur = document.createElement('div');
+      cur.className = 'ws-cur';
+      cur.contentEditable = 'false';
+      cur.spellcheck = false;
+      setRichText(cur, ch.workMap[b.id] ?? '');
+      const wnotes = document.createElement('div');
+      wnotes.className = 'ws-notes';
+      for (const raw of markersOf(b.text || '')) {
+        const nid = raw.slice(2, -1);
+        if (state.blockById.has(nid)) wnotes.appendChild(makeWsNote(nid, dispNow));
+      }
+      const attach = document.createElement('div');
+      attach.className = 'ws-attach';
+      row.append(top, vers, src, cur, wnotes, attach);
+      frag.appendChild(row);
+      rows.set(b.id, row);
+    }
+    wsList.replaceChildren(frag);
+    state.wsRows = rows;
+    state.wsRows.forEach((_row, id) => updateWsRowView(id));
+    wsList.scrollTop = 0;
+  }
+
+  function renderChapterNav(ch) {
+    const nav = $('#chapter-nav');
+    nav.replaceChildren();
+    const i = state.chapters.indexOf(ch);
+    const prev = state.chapters[i - 1], next = state.chapters[i + 1];
+    const mk = (t, dir) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = dir;
+      if (t) {
+        b.textContent = (dir === 'prev' ? '← 上一章　' : '下一章　') + (t.title || t.code);
+        b.addEventListener('click', () => openChapter(t.code));
+      } else {
+        b.textContent = dir === 'prev' ? '已是第一章' : '已是最后一章';
+        b.disabled = true;
+      }
+      return b;
+    };
+    nav.append(mk(prev, 'prev'), mk(next, 'next'));
+  }
+
+  function updateChapterTitle(ch) {
+    const t = deriveTitle(ch);
+    if (t === ch.title) return;
+    ch.title = t;
+    if (ch === state.current) $('#page').classList.toggle('is-index', /索引/.test(t));
+    renderToc();
+    renderChapterNav(ch);
+  }
+
+  // ------------------------------------------------------------------ 焦点
+  function updateTogglePosition(el) {
+    if (!el || el.classList.contains('blk-figure')) { quickBar.hidden = true; copyBar.hidden = true; return; }
+    quickBar.hidden = false;
+    copyBar.hidden = false;
+    const top = Math.max(0, el.offsetTop + 2) + 'px';
+    quickBar.style.top = top;
+    copyBar.style.top = top;
+  }
+  const stepLabel = d => (d === 'current' ? '现' : d === 'source' ? '原' : (d === state.base ? '底' : d));
+  const stepClass = (d, base=state.base) => d === 'current' ? 'c-cur' : d === 'source' ? 'c-src' : d === base ? 'c-base' : 'c-ver';
+  const stepTitle = d => (d === 'current' ? '回到现本（可编辑）' : d === 'source' ? '显示原文' : (d === state.base ? `预览底本 ${d}（只读）` : `预览 ${d}（只读）`));
+  function updateToggleLabel() {
+    const steps = cycleSteps();
+    if (state.focusId == null || !steps.length) { quickBar.hidden = true; return; }
+    quickBar.hidden = false;
+    const disp = displayOf(state.focusId);
+    quickBar.replaceChildren(...steps.map(st => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'blk-chip ' + stepClass(st) + (st === disp ? ' on' : '');
+      b.dataset.disp = st;
+      b.textContent = stepLabel(st);
+      b.title = stepTitle(st);
+      return b;
+    }));
+  }
+  function positionToggleForFocus() {
+    if(asReader()){if(activeRead)selectPair(entry(activeRead));return}
+    const id = state.focusId;
+    if (!id) { quickBar.hidden = true; copyBar.hidden = true; return; }
+    updateTogglePosition(blockEl(id));
+    updateToggleLabel();
+  }
+
+  function updateWsBadge(id) {
+    const row = state.wsRows.get(id);
+    const ch = state.current;
+    if (!row || !ch) return;
+    const badge = row.querySelector('.ws-badge');
+    const hasBase = Object.prototype.hasOwnProperty.call(ch.baseMap, id);
+    const work = ch.workMap[id] ?? '';
+    const showBadge = refDisplayOf(id) === 'current';
+    badge.hidden = !showBadge;
+    if (!hasBase) {
+      badge.textContent = work ? '新译' : '未译';
+      badge.className = 'ws-badge' + (work ? ' changed' : '');
+    } else if (work === ch.baseMap[id]) {
+      badge.textContent = '同底本';
+      badge.className = 'ws-badge';
+    } else {
+      badge.textContent = '已改';
+      badge.className = 'ws-badge changed';
+    }
+    updateWsVers(id);
+  }
+
+  function updateWsVers(id) {
+    const row = state.wsRows.get(id);
+    const ch = state.current;
+    if (!row || !ch) return;
+    const box = row.querySelector('.ws-vers');
+    if (!box) return;
+    if (!row.classList.contains('focus')) { box.replaceChildren(); return; }
+    const disp = refDisplayOf(id);
+    const auto = refAutoOf(id);
+    box.replaceChildren(...refSteps().map(st => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ws-ver ' + stepClass(st) + (st === disp ? ' on' : '');
+      b.dataset.disp = st;
+      b.textContent = stepLabel(st);
+      b.title = st === auto ? '与参照区当前一致' : '临时查看，离开本段后恢复';
+      return b;
+    }));
+  }
+
+  function setRefOverride(id, st) {
+    clearSentenceHighlights();
+    if (st === refAutoOf(id)) state.refOverrides.delete(id);
+    else state.refOverrides.set(id, st);
+    updateWsRowView(id);
+  }
+
+  function stepTextOf(ch, id, step) {
+    if (step === 'current') return ch.workMap[id] ?? '';
+    if (step === 'source') return state.blockById.get(id)?.text || '';
+    return state.raw.versions[step]?.[ch.code]?.map?.[id] ?? '—';
+  }
+
+  function attachLabelOf(st) {
+    if (st === 'current') return '附带 现本';
+    if (st === 'source') return '附带 原文';
+    return st === state.base ? `附带 底本 ${st}` : `附带 ${st}`;
+  }
+
+  function updateWsRowView(id) {
+    const row = state.wsRows.get(id);
+    const ch = state.current;
+    if (!row || !ch || row.classList.contains('ws-figure')) return;
+    const disp = refDisplayOf(id);
+    row.dataset.display = disp;
+    row.dataset.tone = stepClass(disp);
+    const cur = row.querySelector('.ws-cur');
+    if (cur) {
+      cur.contentEditable = 'false';
+      cur.spellcheck = false;
+      if (disp !== 'source') setRichText(cur, stepTextOf(ch, id, disp));
+    }
+    const attach = row.querySelector('.ws-attach');
+    let showAttach = false;
+    if (attach) {
+      const att = state.refAttach;
+      if (att && state.focusId === id && att !== disp && refSteps().includes(att)) {
+        const attText = stepTextOf(ch, id, att);
+        const mainText = stepTextOf(ch, id, disp);
+        if (attText !== mainText) {
+          attach.dataset.label = attachLabelOf(att);
+          setRichText(attach, attText);
+          showAttach = true;
+        }
+      }
+    }
+    row.classList.toggle('show-attach', showAttach);
+    row.querySelectorAll('.ws-note').forEach(el => paintWsNote(el, disp));
+    updateWsBadge(id);
+  }
+
+  function scrollWsToRow(row, behavior = 'smooth') {
+    if (!row) return;
+    const top = row.offsetTop - Math.max(5, Math.min(wsList.clientHeight * .32, wsList.clientHeight-row.offsetHeight-6));
+    wsList.scrollTo({ top: Math.max(0, top), behavior });
+  }
+
+  function syncWorkspaceScroll() {
+    if(asReader()||!active)return;
+    if (trackingPane) return;
+    const ch = state.current, id = state.focusId;
+    if (!ch || !id) return;
+    const row = state.wsRows.get(id);
+    const el = blockEl(id);
+    if (!row || !el) return;
+    const wr = readerWrap.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const mid = wr.top + wr.height / 2;
+    const f = Math.min(1, Math.max(0, (mid - r.top) / Math.max(1, r.height)));
+    const wl = wsList;
+    const lr = wl.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    const rowTop = rr.top - lr.top + wl.scrollTop;
+    const raw = rowTop + f * rr.height - wl.clientHeight * 0.5;
+    const room=wl.clientHeight-rr.height;
+    const target = room>=12
+      ? Math.max(rowTop-room+6,Math.min(rowTop-6,raw))
+      : rowTop-5+(Math.min(1,Math.max(0,wr.top-r.top)/Math.max(1,r.height-wr.height))) * Math.max(0,-room);
+    const max = Math.max(0, wl.scrollHeight - wl.clientHeight);
+    const next = Math.min(max, Math.max(0, target));
+    if (Math.abs(wl.scrollTop - next) > 0.5) wl.scrollTop = next;
+  }
+
+  function scrollPageToBlock(el, focusCaret = false) {
+    if (!el) return;
+    state.suppressAutoFocusUntil = performance.now() + 1000;
+    const wr = readerWrap.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const target = readerWrap.scrollTop + (r.top - wr.top) - wr.height * 0.5 + r.height / 2;
+    readerWrap.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+    if (focusCaret && el.dataset.display === 'current') focusBlockEnd(el);
+  }
+
+  function setFocus(id, opts = {}) {
+    if (!state.current || !state.blockById.has(id)) return;
+    if (state.focusId === id) {
+      if (opts.scrollPage) scrollPageToBlock(blockEl(id), opts.focusPage);
+      positionToggleForFocus();
+      return;
+    }
+    let oldFocusId = null;
+    if (state.focusId) {
+      oldFocusId = state.focusId;
+      const oldRow = state.wsRows.get(oldFocusId);
+      if (oldRow) {
+        oldRow.classList.remove('focus');
+        state.refOverrides.delete(oldFocusId);
+      }
+      const ob = blockEl(oldFocusId);
+      if (ob) ob.classList.remove('focus');
+    }
+    state.focusId = id;
+    if (oldFocusId) updateWsRowView(oldFocusId);
+    const el = blockEl(id);
+    if (el) el.classList.add('focus');
+    const row = state.wsRows.get(id);
+    if (row) {
+      row.classList.add('focus');
+      updateWsRowView(id);
+      applyWsExpansion();
+      if (opts.wsScroll !== false) scrollWsToRow(row, opts.instant ? 'auto' : 'smooth');
+    }
+    $('#ws-focus-label').textContent = id;
+    positionToggleForFocus();
+    markFocusDirty();
+    if (opts.scrollPage) scrollPageToBlock(el, opts.focusPage);
+  }
+
+  function applyWsExpansion() {
+    const ch = state.current;
+    if (!ch) return;
+    state.wsRows.forEach(row => row.classList.remove('near'));
+    const ids = ch.blocks.map(b => b.id);
+    const fi = ids.indexOf(state.focusId);
+    if (fi < 0) return;
+    const up = Math.max(0, Math.min(3, state.expandUp | 0));
+    const down = Math.max(0, Math.min(3, state.expandDown | 0));
+    for (let k = 1; k <= up; k++) {
+      const row = state.wsRows.get(ids[fi - k]);
+      if (row) row.classList.add('near');
+    }
+    for (let k = 1; k <= down; k++) {
+      const row = state.wsRows.get(ids[fi + k]);
+      if (row) row.classList.add('near');
+    }
+  }
+
+  function pickCenterBlock() {
+    if(asReader()||!active)return;
+    if (trackingPane) return;
+    if (!state.current) return;
+    const blks = content.querySelectorAll('.blk,.blk-figure');
+    if (!blks.length) return;
+    const wr = readerWrap.getBoundingClientRect();
+    const mid = wr.top + wr.height / 2;
+    // 滞回带：焦点段中心还在屏幕中段附近时不换段，避免滚动时焦点频繁跳动
+    const cur = state.focusId ? blockEl(state.focusId) : null;
+    if (cur) {
+      const cr = cur.getBoundingClientRect();
+      const band = Math.max(56, Math.min(cr.height * 0.5, wr.height * 0.16));
+      if (Math.abs((cr.top + cr.bottom) / 2 - mid) <= band) {
+        positionToggleForFocus();
+        syncWorkspaceScroll();
+        return;
+      }
+    }
+    let best = null, bestD = Infinity;
+    for (const el of blks) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom < wr.top || r.top > wr.bottom) continue;
+      const d = Math.abs((r.top + r.bottom) / 2 - mid);
+      if (d < bestD) { bestD = d; best = el; }
+    }
+    if (best && best.dataset.id) {
+      if (state.focusId !== best.dataset.id) setFocus(best.dataset.id, { instant: true, wsScroll: false });
+      else positionToggleForFocus();
+      syncWorkspaceScroll();
+    }
+  }
+
+  function setBlockDisplay(id, disp, opts = {}) {
+    clearSentenceHighlights();
+    if (disp === defaultDisplay()) state.displayOverrides.delete(id);
+    else state.displayOverrides.set(id, disp);
+    const el = blockEl(id);
+    if (el) {
+      const before = el.getBoundingClientRect().top;
+      paintBlock(el);
+      const after = el.getBoundingClientRect().top;
+      if (Math.abs(after - before) > 1) {
+        state.suppressAutoFocusUntil = performance.now() + 300;
+        readerWrap.scrollTop += (after - before);
+      }
+      updateInlineNotes(id);
+      if (opts.focus && el.dataset.display === 'current') focusBlockEnd(el);
+    }
+    if (state.refFollow) updateWsRowView(id);
+    if (state.focusId === id) positionToggleForFocus();
+  }
+
+  function focusBlockEnd(el) {
+    try {
+      el.focus();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (e) { /* ignore */ }
+  }
+
+  function openChapter(code, opts = {}) {
+    if(!opts.loaded){
+      if(document.body.classList.contains('drawer'))$('#veil').click();
+      if(state.current?.code===code){readerWrap.scrollTop=0;return}
+      location.hash=url(state.book.id,code);return;
+    }
+    const ch = state.chapters.find(c => c.code === code);
+    if (!ch) return;
+    if (document.activeElement?.closest?.('.ws-cur')) document.activeElement.blur();
+    if (state.current && state.current !== ch) state.current.scrollTop = readerWrap.scrollTop;
+    closeCopyMenu();
+    state.current = ch;
+    state.focusId = null;
+    clearSentenceHighlights();
+    state.displayOverrides.clear();
+    state.refOverrides.clear();
+    $('#ws-focus-label').textContent = '';
+    quickBar.hidden = true;
+    setPref(KEY.lastChapter(state.book.path),code);
+    renderChapter(ch);
+    renderToc();
+    const restore = (opts.restoreFocus && state.focusRec && state.focusRec.code === ch.code) ? state.focusRec : null;
+    requestAnimationFrame(() => {
+      if(state.current!==ch)return;
+      if (restore && restore.id && ch.blocks.some(b => b.id === restore.id)) {
+        readerWrap.scrollTop = restore.scrollTop || 0;
+        const el = blockEl(restore.id);
+        if (el) {
+          const wr = readerWrap.getBoundingClientRect();
+          const r = el.getBoundingClientRect();
+          state.suppressAutoFocusUntil = performance.now() + 500;
+          readerWrap.scrollTop = Math.max(0, readerWrap.scrollTop + (r.top - wr.top) - wr.height * 0.5 + r.height / 2);
+          setFocus(restore.id, { instant: true, wsScroll: false });
+          syncWorkspaceScroll();
+          markFocusDirty();
+          return;
+        }
+      }
+      readerWrap.scrollTop = ch.scrollTop || 0;
+      pickCenterBlock();
+      markFocusDirty();
+    });
+  }
+
+  // ------------------------------------------------------------------ 顶栏语言切换
+  function setPrimary(mode) {
+    if (state.primary === mode) return;
+    state.primary = mode;
+    state.editorLanguage=mode;
+    document.body.classList.toggle('mode-en', mode === 'en');
+    state.displayOverrides.clear();
+    state.refOverrides.clear();
+    if (content.contains(document.activeElement)) document.activeElement.blur?.();
+    persistSettings();
+    renderTopbar();
+    const ch = state.current;
+    if (ch) {
+      const anchor = state.focusId ? blockEl(state.focusId) : null;
+      const beforeTop = anchor ? anchor.getBoundingClientRect().top : null;
+      state.suppressAutoFocusUntil = performance.now() + 300;
+      content.querySelectorAll('.blk').forEach(paintBlock);
+      content.querySelectorAll('.blk-note').forEach(el => paintInlineNote(el, displayOf(el.dataset.parent)));
+      state.wsRows.forEach((_row, id) => updateWsRowView(id));
+      if (anchor && beforeTop !== null) readerWrap.scrollTop += anchor.getBoundingClientRect().top - beforeTop;
+      positionToggleForFocus();
+    }
+  }
+
+  // ------------------------------------------------------------------ 滚动联动
+  let wsSyncRaf = 0, focusTimer = 0;
+  readerWrap.addEventListener('scroll', () => {
+    closeCopyMenu();
+    if(asReader())return;
+    if (state.current) state.current.scrollTop = readerWrap.scrollTop;
+    if (wsSyncRaf) return;
+    wsSyncRaf = requestAnimationFrame(() => {
+      wsSyncRaf = 0;
+      syncWorkspaceScroll();
+      if (performance.now() < state.suppressAutoFocusUntil) return;
+      clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => {
+        if (performance.now() >= state.suppressAutoFocusUntil) pickCenterBlock();
+      }, 120);
+    });
+  }, { passive: true });
+
+  // ------------------------------------------------------------------ 正文编辑
+  content.addEventListener('mousedown', e => {
+    if(e.button!==0)return;
+    const blk = e.target.closest('.blk');
+    if (!blk) return;
+    setFocus(blk.dataset.id, { instant: true, wsScroll: true });
+  });
+  content.addEventListener('focusin', e => {
+    const blk = e.target.closest?.('.blk,.blk-figure');
+    if (blk && blk.dataset.id && state.focusId !== blk.dataset.id) setFocus(blk.dataset.id, { instant: true, wsScroll: true });
+  });
+  content.addEventListener('dragstart', e => e.preventDefault());
+  content.addEventListener('load', () => positionToggleForFocus(), true);
+
+  content.addEventListener('input', e => {
+    const noteEl = e.target.closest?.('.blk-note');
+    if (noteEl) {
+      if (!noteEl.isContentEditable) return;
+      const nid = noteEl.dataset.note;
+      const nch = state.blockChapter?.get(nid);
+      if (!nch) return;
+      nch.workMap[nid] = serializeEl(noteEl).replace(/\u00a0/g, ' ');
+      markEdited(nch);
+      state.wsRows.forEach((row, pid) => row.querySelectorAll('.ws-note').forEach(el => {
+        if (el.dataset.note === nid) paintWsNote(el, refDisplayOf(pid));
+      }));
+      return;
+    }
+    const blk = e.target.closest?.('.blk');
+    if (!blk || blk.dataset.display !== 'current') return;
+    const ch = state.current;
+    if (!ch) return;
+    const id = blk.dataset.id;
+    const text = serializeEl(blk);
+    ch.workMap[id] = text;
+    syncWsRowText(id);
+    markEdited(ch);
+    if (blk.dataset.kind === 'heading') updateChapterTitle(ch);
+    if (state.focusId === id) positionToggleForFocus();
+  });
+
+  content.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      const blk = e.target.closest?.('.blk');
+      if ((blk && blk.dataset.display === 'current') || e.target.closest?.('.blk-note')) e.preventDefault();
+    }
+    if (e.key === 'Escape') {
+      const blk = e.target.closest?.('.blk');
+      if (blk) blk.blur();
+    }
+  });
+
+  function handlePlainPaste(e) {
+    const editable = e.target.closest?.('[contenteditable="true"]');
+    if (!editable) return;
+    e.preventDefault();
+    const text = (e.clipboardData || window.clipboardData).getData('text/plain');
+    if (!text) return;
+    const clean = text.replace(/\r\n?/g, '\n').replace(/\n+/g, ' ');
+    try { document.execCommand('insertText', false, clean); }
+    catch (err) {
+      const sel = window.getSelection();
+      if (!sel.rangeCount) return;
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      range.insertNode(document.createTextNode(clean));
+      range.collapse(false);
+    }
+  }
+  content.addEventListener('paste', handlePlainPaste);
+  content.addEventListener('click', e => {
+    const ref = e.target.closest?.('.fnref');
+    if (!ref || !ref.dataset.note) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if(asReader()){
+      const row=ref.closest('.passage'),note=state.blockById.get(ref.dataset.note);
+      if(!note||!row){toast('未找到这条注释');return}
+      const source=!!ref.closest('.side-source');
+      const slot=row.querySelector('.reading-note');
+      const key=ref.dataset.note+(source?'-src':'-tr');
+      if(slot)slot.remove();
+      if(slot?.dataset.key===key)return;
+      const text=document.createElement('aside');text.className='reading-note'+(source?' src-note':'');text.dataset.key=key;text.dataset.note=ref.dataset.note;
+      text.textContent=source?note.text:(note.translated||note.text);
+      row.append(text);return;
+    }
+    const noteEl = content.querySelector(`.blk-note[data-note="${CSS.escape(ref.dataset.note)}"]`);
+    if (noteEl) noteEl.hidden = !noteEl.hidden;
+  });
+
+  // ------------------------------------------------------------------ 参照区
+  function syncWsRowText(id) {
+    if (state.current) updateWsRowView(id);
+  }
+
+  function toggleWsNote(row, nid) {
+    const el = [...row.querySelectorAll('.ws-note')].find(x => x.dataset.note === nid);
+    if (el) el.hidden = !el.hidden;
+  }
+  wsList.addEventListener('click', e => {
+    const row = e.target.closest('.ws-row');
+    if (!row) return;
+    const verBtn = e.target.closest('.ws-ver');
+    if (verBtn) { e.preventDefault(); setRefOverride(row.dataset.id, verBtn.dataset.disp); return; }
+    const ref = e.target.closest('.fnref');
+    if (ref && ref.dataset.note) { e.preventDefault(); toggleWsNote(row, ref.dataset.note); return; }
+    if (!window.getSelection()?.isCollapsed) return;
+    if(row.classList.contains('ws-figure')){
+      const fig=blockEl(row.dataset.id);
+      fig.focus({preventScroll:true});
+      setFocus(row.dataset.id,{scrollPage:true,wsScroll:false});
+      return;
+    }
+    if (row.dataset.id === state.focusId) return;
+    setFocus(row.dataset.id, { scrollPage: true, wsScroll: false, focusPage: false });
+  });
+
+  // ------------------------------------------------------------------ 切换按钮
+  quickBar.addEventListener('mousedown', e => e.preventDefault());
+  quickBar.addEventListener('click', e => {
+    e.preventDefault();
+    const btn = e.target.closest('.blk-chip');
+    if (!btn || !state.focusId) return;
+    setBlockDisplay(state.focusId, btn.dataset.disp);
+  });
+
+  window.addEventListener('resize', () => {
+    closeCopyMenu();
+    if(innerWidth>900)setPanelWidth(+readJSON(PANEL_KEY, defaultPanel()),false);
+    else layoutReaderCenter();
+    positionToggleForFocus();
+    if (performance.now() >= state.suppressAutoFocusUntil) pickCenterBlock();
+  });
+
+  function restoreBase(id) {
+    const ch = state.current;
+    if (!ch || !Object.prototype.hasOwnProperty.call(ch.baseMap, id)) return;
+    ch.workMap[id] = ch.baseMap[id];
+    const el = blockEl(id);
+    if (el && displayOf(id) === 'current') paintBlock(el);
+    syncWsRowText(id);
+    markEdited(ch);
+    if (state.focusId === id) positionToggleForFocus();
+    toast('已用底本恢复本段');
+  }
+
+  // ------------------------------------------------------------------ 保存
+  function markEdited(ch) {
+    ch.revision++;
+    ch.dirty = true;
+    ch.error = null;
+    if(state.autoSave)flushChapter(ch);
+    updateSaveStatus();
+  }
+  async function flushAll() {
+    if (!state.book) return;
+    const dirty = state.chapters.filter(c => c.dirty && !c.saving);
+    for (const ch of dirty) {
+      await flushChapter(ch);
+    }
+  }
+  function updateFocusState() {
+    const el = $('#focus-state');
+    if (!el) return;
+    if (!state.book || !state.current) { el.textContent = ''; el.className = 'focus-state'; return; }
+    if (state.focusDirty || !state.focusRec) { el.textContent = '位置未记'; el.className = 'focus-state unsaved'; }
+    else { el.textContent = '位置已记'; el.className = 'focus-state saved'; }
+  }
+  function persistFocusNow() {
+    if(asReader())return;
+    if (!state.book || !state.current) return;
+    const rec = { code: state.current.code, id: state.focusId || null, scrollTop: Math.round(readerWrap.scrollTop), at: Date.now() };
+    writeJSON(KEY.focus(state.book.path), rec);
+    state.focusRec = rec;
+    state.focusDirty = false;
+    updateFocusState();
+  }
+  function markFocusDirty() {
+    if (!state.book) return;
+    const rec = state.focusRec;
+    const id = state.focusId || null;
+    const code = state.current ? state.current.code : null;
+    state.focusDirty = !(rec && rec.code === code && rec.id === id);
+    updateFocusState();
+  }
+  function updateSaveStatus() {
+    const btn = $('#btn-save');
+    if (!btn) return;
+    const errCh = state.chapters.find(c => c.error);
+    const saving = state.chapters.some(c => c.saving);
+    const dirty = state.chapters.some(c => c.dirty);
+    btn.classList.remove('err', 'busy');
+    if (errCh) {
+      btn.title = '保存失败：' + (errCh.error || '');
+      btn.classList.add('err');
+    } else if (saving) {
+      btn.title = `保存中…写入现本 ${state.target}`;
+      btn.classList.add('busy');
+    } else if (dirty) {
+      btn.title = state.autoSave ? '编辑中…将自动保存到现本' : '未保存（Ctrl+S 保存到现本）';
+      btn.classList.add('busy');
+    } else {
+      btn.title='保存到此浏览器（Ctrl+S）';
+    }
+  }
+  async function doSave() {
+    if (!state.book) return;
+    await flushAll();
+    const err = state.chapters.find(c => c.error);
+    if (err) toast('保存失败：' + err.error, true);
+    else { persistFocusNow(); toast(`已在此浏览器保存`); }
+  }
+
+  // ------------------------------------------------------------------ 设置窗口
+  function openSettingsDialog({ first = false } = {}) {
+    if (!state.book) return;
+    $('#settings-title').textContent = (first ? '开始设置 · ' : '设置 · ') + state.book.name;
+    $('#settings-submit').textContent = first ? '开始阅读' : '保存设置';
+    const baseSel = $('#set-base');
+    baseSel.replaceChildren();
+    if (state.versions.length) {
+      for (const v of state.versions) {
+        const o = document.createElement('option');
+        o.value = v;
+        o.textContent = v;
+        baseSel.appendChild(o);
+      }
+    } else {
+      const o = document.createElement('option');
+      o.value = '';
+      o.textContent = '无（从原文开始）';
+      baseSel.appendChild(o);
+    }
+    if (first) {
+      const def = defaultBaseTarget(state.versions);
+      baseSel.value = def.base || '';
+      $('#set-target').value = def.target;
+    } else {
+      baseSel.value = state.base || (state.versions.length ? state.versions[state.versions.length - 1] : '');
+      $('#set-target').value = state.target || suggestTarget(baseSel.value);
+    }
+    $('#set-zh').checked = state.primary !== 'en';
+    $('#set-en').checked = state.primary === 'en';
+    $('#set-font').value = [16, 17.5, 19, 21].includes(state.fontSize) ? String(state.fontSize) : '17.5';
+    $('#set-ws-font').value = [12, 14, 16, 18].includes(state.panelFontSize) ? String(state.panelFontSize) : '14';
+    $('#set-expand-up').value = String(state.expandUp || 0);
+    $('#set-expand-down').value = String(state.expandDown || 0);
+    $('#set-offset').value = [-10, -8, -5, 0, 5, 8].includes(state.pageOffsetPct) ? String(state.pageOffsetPct) : '-8';
+    $('#set-workspace').textContent = state.booksRoot || '当前浏览器';
+    $('#set-ref-follow').checked = state.refFollow !== false;
+    $('#set-notes-open').checked = state.notesOpen !== false;
+    $('#set-sentence-locate').checked = state.sentenceLocate !== false;
+    $('#set-autosave').checked = state.autoSave !== false;
+    $('#settings-msg').hidden = true;
+    renderCycleChoices(first ? null : state.switchButtons);
+    renderAttachChoices(first ? '' : state.refAttach);
+    syncRefControls();
+    $('#settings-dialog').showModal();
+    setTimeout(() => { const t = $('#set-target'); t.focus(); t.select(); }, 30);
+  }
+  function renderCycleChoices(selected) {
+    const box = $('#set-cycle');
+    box.replaceChildren();
+    const target = $('#set-target').value.trim();
+    const vers = state.versions.filter(v => v !== target);
+    const base = $('#set-base').value;
+    const items = [['current', '现本'], ['source', '原文'], ...vers.map(v => [v, v + (v === base ? '（底本）' : '')])];
+    const fallback = defaultSwitchButtons($('#set-base').value || null, target);
+    const sel = new Set(Array.isArray(selected) ? selected : fallback);
+    for (const [val, label] of items) {
+      const lab = document.createElement('label');
+      lab.className = stepClass(val,base);
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = val;
+      cb.checked = sel.has(val);
+      lab.append(cb, document.createTextNode(label));
+      box.appendChild(lab);
+    }
+  }
+  function selectedSwitchButtons() {
+    return [...$('#set-cycle').querySelectorAll('input[type="checkbox"]:checked')].map(c => c.value);
+  }
+  // “参照区附带”下拉：只列上面参与按钮里勾选的项
+  function renderAttachChoices(selected) {
+    const sel = $('#set-ref-attach');
+    if (!sel) return;
+    const cur = selected !== undefined ? selected : sel.value;
+    const checked = selectedSwitchButtons();
+    const target = $('#set-target').value.trim();
+    const opts = ['current', 'source', ...state.versions.filter(v => v !== target)].filter(x => checked.includes(x));
+    sel.replaceChildren();
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = '不附带';
+    sel.appendChild(none);
+    for (const st of opts) {
+      const o = document.createElement('option');
+      o.value = st;
+      o.textContent = st === 'current' ? '现本' : st === 'source' ? '原文' : (st === $('#set-base').value ? `底本 ${st}` : st);
+      sel.appendChild(o);
+    }
+    sel.value = opts.includes(cur) ? cur : '';
+  }
+  function syncRefControls() {
+    const checked = selectedSwitchButtons();
+    const cb = $('#set-ref-follow');
+    const canOpp = checked.includes('current') && checked.includes('source');
+    cb.disabled = !canOpp;
+    if (!canOpp) cb.checked = false;
+    renderAttachChoices($('#set-ref-attach').value || '');
+  }
+  $('#set-cycle').addEventListener('change', () => syncRefControls());
+  $('#set-base').addEventListener('change', () => { renderCycleChoices(selectedSwitchButtons()); syncRefControls(); });
+  $('#set-target').addEventListener('input', () => { renderCycleChoices(selectedSwitchButtons()); syncRefControls(); });
+  $('#settings-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const base = $('#set-base').value || null;
+    const target = $('#set-target').value.trim();
+    const msg = $('#settings-msg');
+    const fail = t => { msg.hidden = false; msg.textContent = t; };
+    if (!target) return fail('请填写现本名称。');
+    if (!/^[A-Za-z0-9_\-\u4e00-\u9fa5][A-Za-z0-9_\-\u4e00-\u9fa5.]*$/.test(target)) return fail('版本名只能含中文、字母、数字、下划线、短横线、点。');
+    if (['原文','参考','资源','源文件','工作','交付','清洗','对照','脚本','备份','术语库','索引'].includes(target)) return fail('该名称已保留。');
+    if (base && target.toLowerCase() === base.toLowerCase()) return fail('现本名称不能和底本相同。');
+    const pickedBtns = selectedSwitchButtons();
+    if (!pickedBtns.length) return fail('至少勾选一个参与按钮。');
+    if ($('#set-ref-follow').checked && !(pickedBtns.includes('current') && pickedBtns.includes('source'))) {
+      return fail('“正文与参照区相反（原 ⇄ 现）”需要同时勾选“现本”和“原文”。');
+    }
+    msg.hidden = true;
+    const first = !state.settingsReady;
+    const s = {
+      base, target,
+      primary: $('#set-en').checked ? 'en' : 'zh',
+      fontSize: parseFloat($('#set-font').value) || 17.5,
+      wsFont: parseFloat($('#set-ws-font').value) || 14,
+      expandUp: parseInt($('#set-expand-up').value, 10) || 0,
+      expandDown: parseInt($('#set-expand-down').value, 10) || 0,
+      pageOffset: parseFloat($('#set-offset').value) || 0,
+      switchButtons: pickedBtns,
+      refFollow: $('#set-ref-follow').checked,
+      refMode: state.refMode,
+      refAttach: $('#set-ref-attach').value || '',
+      notesOpen: $('#set-notes-open').checked,
+      sentenceLocate: $('#set-sentence-locate').checked,
+      autoSave: $('#set-autosave').checked,
+    };
+    if (!first) {await flushAll();if(state.chapters.some(ch=>ch.error))return fail('请先导出未保存的修改')}
+    state.editorLanguage=s.primary;
+    state.settingsReady = false;
+    applySettings(s);
+    state.settingsReady = true;
+    persistSettings();
+    $('#settings-dialog').close();
+    if (first) {
+      renderTopbar();
+      renderToc();
+      const code = state.chapters[0]?.code;
+      if (code) openChapter(code);
+    } else {
+    }
+  });
+
+  // ------------------------------------------------------------------ 书库
+  const PANEL_KEY = 'reader.panelW';
+  const defaultPanel=()=>Math.min(475,Math.max(294,innerWidth*(innerWidth<=1390 ? .239 : .265)));
+  function layoutReaderCenter() {
+    const page = $('#page');
+    if(!page)return;
+    if(asReader()){
+      readerWrap.style.paddingLeft=readerWrap.style.paddingRight='';
+      const slack=Math.max(0,(readerWrap.clientWidth-page.offsetWidth)/2);
+      page.style.transform=pairMode()&&innerWidth>900?'translateX(-'+Math.min(Math.max(slack,innerWidth*.012),innerWidth*.022)+'px)':'';
+      return;
+    }
+    if (window.matchMedia('(max-width: 720px)').matches) {
+      readerWrap.style.paddingLeft = '';
+      readerWrap.style.paddingRight = '';
+      page.style.transform = '';
+      return;
+    }
+    const tocEl = $('#toc');
+    const tocCollapsed = document.body.classList.contains('toc-collapsed');
+    const L = tocCollapsed||innerWidth<1110 ? 0 : tocEl.getBoundingClientRect().width;
+    const R = innerWidth<=900?0:panelEl.getBoundingClientRect().width;
+    const gutter=innerWidth<900?36:44;
+    readerWrap.style.paddingLeft=readerWrap.style.paddingRight=gutter+'px';
+    const avail=Math.max(280,readerWrap.clientWidth-gutter*2);
+    const pageW = Math.min(740, avail);
+    const slack = Math.max(0, (avail - pageW) / 2);
+    let dx=(R-L)/2+((state.pageOffsetPct||0)/100-.018)*innerWidth;
+    dx = Math.max(-slack, Math.min(slack, dx));
+    page.style.transform = Math.abs(dx) > 0.5 ? `translateX(${dx.toFixed(1)}px)` : '';
+  }
+  function setPanelWidth(w, save = true) {
+    const max=Math.min(760,Math.max(270,innerWidth-(innerWidth>=1110?730:570)));
+    const width = Math.min(max, Math.max(240, Math.round(+w || 304)));
+    document.documentElement.style.setProperty('--side-w-r', width + 'px');
+    if (save) writeJSON(PANEL_KEY, width);
+    layoutReaderCenter();
+    return width;
+  }
+  function initPanelResizer() {
+    if (!panelResizer) return;
+    panelResizer.addEventListener('pointerdown', e => {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      panelResizer.setPointerCapture(e.pointerId);
+      panelResizer.classList.add('dragging');
+      const startX = e.clientX;
+      const startW = panelEl.getBoundingClientRect().width;
+      const move = ev => { setPanelWidth(startW + (startX - ev.clientX), false); };
+      const up = () => {
+        panelResizer.removeEventListener('pointermove', move);
+        panelResizer.removeEventListener('pointerup', up);
+        panelResizer.removeEventListener('pointercancel', up);
+        panelResizer.classList.remove('dragging');
+        setPanelWidth(panelEl.getBoundingClientRect().width, true);
+        positionToggleForFocus();
+      };
+      panelResizer.addEventListener('pointermove', move);
+      panelResizer.addEventListener('pointerup', up);
+      panelResizer.addEventListener('pointercancel', up);
+    });
+    panelResizer.addEventListener('dblclick', () => setPanelWidth(defaultPanel()));
+  }
+
+  // ------------------------------------------------------------------ 原句定位
+  let sentenceSelRaf = 0;
+  function supportsHighlight() {
+    return typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight !== 'undefined';
+  }
+  // 句级定位。只按原文 → 译文建表，反向选择复用同一份边界。
+  const sentenceMap = (() => {
+    const abbr = /(?:^|[^\p{L}])(?:mr|mrs|ms|dr|prof|st|vs|figs?|vols?|ch|pp?|cf|eds?|jr|sr|e\.g|i\.e|z\.b|bzw|vgl|hrsg|u\.a|abb|bd|m|mme|etc)$/iu;
+    const notes = /\[\^[^\]\r\n]+\]/g;
+    const keyRE = /\[\^[^\]\r\n]+\]|\d+(?:[.,]\d+)*|[\p{Script=Latin}]{4,}/gu;
+    const weight = s => Math.max(1, s.replace(notes,'').replace(/[^\p{L}\p{N}]/gu,'').length);
+    function split(s) {
+      const rows = [];
+      let start = 0;
+      function add(end) {
+        const raw = s.slice(start, end), text = raw.trim();
+        const left = start + raw.length - raw.trimStart().length;
+        start = end;
+        if (!text) return;
+        const plain = text.replace(notes, '');
+        const keys = (text.normalize('NFKC').toLowerCase().match(keyRE) || []);
+        if (/[?？]/.test(plain)) keys.push('?');
+        rows.push({start:left, end:left+text.length, text, keys, size:weight(text)});
+      }
+      // 注码、缩写、小数和省略号内部不能切句。闭引号和句尾注码归前句。
+      const stops = /\[\^[^\]\r\n]+\]|[。！？!?；;….\n]+/g;
+      let m;
+      while ((m = stops.exec(s))) {
+        if (m[0][0] === '[') continue;
+        let end = stops.lastIndex;
+        if (m[0] === '.') {
+          const left = s.slice(Math.max(start, m.index-16), m.index);
+          if ((/\d$/.test(left) && /\d/.test(s[end] || '')) ||
+              (/\p{L}$/u.test(left) && /[\p{Script=Latin}]/u.test(s[end] || '')) ||
+              (abbr.test(left) && end < s.length) ||
+              (/(?:^|\s)nos?$/i.test(left) && /^\s*\d/.test(s.slice(end))) ||
+              (/(?:^|\s)[A-Z]$/.test(left) && /^\s+[A-Z][a-z]+/.test(s.slice(end)))) continue;
+        }
+        if (/^(?:…+|\.{2,})$/.test(m[0]) && /^[\p{Ll}\p{Script=Han}]/u.test(s.slice(end).trimStart())) continue;
+        while (end < s.length && /["'”’»」』）)\]】]/.test(s[end])) end++;
+        if (/^[,，、]/.test(s.slice(end))) continue;
+        const suffix = /^(?:[ \t]*\[\^[^\]\r\n]+\])+/.exec(s.slice(end));
+        if (suffix) end += suffix[0].length;
+        add(end);
+        stops.lastIndex = end;
+      }
+      add(s.length);
+      return rows;
+    }
+
+    function index(rows) {
+      const map = new Map();
+      rows.forEach((s, i) => {
+        for (const key of new Set(s.keys)) map.set(key, map.has(key) ? -1 : i);
+      });
+      return map;
+    }
+    // 同时只在两端各出现一次的注码、数字、保留原词和问句。歧义或交叉时放弃该锚点。
+    function anchors(a, b) {
+      const x = index(a), y = index(b), pairs = [];
+      for (const [key, i] of x) {
+        const j = y.get(key);
+        if (i >= 0 && j >= 0) pairs.push([i,j]);
+      }
+      pairs.sort((p,q) => p[0]-q[0] || p[1]-q[1]);
+      const distinct = pairs.filter(([i,j],k) => !k || i!==pairs[k-1][0] || j!==pairs[k-1][1]);
+      const ok = new Set();
+      let hi = -1, lo = b.length;
+      for (const [i,j] of distinct) {
+        if (j > hi) ok.add(i);
+        hi = Math.max(hi, j);
+      }
+      const out = [];
+      for (let k=distinct.length-1; k>=0; --k) {
+        const [i,j] = distinct[k];
+        if (j < lo && ok.has(i) && i!==distinct[k-1]?.[0] && i!==distinct[k+1]?.[0]) out.push([i,j]);
+        lo = Math.min(lo, j);
+      }
+      return out.reverse();
+    }
+
+    function positions(rows) {
+      const p = [0];
+      for (const r of rows) p.push(p.at(-1) + r.size);
+      return p.map(v => v / p.at(-1));
+    }
+    function compatible(a,b) {
+      const numbers = s => s.keys.filter(k => /^[\d\[]/.test(k));
+      const x = numbers(a), y = numbers(b);
+      return x.join('|') === y.join('|') && a.keys.includes('?') === b.keys.includes('?');
+    }
+
+    function clauses(s) {
+      return [...s.text.matchAll(/(?:[,:](?!\d)|[，：—]+)\s*/g)];
+    }
+
+    function build(source, translation) {
+      const a = split(source), b = split(translation), groups = [];
+      if (!a.length || !b.length) return null;
+      const scale = a.reduce((v,s)=>v+s.size,0) / b.reduce((v,s)=>v+s.size,0);
+      function emit(x,y,strong) {
+        if (x.length===1 && y.length===1) {
+          const ratio = x[0].size / y[0].size / scale;
+          strong = strong && compatible(x[0],y[0]) && ratio>=.32 && ratio<=3.1;
+        } else strong = false;
+        groups.push({sides:[x,y], pos:[positions(x),positions(y)], mode:strong?'exact':'approx'});
+      }
+      function interval(x, y) {
+        if (!x.length || !y.length) return;
+        // 锚点之间句数相等就按序配。仅在不等长的小区间内估计拆句和合句。
+        if (x.length === y.length) {
+          x.forEach((r,i) => emit([r],[y[i]],true));
+          return;
+        }
+        const u = positions(x), v = positions(y);
+        let l=0, r=0, i=1, j=1;
+        while (i<x.length && j<y.length) {
+          const span = Math.min(u[i]-u[i-1],u[i+1]-u[i],v[j]-v[j-1],v[j+1]-v[j]);
+          if (Math.abs(u[i]-v[j]) <= span*.30) {
+            emit(x.slice(l,i),y.slice(r,j),false);
+            l=i++; r=j++;
+          } else if (u[i]<v[j]) i++;
+          else j++;
+        }
+        emit(x.slice(l),y.slice(r),false);
+      }
+      const pins=anchors(a,b);
+      // “甲，乙。丙。”和“甲。乙。丙。”可顺数。只把拆合处标为大概对应。
+      if (a.length!==b.length) {
+        const lengths = rows => {
+          let n=0;
+          return rows.map(s => n+=1+clauses(s).length);
+        };
+        const ends=lengths(a), other=lengths(b);
+        if (ends.at(-1)===other.at(-1) && pins.every(([p,q]) =>
+            (ends[p-1]||0)<other[q] && (other[q-1]||0)<ends[p])) {
+          let l=0,r=0,j=0;
+          for (let i=0;i<a.length;i++) {
+            while (other[j]<ends[i]) j++;
+            if (ends[i]!==other[j]) continue;
+            emit(a.slice(l,i+1),b.slice(r,j+1),true);
+            l=i+1; r=j+1;
+          }
+          return groups;
+        }
+      }
+      let i=0, j=0;
+      for (const [p,q] of pins) {
+        if ((p===i)!==(q===j) || (p===a.length-1)!==(q===b.length-1)) continue;
+        interval(a.slice(i,p),b.slice(j,q));
+        emit([a[p]],[b[q]],true);
+        i=p+1; j=q+1;
+      }
+      interval(a.slice(i),b.slice(j));
+      return groups;
+    }
+
+    // 先固定每句的定位区间，拖动时只求交集。切点只用于查找，不画在词中间。
+    function windows(group, side) {
+      const from = group.sides[side], to = group.sides[1-side];
+      if (to.length===1) return [{start:from[0].start,end:from.at(-1).end,target:to[0]}];
+      const u = group.pos[side], v = group.pos[1-side];
+      const cuts = [from[0].start];
+      const breaks = from.length===1 ? clauses(from[0]) : [];
+      let i=0;
+      for (let j=1;j<to.length;j++) {
+        if (breaks.length===to.length-1) {
+          const m=breaks[j-1];
+          cuts.push(from[0].start+m.index+m[0].length);
+          continue;
+        }
+        while (i+1<from.length && u[i+1]<=v[j]) i++;
+        const s=from[i];
+        let at=Math.round(s.text.length*(v[j]-u[i])/(u[i+1]-u[i]));
+        // 英文优先落到词间，避免双击一个词就亮起两个候选句。
+        while (at<s.text.length && /[\p{Script=Latin}\d]/u.test(s.text[at])) at++;
+        cuts.push(s.start+at);
+      }
+      cuts.push(from.at(-1).end);
+      return to.map((target,k)=>({start:cuts[k],end:cuts[k+1],target}));
+    }
+    let last;
+    return function locate(selected, other, l, r, isSource) {
+      const [source,translation] = isSource ? [selected,other] : [other,selected];
+      if (!last || last.source!==source || last.translation!==translation) {
+        last = {source,translation,groups:build(source,translation)};
+      }
+      if (l>r) [l,r]=[r,l];
+      while (l<r && /\s/.test(selected[l])) l++;
+      while (r>l && /\s/.test(selected[r-1])) r--;
+      if (l>=r || !last.groups) return null;
+      const side = isSource ? 0 : 1;
+      const spans = [];
+      let first,final;
+      for (const group of last.groups) {
+        const rows = group.sides[side];
+        if (rows[0].start>=r) break;
+        if (rows.at(-1).end<=l) continue;
+        const hits = rows.filter(s=>s.end>l && s.start<r);
+        if (!hits.length) continue;
+        first ??= hits[0]; final = hits.at(-1);
+        group.windows ??= [windows(group,0),windows(group,1)];
+        for (const {start,end,target:s} of group.windows[side]) {
+          if (start>=end || l>=end || r<=start) continue;
+          spans.push({mode:group.mode, start:s.start, end:s.end});
+        }
+      }
+      if (!spans.length) return null;
+      return {selfStart:first.start,selfEnd:final.end,spans,
+              otherStart:spans[0].start,otherEnd:spans.at(-1).end};
+    };
+  })();
+
+  function fragSerializedLength(node) {
+    let n = 0;
+    for (const c of node.childNodes) {
+      if (c.nodeType === 3) n += c.nodeValue.length;
+      else if (c.nodeType === 1) {
+        if (c.dataset && c.dataset.raw) n += c.dataset.raw.length;
+        else if (c.tagName === 'BR') n += 1;
+        else n += fragSerializedLength(c);
+      }
+    }
+    return n;
+  }
+  function offsetFromPoint(el, node, offset) {
+    try {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      r.setEnd(node, offset);
+      return fragSerializedLength(r.cloneContents());
+    } catch (e) { return 0; }
+  }
+  function rangeForOffsets(el, a, b) {
+    const segs = [];
+    let pos = 0;
+    const walk = n => {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) {
+          const len = c.nodeValue.length;
+          if (len) { segs.push({ node: c, type: 'text', start: pos, end: pos + len }); pos += len; }
+        } else if (c.nodeType === 1) {
+          if (c.dataset && c.dataset.raw) {
+            const len = c.dataset.raw.length;
+            segs.push({ node: c, type: 'raw', start: pos, end: pos + len });
+            pos += len;
+          } else if (c.tagName === 'BR') {
+            segs.push({ node: c, type: 'br', start: pos, end: pos + 1 });
+            pos += 1;
+          } else walk(c);
+        }
+      }
+    };
+    walk(el);
+    if (!segs.length) return null;
+    const total = pos;
+    a = Math.max(0, Math.min(total, a));
+    b = Math.max(a, Math.min(total, b));
+    if (b <= a) return null;
+    try {
+      const r = document.createRange();
+      let started = false, ended = false;
+      for (const sg of segs) {
+        if (sg.end <= a) continue;
+        if (sg.start >= b) break;
+        if (!started) {
+          if (sg.type === 'text') r.setStart(sg.node, Math.max(0, a - sg.start));
+          else r.setStartBefore(sg.node);
+          started = true;
+        }
+        if (b <= sg.end) {
+          if (sg.type === 'text') r.setEnd(sg.node, Math.max(0, b - sg.start));
+          else r.setEndAfter(sg.node);
+          ended = true;
+          break;
+        }
+      }
+      return started && ended ? r : null;
+    } catch (e) { return null; }
+  }
+
+  function contextForSelection() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    const elOf = n => (n && n.nodeType === 1 ? n : (n && n.parentElement)) || null;
+    const sEl = elOf(range.startContainer);
+    const eEl = elOf(range.endContainer);
+    if (!sEl || !eEl) return null;
+    const pick = cls => {
+      const a = sEl.closest('.' + cls), b = eEl.closest('.' + cls);
+      return a && b && a === b ? a : null;
+    };
+    if(pairMode()){
+      const cell=pick('read-cell'),row=cell?.closest('.pair');
+      if(!cell||!row)return null;
+      const isSource=cell.classList.contains('side-source');
+      return {id:row.dataset.id,selectedEl:cell,otherEl:row.querySelector(isSource?'.side-translation':'.side-source'),range,isSource};
+    }
+    const blk = pick('blk');
+    if (blk && !sEl.closest('.blk-note') && !sEl.closest('.blk-figure')) {
+      const id = blk.dataset.id;
+      if (!id || !state.blockById.has(id)) return null;
+      const row = state.wsRows.get(id);
+      if (!row) return null;
+      const midSrc = displayOf(id) === 'source';
+      const refSrc = refDisplayOf(id) === 'source';
+      if (midSrc === refSrc) return null;
+      const otherEl = midSrc ? row.querySelector('.ws-cur') : row.querySelector('.ws-src');
+      if (!otherEl) return null;
+      return { id, selectedEl: blk, otherEl, range, isSource:midSrc };
+    }
+    for (const cls of ['ws-src', 'ws-cur']) {
+      const el = pick(cls);
+      if (!el) continue;
+      const row = el.closest('.ws-row');
+      if (!row || !row.dataset.id) return null;
+      const id = row.dataset.id;
+      const mid = blockEl(id);
+      if (!mid) return null;
+      const refSrc = el.classList.contains('ws-src');
+      const midSrc = displayOf(id) === 'source';
+      if (refSrc === midSrc) return null;
+      return { id, selectedEl: el, otherEl: mid, range, isSource:refSrc };
+    }
+    return null;
+  }
+
+  let trackingPane = null;
+  let lastFollow = null;
+  function clearSentenceHighlights() {
+    trackingPane = null;
+    lastFollow = null;
+    if (supportsHighlight()) {
+      for (const name of ['sent-exact','sent-approx']) CSS.highlights.delete(name);
+    }
+  }
+
+  // 只滚动对面的窗格。用户正在拖动的窗格不参与双向滚动联动。
+  function followSentence(ctx, range, edge, backward) {
+    const pane = trackingPane === readerWrap ? wsList : readerWrap;
+    if (lastFollow?.el===ctx.otherEl && lastFollow.edge===edge) return;
+    lastFollow = {el:ctx.otherEl, edge};
+    const view=pane.getBoundingClientRect();
+    const box=range.getBoundingClientRect();
+    if (!view.height || !box.height) return;
+    const pad=Math.min(32,view.height*.10);
+    if (box.top>=view.top+pad && box.bottom<=view.bottom-pad) return;
+    let target=(box.top+box.bottom-view.top-view.bottom)/2;
+    if (box.height>view.height-2*pad) {
+      target=backward ? box.bottom-view.bottom+pad : box.top-view.top-pad;
+    }
+    pane.scrollBy({top:target,behavior:'instant'});
+  }
+
+  function selectionMatch(ctx) {
+    const selected=serializeEl(ctx.selectedEl), other=serializeEl(ctx.otherEl);
+    if (!selected.trim() || !other.trim() || other==='—') return null;
+    const a=offsetFromPoint(ctx.selectedEl,ctx.range.startContainer,ctx.range.startOffset);
+    const b=offsetFromPoint(ctx.selectedEl,ctx.range.endContainer,ctx.range.endOffset);
+    return sentenceMap(selected,other,a,b,ctx.isSource);
+  }
+
+  function updateSentenceHighlights() {
+    const ctx = state.sentenceLocate && state.current && contextForSelection();
+    const match = ctx && selectionMatch(ctx);
+    if (!match || !supportsHighlight()) { clearSentenceHighlights(); return; }
+    trackingPane=readerWrap.contains(ctx.selectedEl) ? readerWrap : wsList;
+    clearTimeout(focusTimer);
+    const lines = {exact:[],approx:[]};
+    const selection = window.getSelection();
+    const backward = selection.focusNode === ctx.range.startContainer &&
+                     selection.focusOffset === ctx.range.startOffset;
+    const edge=backward ? match.spans[0] : match.spans.at(-1);
+    let active;
+    for (const s of match.spans) {
+      const range=rangeForOffsets(ctx.otherEl,s.start,s.end);
+      if (!range) continue;
+      lines[s.mode].push(range);
+      if (s===edge) active=range;
+    }
+    for (const [mode,ranges] of Object.entries(lines)) {
+      const name='sent-'+mode;
+      if (ranges.length) CSS.highlights.set(name,new Highlight(...ranges));
+      else CSS.highlights.delete(name);
+    }
+    if(!pairMode()&&active)followSentence(ctx,active,edge.start,backward);
+  }
+
+  // 原生选区决定复制范围。句子匹配仅负责高亮。
+  const selectionTools=$('#selection-tools');
+  const copyTriggers=[...document.querySelectorAll('.copy-open')];
+  const quickSelection=[...document.querySelectorAll('#blk-copy [data-copy=selection],.reference-copy [data-copy=selection]')];
+  let menuTrigger=null, menuData=null;
+
+  function readingRange(){
+    const sel=window.getSelection();
+    if(!active||!sel?.rangeCount||sel.isCollapsed)return null;
+    const range=sel.getRangeAt(0);
+    const within=pane=>pane.contains(range.startContainer)&&pane.contains(range.endContainer);
+    return within(content)||within(wsList)?range:null;
+  }
+  function syncCopyControls(){
+    const range=readingRange(),ready=!!range;
+    if(range&&pairMode()){
+      const node=range.startContainer;
+      selectPair((node.nodeType===1?node:node.parentElement)?.closest('.pair'));
+    }
+    for(const btn of quickSelection)btn.disabled=!ready;
+    selectionTools.hidden=!ready&&menuTrigger!==selectionTools;
+  }
+  function selectionInfo(){
+    const range=readingRange();
+    if(!range)return null;
+    const text=window.getSelection().toString();
+    if(!text)return null;
+    const element=n=>n.nodeType===1?n:n.parentElement;
+    const a=element(range.startContainer),b=element(range.endContainer);
+    const selector='.blk-note,.ws-note,.reading-note,.blk,.read-cell,.ws-src,.ws-cur,.ws-attach';
+    const first=a.closest(selector),last=b.closest(selector);
+    const idFor=el=>el?.dataset.note||el?.closest('[data-id]')?.dataset.id;
+    const source=el=>el.matches('.side-source,.ws-src,.src-note,.blk[data-display=source]')||
+      (el.matches('.ws-attach')&&state.refAttach==='source');
+    const ids=new Set(),sides=new Set();
+    function add(el){
+      const id=idFor(el);
+      if(!id||!state.blockById.has(id))return;
+      ids.add(id);sides.add(source(el));
+    }
+    if(first&&first===last)add(first);
+    else{
+      const pane=content.contains(a)?content:wsList;
+      for(const el of pane.querySelectorAll(selector)){
+        if(!range.intersectsNode(el)||!el.getClientRects().length)continue;
+        if(el===first&&range.startContainer.nodeType===3&&range.startOffset===range.startContainer.length)continue;
+        if(el===last&&range.endOffset===0)continue;
+        add(el);
+      }
+    }
+    return {text,ids:[...ids],source:sides.size===1?[...sides][0]:null};
+  }
+  function copyData(){
+    const selection=selectionInfo();
+    const ids=selection?selection.ids:[getFocus()].filter(Boolean);
+    const rows=ids.map(id=>{
+      const block=state.blockById.get(id),ch=state.blockChapter.get(id);
+      if(!block||!ch)return null;
+      return {id,chapter:ch.code,source:block.text||'',translation:asReader()?block.translated||'':ch.workMap[id]??'',base:ch.baseMap[id]};
+    }).filter(Boolean);
+    return {selection,rows};
+  }
+  function writeClipboard(text,message='已复制'){
+    if(!text){toast('没有可复制的内容',true);return}
+    const done=()=>toast(message);
+    const fallback=()=>{
+      const ta=document.createElement('textarea'),sel=window.getSelection();
+      const saved=sel?.rangeCount?sel.getRangeAt(0).cloneRange():null;
+      const focused=document.activeElement;
+      let ok=false;
+      try{
+        ta.value=text;ta.readOnly=true;ta.style.position='fixed';ta.style.opacity='0';
+        document.body.appendChild(ta);ta.select();ok=document.execCommand('copy');
+      }catch{}finally{
+        ta.remove();
+        if(focused?.isConnected)focused.focus({preventScroll:true});
+        if(saved){sel.removeAllRanges();sel.addRange(saved)}
+      }
+      if(ok)done();else toast('复制失败',true);
+    };
+    if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(done,fallback);
+    else fallback();
+  }
+  function cleanCopy(t){
+    return String(t??'').replace(/\[\^[^\]]+\]/g,'').replace(/[ \t]+([。，、；：！？])/g,'$1').trim();
+  }
+  function copyAction(action,data){
+    const {selection,rows}=data;
+    if(action==='selection'){
+      if(!selection){toast('请先选中文字');return}
+      writeClipboard(selection.text,'已复制选文');return;
+    }
+    if(!rows.length){toast('请先选中段落');return}
+    const full=key=>rows.map(r=>cleanCopy(r[key])).join('\n\n');
+    const pair=r=>cleanCopy(r.source)+'\n'+cleanCopy(r.translation);
+    if(action==='para')writeClipboard(rows.map(pair).join('\n\n'),'已复制双语整段');
+    else if(action==='other'&&selection){
+      writeClipboard(selection.source?selection.text+'\n'+full('translation'):full('source')+'\n'+selection.text);
+    }else if(action==='context'&&selection){
+      const passages=rows.map(r=>r.id+'\n原文\n'+cleanCopy(r.source)+'\n\n译文\n'+cleanCopy(r.translation));
+      writeClipboard(['《'+state.book.name+'》','选文\n'+selection.text,...passages].join('\n\n'),'已复制选文和上下文');
+    }else if(['source','translation','base'].includes(action))writeClipboard(full(action));
+  }
+
+  function closeCopyMenu(returnFocus=false){
+    if(!menuTrigger)return;
+    const trigger=menuTrigger;
+    trigger.setAttribute('aria-expanded','false');
+    copyMenu.hidden=true;menuTrigger=null;menuData=null;
+    if(returnFocus)trigger.focus({preventScroll:true});
+    syncCopyControls();
+  }
+  function openCopyMenu(trigger,keyboard){
+    if(menuTrigger===trigger){closeCopyMenu();return}
+    closeCopyMenu();
+    const data=copyData(),{selection,rows}=data;
+    if(!rows.length&&!selection)return;
+    $('#menu').hidden=true;
+    menuData=data;menuTrigger=trigger;
+    const item=act=>copyMenu.querySelector('[data-copy="'+act+'"]');
+    item('selection').hidden=!selection;
+    item('para').hidden=!!selection;
+    item('other').hidden=!selection||selection.source==null;
+    item('other').textContent=selection?.source?'选文＋译文':'选文＋原文';
+    item('context').hidden=!selection;
+    item('base').hidden=asReader()||!rows.some(r=>r.base!=null&&r.base!==r.translation);
+    trigger.setAttribute('aria-expanded','true');
+    copyMenu.hidden=false;
+    const r=trigger.getBoundingClientRect(),box=copyMenu.getBoundingClientRect();
+    const byPage=copyBar.contains(trigger);
+    const x=byPage?(r.left>box.width+17?r.left-box.width-9:r.right+9):r.right-box.width;
+    const y=byPage?r.top-5:r.bottom+7;
+    const clamp=(v,max)=>Math.max(8,Math.min(max-8,v));
+    let left=clamp(x,innerWidth-box.width),top=clamp(y,innerHeight-box.height);
+    // 选区和菜单相交时，优先留出原句所在的行。
+    const mark=readingRange()?.getBoundingClientRect();
+    if(mark&&left<mark.right&&left+box.width>mark.left&&top<mark.bottom&&top+box.height>mark.top){
+      if(mark.bottom+box.height+16<=innerHeight)top=mark.bottom+8;
+      else if(mark.top-box.height-8>$('#topbar').getBoundingClientRect().bottom)top=mark.top-box.height-8;
+      else if(mark.left>=box.width+16)left=mark.left-box.width-8;
+      else if(innerWidth-mark.right>=box.width+16)left=mark.right+8;
+    }
+    copyMenu.style.left=left+'px';
+    copyMenu.style.top=top+'px';
+    if(keyboard)copyMenu.querySelector('button:not([hidden])')?.focus({preventScroll:true});
+  }
+  function bindCopy(){
+    // 鼠标按下按钮时不移动正文插入点，也不改变选区。
+    const hold=e=>{if(e.button===0)e.preventDefault()};
+    for(const el of [copyBar,$('.reference-copy'),copyMenu,selectionTools,$('#more')]){
+      el.addEventListener('mousedown',hold);
+    }
+    for(const trigger of copyTriggers)trigger.onclick=e=>openCopyMenu(trigger,e.detail===0);
+    for(const bar of [copyBar,$('.reference-copy')]){
+      bar.addEventListener('click',e=>{
+        const btn=e.target.closest('[data-copy]');
+        if(btn)copyAction(btn.dataset.copy,copyData());
+      });
+    }
+    copyMenu.onclick=e=>{
+      const btn=e.target.closest('[data-copy]');
+      if(!btn||!menuData)return;
+      const data=menuData;
+      closeCopyMenu(e.detail===0);copyAction(btn.dataset.copy,data);
+    };
+    document.addEventListener('pointerdown',e=>{
+      if(!e.target.closest('.copy-open,#copy-menu'))closeCopyMenu();
+    });
+    document.addEventListener('keydown',e=>{
+      if(!menuTrigger)return;
+      if(e.key==='Escape'){closeCopyMenu(copyMenu.contains(document.activeElement));return}
+      if(!['ArrowUp','ArrowDown'].includes(e.key))return;
+      if(!copyMenu.contains(e.target)&&e.target!==menuTrigger)return;
+      e.preventDefault();
+      const list=[...copyMenu.querySelectorAll('button:not([hidden])')],i=list.indexOf(document.activeElement);
+      const next=e.key==='ArrowDown'?i+1:i<=0?list.length-1:i-1;
+      list[next%list.length].focus({preventScroll:true});
+    });
+    document.addEventListener('focusin',e=>{
+      if(menuTrigger&&!copyMenu.contains(e.target)&&e.target!==menuTrigger)closeCopyMenu();
+    });
+    wsList.addEventListener('scroll',()=>closeCopyMenu(),{passive:true});
+  }
+
+  function bindUI() {
+    bindCopy();
+    setPanelWidth(+readJSON(PANEL_KEY, defaultPanel()),false);
+    initPanelResizer();
+    $('#btn-toc').addEventListener('click', () => {
+      if(asReader()||innerWidth<1110){
+        document.body.classList.toggle('drawer');
+        document.body.classList.toggle('toc-collapsed',!document.body.classList.contains('drawer'));
+        return;
+      }
+      const anchorEl = blockEl(state.focusId) || content.querySelector('.blk');
+      const beforeTop = anchorEl ? anchorEl.getBoundingClientRect().top : null;
+      const collapsed = document.body.classList.toggle('toc-collapsed');
+      writeJSON(KEY.tocCollapsed, collapsed);
+      layoutReaderCenter();
+      if (anchorEl && beforeTop !== null) {
+        const delta = anchorEl.getBoundingClientRect().top - beforeTop;
+        if (Math.abs(delta) > 0.5) {
+          state.suppressAutoFocusUntil = performance.now() + 250;
+          readerWrap.scrollTop += delta;
+        }
+      }
+      positionToggleForFocus();
+    });
+    if (readJSON(KEY.tocCollapsed, false)) document.body.classList.add('toc-collapsed');
+    $('#mode-zh').addEventListener('click', () => pickLanguage('zh'));
+    $('#mode-en').addEventListener('click', () => pickLanguage('en'));
+    $('#ws-mode').addEventListener('click', e => {
+      const btn = e.target.closest('.ws-mode-btn');
+      if (!btn || !state.book) return;
+      state.refFollow = false;
+      state.refMode = btn.dataset.disp;
+      state.refOverrides.clear();
+      persistSettings();
+      refreshWsAll();
+    });
+    $('#branch-chip').addEventListener('click', () => { if (state.book) openSettingsDialog(); });
+    $('#btn-save').addEventListener('click', doSave);
+    document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog')?.close()));
+    document.addEventListener('selectionchange', () => {
+      if (sentenceSelRaf) return;
+      sentenceSelRaf = requestAnimationFrame(() => {
+        sentenceSelRaf = 0;
+        syncCopyControls();
+        updateSentenceHighlights();
+      });
+    });
+    document.addEventListener('keydown', e => {
+      if(!active||asReader())return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); doSave(); }
+    });
+    window.addEventListener('beforeunload', e => {
+      persistFocusNow();
+      if (state.chapters.some(c => c.dirty)) { flushAll(); e.preventDefault(); e.returnValue = ''; }
+    });
+    window.addEventListener('pagehide', () => { persistFocusNow(); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) return;
+      persistFocusNow();
+      if (state.autoSave) flushAll();
+    });
+    bindModes();
+  }
+  bindUI();
+  return {show:loadReader,hide:hideReader};
+})();

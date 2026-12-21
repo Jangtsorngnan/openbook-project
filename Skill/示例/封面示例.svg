@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1100" width="800" height="1100" role="img" aria-labelledby="title">
+  <title id="title">山谷来信 · 开放书库</title>
+  <rect width="800" height="1100" fill="#31574e"/>
+  <path d="M24 0V1100" stroke="#183932" stroke-width="8" opacity=".42"/>
+  <path d="M31 0V1100" stroke="#efe8ce" stroke-width="2" opacity=".25"/>
+  <g font-family="Songti SC, SimSun, Noto Serif CJK SC, serif" fill="#fffaeb">
+    <text x="91" y="188" font-size="87" font-weight="600" letter-spacing="9">山谷来信</text>
+    <text x="95" y="1004" font-size="34" letter-spacing="5">开放书库</text>
+  </g>
+  <!-- 按书意重画中部图案。标题和署名的位置可沿用。 -->
+  <circle cx="526" cy="432" r="42" fill="#e4c990"/>
+  <g fill="none" stroke="#eedbb1" stroke-width="2" opacity=".9">
+    <path d="M-10 430 C172 395 310 704 464 605 S672 419 810 473"/>
+    <path d="M-10 450 C172 410 310 710 464 619 S672 440 810 491"/>
+    <path d="M-10 470 C172 425 310 716 464 633 S672 461 810 509"/>
+    <path d="M-10 490 C172 440 310 722 464 647 S672 482 810 527"/>
+    <path d="M-10 510 C172 455 310 728 464 661 S672 503 810 545"/>
+    <path d="M-10 530 C172 470 310 734 464 675 S672 524 810 563"/>
+    <path d="M-10 550 C172 485 310 740 464 689 S672 545 810 581"/>
+    <path d="M-10 570 C172 500 310 746 464 703 S672 566 810 599"/>
+    <path d="M-10 590 C172 515 310 752 464 717 S672 587 810 617"/>
+    <path d="M-10 610 C172 530 310 758 464 731 S672 608 810 635"/>
+    <path d="M-10 630 C172 545 310 764 464 745 S672 629 810 653"/>
+    <path d="M-10 650 C172 560 310 770 464 759 S672 650 810 671"/>
+    <path d="M-10 670 C172 575 310 776 464 773 S672 671 810 689"/>
+    <path d="M-10 690 C172 590 310 782 464 787 S672 692 810 707"/>
+    <path d="M-10 710 C172 605 310 788 464 801 S672 713 810 725"/>
+    <path d="M-10 730 C172 620 310 794 464 815 S672 734 810 743"/>
+    <path d="M-10 750 C172 635 310 800 464 829 S672 755 810 761"/>
+  </g>
+</svg>

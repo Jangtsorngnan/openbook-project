@@ -1,0 +1,16 @@
+[Unit]
+Description=OpenBook Project
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/openbook-project/app
+Environment=OBL_BOOKS_DIR=%h/openbook-library
+ExecStart=%h/openbook-project/venv/bin/python -B -m uvicorn app:app --host 192.168.10.1 --port 8787 --no-proxy-headers --no-access-log
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ReadOnlyPaths=%h/openbook-library
+
+[Install]
+WantedBy=default.target

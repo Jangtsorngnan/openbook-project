@@ -1,0 +1,10 @@
+services:
+  library:
+    build: .
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - library:/opt/obl/data
+    restart: unless-stopped
+volumes:
+  library:
