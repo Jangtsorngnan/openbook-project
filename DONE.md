@@ -1,5 +1,12 @@
 # Done
 
+## 可选 Rust 后端（`rust/`）
+
+- 新增与 Python `app/` 并行的独立 Rust（Axum + Tokio）后端目录 `rust/`，完整兼容现有阅读器、管理员登录与改稿合入、以及离线阅读清单。
+- 增加本机工作区五格式上传书本（标准 OpenBook `.zip`、`.txt`、`.md`、`.epub`、`.docx`）与独立临时目录 `gh` 自动 Fork 提 PR 能力，内含 zip-slip / 解压炸弹 / 静态 SVG 与图片魔数校验。
+- 增加 10 类预设分类标签筛选与快捷编辑，并将搜索升级为纯多语言语义向量检索（默认本地量化 ONNX `intfloat/multilingual-e5-small` + 按书分片二进制增量索引，预留 OpenAI 兼容 `/v1/embeddings` 接口）。
+- 已通过 `rust/` 全量单元与集成测试（含 Mock 向量、分片持久化、OpenAI 兼容 Mock 服务及真实 ONNX 中英跨语检索），并确认原仓 Python / Node / Skill 测试无回归。
+
 ## 0.1.0-dev.3
 
 - 书架可搜书名、作者、公开主题和来源；常用主题默认显示，作者和来源在「更多筛选」中独立组合。
