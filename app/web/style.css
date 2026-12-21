@@ -64,3 +64,7 @@ output{min-width:50px;text-align:center;font-size:15px}
 .card .cover:has(strong:is(.medium,.long)) svg{top:39%;height:48%}
 .card .meta select{font:inherit;color:var(--green);border:0;border-radius:4px;background:#e9eee8;padding:2px 4px;max-width:54%;cursor:pointer}
 @media(max-width:600px){#shelves button{font-size:12px;min-width:42px;padding:5px 8px}#account{padding:5px 7px;font-size:12px}.bar .logo{letter-spacing:0;font-size:16px}}
+
+.offline-controls{display:flex;align-items:center;gap:8px;margin-top:8px}
+.offline-controls small{font-size:11px;color:var(--muted)}
+.offline-book{font-size:12px;color:var(--green);background:transparent;border:1px solid currentColor;border-radius:5px;padding:4px 7px}

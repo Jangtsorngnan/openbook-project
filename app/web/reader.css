@@ -566,3 +566,6 @@ body[data-view=pure] #selection-tools{display:inline-flex}
 @media(max-width:370px){
   #tb-center:has(#selection-tools:not([hidden])) #size{display:none}
 }
+
+#desk-display-settings{display:grid;gap:14px}
+#desk-display-settings[hidden]{display:none}

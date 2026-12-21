@@ -9,4 +9,4 @@ COPY web ./web
 COPY demo ./demo
 USER reader
 EXPOSE 8787
-CMD ["python","library.py","serve","--host","0.0.0.0"]
+CMD ["python","library.py","serve","--host","0.0.0.0","--site-only"]

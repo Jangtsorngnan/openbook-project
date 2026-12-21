@@ -187,7 +187,10 @@ def edition_text(data,edition,filename,cache=None):
     for name in version_chain(data,edition):
         path=data/name/filename
         if path not in cache:
-            cache[path]=load(path) if path.is_file() and path.resolve()==path else {}
+            value=load(path) if path.is_file() and path.resolve()==path else {}
+            if not isinstance(value,dict) or any(not isinstance(v,str) for v in value.values()):
+                raise ValueError(f"{name}/{filename}：译文必须是段号到字符串的映射")
+            cache[path]=value
         for bid,value in cache[path].items():
             if bid not in merged or not merged[bid].strip():
                 merged[bid]=value
@@ -313,6 +316,11 @@ def home():
     return FileResponse(ROOT / "web/index.html")
 
 
+@app.get("/offline-worker.js", include_in_schema=False)
+def offline_worker():
+    return FileResponse(ROOT / "web/offline-worker.js", media_type="text/javascript")
+
+
 class Login(BaseModel):
     password: str = Field(max_length=200)
 
@@ -432,6 +440,19 @@ def image(key: str, name: str, req: Request):
     return FileResponse(file)
 
 
+@app.get("/api/offline/book/{key}")
+def offline_manifest(key: str, req: Request):
+    from core.offline import book_manifest
+
+    if DIRECT:
+        raise HTTPException(404)
+    with LOCK:
+        folder, meta = resolve(req, key)
+        if meta.get("public") is not True or meta.get("local") or meta.get("id") != key:
+            raise HTTPException(404)
+        return book_manifest(folder, meta, chapter_files, cover_file)
+
+
 class Publication(BaseModel):
     public: bool
 
@@ -470,62 +491,127 @@ def edit(key: str, cid: str, body: Edit, req: Request):
     return {"ok":True}
 
 
-def import_book(source, key, title, author, edition, start="", color=0, public=False):
-    """只导入一个版本，舍弃来源路径、工作记录及无关字段。"""
-    if not re.fullmatch(r"[a-z0-9-]{1,64}", key) or not re.fullmatch(r"[\w-]+", edition) or edition in {"原文","资源","参考","源文件"}:
+def import_book(source, key, title, author, edition, start="", color=0, public=False,
+                *, dry_run=False, work_id=None, expected_chapters=()):
+    """校验单本书及一个版次；仅完整副本可进入站内书库。"""
+    if DIRECT:
+        raise ValueError("直读模式只读，不能导入站内副本")
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", key) or not re.fullmatch(r"[\w-]+", edition) or edition in _LEGACY_RESERVED:
         raise ValueError("无效书号或译本名")
-    src = source.resolve() / "数据"
-    BOOKS.mkdir(exist_ok=True, parents=True)
-    final = BOOKS / key
-    if final.exists():
-        raise ValueError("书号已存在，请换用新的书号")
-    if not (src/edition).is_dir() or not any((src/edition).glob("*.json")):
+    source = source.resolve()
+    src = source / "数据"
+    original = src/"原文"
+    edition_dir = src/edition
+    if not edition_dir.is_dir() or edition_dir.resolve()!=edition_dir or not any(edition_dir.glob("*.json")):
         raise ValueError("找不到指定译本")
-    toc = []
-    warnings = []
-    with tempfile.TemporaryDirectory(dir=DATA) as tmp:
+    files = sorted(original.glob("*.json"))
+    if not files or not original.is_dir() or original.resolve()!=original:
+        raise ValueError("没有原文章节")
+    names = {f.stem for f in files}
+    missing_chapters = (set(expected_chapters) | {p.stem for p in edition_dir.glob("*.json")}) - names
+    if missing_chapters:
+        raise ValueError("缺少原文章节：" + "、".join(sorted(missing_chapters)))
+    final = BOOKS / key
+    if not dry_run and not work_id and final.exists():
+        raise ValueError("书号已存在，请换用新的书号")
+    if not dry_run:
+        BOOKS.mkdir(exist_ok=True, parents=True)
+    toc, warnings, seen = [], [], set()
+    with tempfile.TemporaryDirectory(dir=None if dry_run else DATA) as tmp:
         folder = Path(tmp)/key
-        cover_path=cover_file(source.resolve())
+        image_dir = folder/"数据/资源"
+        cover_path = cover_file(source)
         if cover_path:
-            (folder/"数据/资源").mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(cover_path,folder/"数据/资源"/cover_path.name)
-        for f in sorted((src/"原文").glob("*.json")):
-            if not re.fullmatch(r"[\w-]+",f.stem):
-                raise ValueError("无效章节文件名 "+f.name)
+            image_dir.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(cover_path,image_dir/cover_path.name)
+        for f in files:
+            if not re.fullmatch(r"[\w-]+",f.stem) or f.is_symlink():
+                raise ValueError("无效章节文件名或链接：" + f.name)
             x = load(f)
-            blocks = x if isinstance(x,list) else x["blocks"]
             tr = edition_text(src,edition,f.name)
-            errors = validate_chapter(blocks, tr)
-            for error in errors:
-                if "注码" not in error:
-                    raise ValueError(error)
-                warnings.append(error)
+            footnotes = []
+            errors = validate_chapter(x,tr,footnote_warnings=footnotes)
+            if errors:
+                raise ValueError(f"{f.stem}：{errors[0]}")
+            warnings.extend(f"{f.stem}：{note}" for note in footnotes)
+            blocks = x if isinstance(x,list) else x["blocks"]
+            if not blocks:
+                raise ValueError(f"{f.stem}：没有原文段落")
             cleaned = []
+            missing = 0
             for b in blocks:
+                bid = b["id"]
+                if bid in seen:
+                    raise ValueError(f"{f.stem}：书内段号 {bid} 重复")
+                seen.add(bid)
                 row = {k:b[k] for k in ("id","kind","text","level") if k in b}
-                if b["kind"] == "figure" and b.get("asset"):
-                    asset = (source/b["asset"]).resolve()
-                    ext = asset.suffix.lower()
-                    if asset.is_relative_to((src/"资源").resolve()) and ext in (".png",".jpg",".jpeg",".webp",".gif") and asset.is_file():
-                        name = secrets.token_hex(16)+ext
-                        image_dir = folder/"数据/资源"
+                if b["kind"] == "figure":
+                    raw_asset = b.get("asset") or b.get("file")
+                    asset = (source/raw_asset).resolve() if isinstance(raw_asset,str) and raw_asset else None
+                    resource_root = src/"资源"
+                    if (asset and resource_root.resolve()==resource_root
+                            and asset.is_relative_to(resource_root) and asset.suffix.lower() in _PICTURES
+                            and asset.is_file()):
+                        with asset.open("rb") as handle:
+                            name = hashlib.file_digest(handle,"sha256").hexdigest()[:32]+asset.suffix.lower()
                         image_dir.mkdir(exist_ok=True,parents=True)
-                        shutil.copyfile(asset,image_dir/name)
+                        if not (image_dir/name).is_file():
+                            shutil.copyfile(asset,image_dir/name)
                         row["image"] = name
+                    else:
+                        warnings.append(f"{f.stem} · {bid}：缺失或不支持的插图")
+                elif b["kind"] != "gap" and not tr.get(bid,"").strip():
+                    missing += 1
                 cleaned.append(row)
-            title_row = chapter_title(blocks, tr)
-            label = title_row or (x.get("title") if isinstance(x,dict) else None)
-            label = label or ("卷首" if not toc else f.stem)
+            if missing:
+                warnings.append(f"{f.stem}：{missing} 段缺译，阅读时显示原文")
+            label = chapter_title(blocks,tr) or (x.get("title") if isinstance(x,dict) else None)
+            label = label if isinstance(label,str) and label else ("卷首" if not toc else f.stem)
             toc.append({"id":f.stem,"title":label[:110],"order":x.get("order") if isinstance(x,dict) else None})
             save(folder/"数据/原文"/f.name,cleaned)
             save(folder/"数据"/edition/f.name,tr)
-        if not toc:
-            raise ValueError("没有原文章节")
-        if all(isinstance(row["order"],int) for row in toc):
+        if all(type(row["order"]) is int for row in toc):
             toc.sort(key=lambda row:row["order"])
-        if start and start not in [t["id"] for t in toc]:
+        if start and start not in {t["id"] for t in toc}:
             raise ValueError("起始章不存在")
-        save(folder/"book.json",dict(id=key,title=title,author=author,edition=edition,public=public,
-             start=start or toc[0]["id"],color=color%4,count=len(toc),toc=toc))
-        folder.rename(final)
-    print(title, len(toc), "章，原稿注码提示",len(warnings),"项")
+        start = start or toc[0]["id"]
+        preview = next(row for row in toc if row["id"]==start)
+        first_rows = load(folder/"数据/原文"/(start+".json"))
+        first_translation = load(folder/"数据"/edition/(start+".json"))
+        excerpt = [
+            dict(id=b["id"], original=b["text"][:150], translation=first_translation.get(b["id"],"")[:150])
+            for b in first_rows if isinstance(b.get("text"),str) and b["text"]
+        ][:3]
+        report = dict(id=key,title=title,author=author,edition=edition,count=len(toc),
+                      cover=cover_path.relative_to(source).as_posix() if cover_path else None,
+                      first_chapter=dict(id=start,title=preview["title"],excerpt=excerpt),
+                      warnings=warnings,status="validated" if dry_run else "imported")
+        meta = dict(id=key,title=title,author=author,edition=edition,public=public,
+                    start=start,color=color%4,count=len(toc),toc=toc)
+        if work_id:
+            file_hashes = {}
+            for file in sorted(folder.rglob("*")):
+                if file.is_file():
+                    with file.open("rb") as handle:
+                        file_hashes[file.relative_to(folder).as_posix()]=hashlib.file_digest(handle,"sha256").hexdigest()
+            fingerprint = hashlib.sha256(json.dumps([title,author,edition,start,toc,file_hashes],
+                                                    ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+            meta.update(work_id=work_id,import_digest=fingerprint)
+            if final.exists():
+                if final.is_symlink() or not (final/"book.json").is_file() or (final/"book.json").is_symlink():
+                    raise ValueError("目标书号已存在，但不是可识别的站内版本")
+                previous = load(final/"book.json")
+                if not isinstance(previous,dict):
+                    raise ValueError("目标书号已存在，但站内书目记录格式有误")
+                if (previous.get("work_id"),previous.get("edition"),previous.get("import_digest")) != (work_id,edition,fingerprint):
+                    raise ValueError("该书目和版次已存在，来源内容不同；保留现有版本，请另建版次")
+                report["status"] = "existing"
+        if not dry_run and report["status"]=="imported":
+            save(folder/"book.json",meta)
+            try:
+                folder.rename(final)
+            except OSError as err:
+                if final.exists():
+                    raise ValueError("书号已存在；可能有另一个导入正在执行，请重试核对") from err
+                raise
+    return report

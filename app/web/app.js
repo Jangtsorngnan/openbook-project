@@ -6,7 +6,10 @@ function el(tag,text,cls){
   if(cls)node.className=cls;
   return node;
 }
-let admin=false, library=[],ticket=0,timer;
+let admin=false, library=[],ticket=0,timer,shelfOffline=false;
+let savedBooks=new Set();
+const offlineRefreshing=new Map();
+const offlinePending=new Set();
 function pref(key){try{return localStorage.getItem(key)}catch{return null}}
 function rememberPref(key,value){try{localStorage.setItem(key,value)}catch{}}
 
@@ -75,6 +78,26 @@ function drawShelf(){
       meta.append(select);
     }else meta.append(el('span',b.edition));
     a.append(cover,el('h3',b.title));card.append(a,meta);
+    if(!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
+      const controls=el('div',null,'offline-controls');
+      const saved=savedBooks.has(b.id), pending=offlinePending.has(b.id);
+      const btn=el('button',pending?'保存中…':saved?'移除离线副本':'保存离线','offline-book');
+      btn.type='button';btn.disabled=pending||(shelfOffline&&!saved);
+      btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
+      btn.onclick=async()=>{
+        offlinePending.add(b.id);
+        drawShelf();
+        try{
+          const result=await OpenBookOffline.send(saved?'remove':'save',{id:b.id});
+          if(result.saved)savedBooks.add(b.id);else savedBooks.delete(b.id);
+          message(saved?'已移除离线副本':result.saved?'已保存，可以离线阅读':'此书已不可下载');
+        }catch(e){message(e.message)}
+        finally{offlinePending.delete(b.id);drawShelf()}
+      };
+      controls.append(btn);
+      if(saved)controls.append(el('small','已离线保存'));
+      card.append(controls);
+    }
     if(admin&&!b.local){
       const btn=el('button',b.public?'下架':'上架','publish'+(b.public?'':' draft'));
       btn.onclick=async()=>{
@@ -94,7 +117,16 @@ async function route(){
   try{
     const state=await api('books');
     if(current!==ticket)return;
-    admin=state.admin;library=state.books;
+    admin=state.admin;library=state.books;shelfOffline=state.offline===true;
+    $('#account').hidden=shelfOffline;
+    if(OpenBookOffline.available){
+      const ids=library.filter(book=>!book.local&&book.public===true).map(book=>book.id);
+      OpenBookOffline.send(shelfOffline?'list':'reconcile',{ids}).then(found=>{
+        if(current!==ticket)return;
+        savedBooks=new Set(found);
+        if(!$('#shelf').hidden)drawShelf();
+      }).catch(()=>{});
+    }
     $('#account').textContent=admin?'退出管理':'管理员登录';
     const [,kind,id,cid,jump]=location.hash.split('/');
     const active=kind==='read' && library.find(b=>b.id===id);
@@ -109,6 +141,12 @@ async function route(){
     if(!next.toc.some(c=>c.id===cid)){location.replace(url(id,next.start));return}
     if(!await Reader.show(next,cid,jump&&decodeURIComponent(jump),()=>current===ticket))return;
     rememberPref('obl.chapter.'+id,cid);
+    if(!shelfOffline&&OpenBookOffline.available&&!active.local&&active.public===true&&!(Date.now()-(offlineRefreshing.get(id)||0)<600000)){
+      offlineRefreshing.set(id,Date.now());
+      OpenBookOffline.send('refresh',{id}).then(result=>{
+        if(result.saved)savedBooks.add(id);else savedBooks.delete(id);
+      }).catch(()=>offlineRefreshing.delete(id));
+    }
     document.title=next.title+' · OpenBook Project';
     $('#notice').hidden=true;
   }catch(e){if(current===ticket)message(e.message)}

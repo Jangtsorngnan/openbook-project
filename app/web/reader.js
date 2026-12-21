@@ -159,21 +159,29 @@ const Reader=(() => {
     return ch.code === 'C001' || ch.code === 'C000' ? '卷首' : ch.code;
   }
   // ------------------------------------------------------------------ 设置
+  // Version choices use the currently opened book/edition, while display preferences follow the reader.
+  function splitSettings(s) {
+    const {base, target, switchButtons, refFollow, refMode, refAttach, refShowBase, ...preferences} = s;
+    return {book:{base,target,switchButtons,refFollow,refMode,refAttach,refShowBase},preferences};
+  }
   function readSettings() {
     if (!state.book) return null;
     const saved = readJSON(KEY.bookSettings(state.book.path)) || {};
-    const {base, target, ...legacyPreferences} = saved;
-    let preferences = readJSON(KEY.settings);
-    if (!preferences && Object.keys(legacyPreferences).length) {
-      preferences = legacyPreferences;
-      writeJSON(KEY.settings, preferences);
-    }
-    const bookTarget = (!base || state.versions.includes(base)) && target;
-    return bookTarget ? {...preferences, target: bookTarget} : preferences;
+    const local = splitSettings(saved);
+    const global = readJSON(KEY.settings);
+    const preferences = global ? splitSettings(global).preferences : local.preferences;
+    if (!global && Object.keys(preferences).length) writeJSON(KEY.settings, preferences);
+    // A legacy global version name is ambiguous; only unambiguous old per-book choices migrate.
+    const book = local.book;
+    if (book.base && !state.versions.includes(book.base)) book.target = undefined;
+    return {...preferences,...Object.fromEntries(Object.entries(book).filter(([_,v])=>v!==undefined))};
   }
   function persistSettings() {
     if (!state.book || !state.settingsReady) return;
-    writeJSON(KEY.bookSettings(state.book.path), {base: state.base, target: state.target});
+    writeJSON(KEY.bookSettings(state.book.path), {
+      base:state.base, target:state.target, switchButtons:state.switchButtons,
+      refFollow:state.refFollow, refMode:state.refMode, refAttach:state.refAttach,
+    });
     writeJSON(KEY.settings, {
       primary: state.editorLanguage || state.primary,
       fontSize: state.fontSize, wsFont: state.panelFontSize,
@@ -181,10 +189,6 @@ const Reader=(() => {
       pageOffset: state.pageOffsetPct,
       notesOpen: state.notesOpen,
       sentenceLocate: state.sentenceLocate,
-      switchButtons: state.switchButtons,
-      refFollow: state.refFollow,
-      refMode: state.refMode,
-      refAttach: state.refAttach,
       autoSave: state.autoSave,
     });
   }
@@ -196,12 +200,6 @@ const Reader=(() => {
     let k = n + 1, name = 'V' + k;
     while (used.has(name)) { k++; name = 'V' + k; }
     return name;
-  }
-  function defaultBaseTarget(versions) {
-    const vs = versions || [];
-    if (!vs.length) return { base: null, target: 'V1' };
-    if (vs.length === 1) return { base: vs[0], target: suggestTarget(vs[0]) };
-    return { base: vs[vs.length - 2], target: vs[vs.length - 1] };
   }
   // 新书初始参与按钮：现、原、底（历史版本默认不勾）
   function defaultSwitchButtons(base, target) {
@@ -310,7 +308,7 @@ const Reader=(() => {
     $('#btn-save').hidden=$('#more').hidden=asReader();
     $('#lang').hidden=pairMode();
     $('#mode-zh').textContent=asReader()?'译文':'现译';
-    $('#size').hidden=!asReader();
+    $('#size').hidden=false;
     $('#branch-chip').hidden=asReader();
     $('#lock').hidden=asReader()||!small.matches;
     $('#focus-state').hidden=true;
@@ -368,7 +366,10 @@ const Reader=(() => {
     if(view==='desk'){
       if(focus&&blockEl(focus))setFocus(focus,{instant:true});else pickCenterBlock();
       syncWorkspaceScroll();
-    }else if(focus&&pairMode())selectPair(entry(focus));
+    }else{
+      readingPositionReady=true;
+      if(focus&&pairMode())selectPair(entry(focus));
+    }
   }
   function pickLanguage(mode){
     if(asReader()){
@@ -472,7 +473,14 @@ const Reader=(() => {
   function bindModes(){
     for(const b of document.querySelectorAll('.layouts button'))b.onclick=()=>changeView(b.dataset.view);
     $('#compact').onchange=e=>changeView(e.target.value);
-    $('#size').onclick=()=>$('#preferences').showModal();
+    $('#size').onclick=()=>{
+      const reading=asReader();
+      $('#read-display-settings').hidden=!reading;
+      $('#desk-display-settings').hidden=reading;
+      if (!reading) fillDeskDisplaySettings();
+      $('#preferences').showModal();
+    };
+    $('#desk-display-settings').addEventListener('change',saveDeskDisplaySettings);
     for(const [sel,delta] of [['#smaller',-2],['#larger',2]])$(sel).onclick=()=>anchored(()=>{
       setPref('obl.font',Math.max(15,Math.min(29,Number($('#fontSize').textContent)+delta)));applyReadStyle();
     });
@@ -494,7 +502,6 @@ const Reader=(() => {
       const figure=state.blockById.get(id)?.kind==='figure';
       $('#restoreParagraph').hidden=figure||protectedText()||!id||!ch||ch.baseMap[id]==null||ch.baseMap[id]===ch.workMap[id];
       $('#publishEdit').hidden=figure||state.book.local||!admin;
-      $('#exportDraft').disabled=!drafts.length&&!state.chapters.some(ch=>ch.dirty);
     };
     document.addEventListener('pointerdown',e=>{if(!e.target.closest('#more,#menu'))$('#menu').hidden=true});
     document.addEventListener('keydown',e=>{
@@ -569,17 +576,47 @@ const Reader=(() => {
     persistFocusNow();return true;
   }
   async function exportDrafts(){
-    await flushAll();
-    let changes=drafts.slice();
-    for(const ch of state.chapters.filter(c=>c.dirty)){
-      changes=changes.filter(x=>x.chapter!==ch.code);
-      for(const [id,text] of Object.entries(ch.workMap))if(text!==ch.baseMap[id])changes.push({chapter:ch.code,id,previous:ch.baseMap[id],text});
-    }
-    if(!changes.length)return toast('暂无修改');
-    const payload={format:'open-book-library/revisions/1',book:{id:state.book.id,title:state.book.name,edition:state.book.edition},changes};
-    const a=document.createElement('a');a.download=state.book.name+'-'+state.target+'.json';
-    a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
-    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+    if(!state.book)return;
+    const series=draftKey(),book=state.book,target=state.target,button=$('#exportDraft');
+    button.disabled=true;
+    try{
+      await flushAll();
+      if(state.book!==book||draftKey()!==series)return;
+      let changes=drafts.slice();
+      for(const ch of state.chapters.filter(c=>c.dirty)){
+        const original=new Map(changes.filter(x=>x.chapter===ch.code).map(x=>[x.id,x]));
+        changes=changes.filter(x=>x.chapter!==ch.code);
+        for(const [id,text] of Object.entries(ch.workMap))if(text!==ch.baseMap[id]){
+          changes.push({chapter:ch.code,id,previous:original.get(id)?.previous??ch.baseMap[id]??'',text});
+        }
+      }
+      let figures=[],imagesUnavailable=false;
+      try{figures=await figureDraftsFor(series)}
+      catch{
+        if(state.book!==book||draftKey()!==series)return;
+        if(!changes.length)throw Error('无法读取个人插图');
+        if(!confirm('无法读取个人插图。只导出文字改动？'))return;
+        imagesUnavailable=true;
+      }
+      if(state.book!==book||draftKey()!==series)return;
+      if(!changes.length&&!figures.length)return toast('暂无修改');
+      const bytes=figures.reduce((total,item)=>total+item.file.size,0);
+      if(bytes>8*1024*1024)throw Error('替换图合计超过 8 MiB，请减少图片后重试');
+      const images=[];
+      for(const {chapter,id,original,file} of figures){
+        const data=new Uint8Array(await file.arrayBuffer());
+        let binary='';
+        for(let offset=0;offset<data.length;offset+=0x8000)binary+=String.fromCharCode(...data.subarray(offset,offset+0x8000));
+        images.push({chapter,id,original,mime:file.type,data:btoa(binary)});
+      }
+      if(state.book!==book||draftKey()!==series)return;
+      const payload={format:'open-book-library/revisions/2',book:{id:book.id,title:book.name,edition:book.edition},target,changes,images,...(imagesUnavailable?{imagesUnavailable:true}:{})};
+      const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
+      if(blob.size>16*1024*1024)throw Error('改稿包超过 16 MiB，请减少修改后重试');
+      const a=document.createElement('a');a.download=book.name+'-'+target+'.json';
+      a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+    }catch(err){toast(err.message||'无法导出修改',true)}
+    finally{button.disabled=false}
   }
   async function publishEdit(){
     if(!admin||protectedText()||!state.current||state.book.local)return;
@@ -605,6 +642,7 @@ const Reader=(() => {
   }
   async function loadReader(book,code,jump,started){
     const token=++navigation;
+    saveReadingPosition();
     if(!await leaveDraft()){
       if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
       return false;
@@ -661,13 +699,20 @@ const Reader=(() => {
     active=true;applyMode();renderTopbar();
     const restore=jump&&blockElSafe(jump,code);
     if(restore)state.focusRec={code,id:jump,scrollTop:0};
+    readingPositionReady=false;
     openChapter(code,{restoreFocus:!asReader(),loaded:true});
-    if(asReader()&&restore)requestAnimationFrame(()=>{const el=entry(jump);if(el){el.scrollIntoView({block:'center'});selectPair(el)}});
+    if(asReader())requestAnimationFrame(()=>{
+      if(token!==navigation||!state.current)return;
+      if(restore){const el=entry(jump);if(el){el.scrollIntoView({block:'center'});selectPair(el)}}
+      else restoreReadingPosition();
+      readingPositionReady=true;
+    });
     requestAnimationFrame(()=>{$('#toc-list .active')?.scrollIntoView({block:'nearest'})});
     return true;
   }
   function blockElSafe(id,code){return state.blockChapter.get(id)?.code===code}
   async function hideReader(){
+    saveReadingPosition();
     navigation++;
     if(!await leaveDraft()){
       if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
@@ -691,11 +736,11 @@ const Reader=(() => {
     const chip = $('#branch-chip');
     if (state.book) {
       chip.replaceChildren();
-      chip.appendChild(document.createTextNode('设置'));
-      chip.title = `设置（现本 ${state.target}${state.base ? '，底本 ' + state.base : ''}）`;
+      chip.appendChild(document.createTextNode('版本'));
+      chip.title = `本书版本（现本 ${state.target}${state.base ? '，底本 ' + state.base : ''}）`;
     } else {
-      chip.textContent = '设置';
-      chip.title = '打开设置';
+      chip.textContent = '版本';
+      chip.title = '本书版本设置';
     }
     updateSaveStatus();
     updateFocusState();
@@ -816,20 +861,43 @@ const Reader=(() => {
 
   // 个人插图跟随书、译本、个人稿和原始图片。原图始终由书库提供。
   let imageDatabase;
-  async function imageDraft(key, action, file) {
+  function openFigureDrafts() {
     if (!imageDatabase) imageDatabase = new Promise((resolve,reject) => {
       const req = indexedDB.open('obl.figures', 1);
       req.onupgradeneeded = () => req.result.createObjectStore('drafts');
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
-    const db = await imageDatabase;
+    return imageDatabase;
+  }
+  async function imageDraft(key, action, file) {
+    const db = await openFigureDrafts();
     return new Promise((resolve,reject) => {
       const tx = db.transaction('drafts', action==='get' ? 'readonly' : 'readwrite');
       const store = tx.objectStore('drafts');
       const request = action==='put' ? store.put(file, key) : store[action](key);
       tx.oncomplete = () => resolve(request.result);
       tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  async function figureDraftsFor(series) {
+    const db=await openFigureDrafts();
+    return new Promise((resolve,reject)=>{
+      const items=[];
+      const tx=db.transaction('drafts','readonly');
+      // Compound keys begin with the draft series; chapter IDs are strings.
+      const range=IDBKeyRange.bound([series],[series,[]],true,true);
+      const req=tx.objectStore('drafts').openCursor(range);
+      req.onsuccess=()=>{
+        const cursor=req.result;
+        if(!cursor)return;
+        const [,chapter,id,original]=cursor.key;
+        if(cursor.value instanceof Blob)items.push({chapter,id,original,file:cursor.value});
+        cursor.continue();
+      };
+      tx.oncomplete=()=>resolve(items);
+      tx.onabort=()=>reject(tx.error||Error('无法读取个人插图'));
     });
   }
 
@@ -1510,10 +1578,32 @@ const Reader=(() => {
   }
 
   // ------------------------------------------------------------------ 滚动联动
+  let readingPositionReady=false, readingPositionTimer=0;
+  const positionKey=()=>state.book&&state.current &&
+    'reader.position.'+JSON.stringify([state.book.id,state.book.edition,state.current.code]);
+  function saveReadingPosition(){
+    clearTimeout(readingPositionTimer);
+    if(!active||!asReader()||!readingPositionReady)return;
+    const key=positionKey();
+    if(!key)return;
+    const el=anchorBlock(),y=readerWrap.getBoundingClientRect().top;
+    writeJSON(key,{id:el?.dataset.id||null,dy:el?el.getBoundingClientRect().top-y:0,y:readerWrap.scrollTop});
+  }
+  function restoreReadingPosition(){
+    const data=readJSON(positionKey(),null);
+    if(!data)return;
+    const el=entry(data.id);
+    if(el&&Number.isFinite(data.dy)){
+      readerWrap.scrollTop+=el.getBoundingClientRect().top-readerWrap.getBoundingClientRect().top-data.dy;
+    }else if(Number.isFinite(data.y))readerWrap.scrollTop=data.y;
+  }
   let wsSyncRaf = 0, focusTimer = 0;
   readerWrap.addEventListener('scroll', () => {
     closeCopyMenu();
-    if(asReader())return;
+    if(asReader()){
+      if(readingPositionReady){clearTimeout(readingPositionTimer);readingPositionTimer=setTimeout(saveReadingPosition,160)}
+      return;
+    }
     if (state.current) state.current.scrollTop = readerWrap.scrollTop;
     if (wsSyncRaf) return;
     wsSyncRaf = requestAnimationFrame(() => {
@@ -1742,10 +1832,46 @@ const Reader=(() => {
   }
 
   // ------------------------------------------------------------------ 设置窗口
-  function openSettingsDialog({ first = false } = {}) {
+  function fillDeskDisplaySettings() {
+    $('#set-zh').checked = state.primary !== 'en';
+    $('#set-en').checked = state.primary === 'en';
+    $('#set-font').value = [16, 17.5, 19, 21].includes(state.fontSize) ? String(state.fontSize) : '17.5';
+    $('#set-ws-font').value = [12, 14, 16, 18].includes(state.panelFontSize) ? String(state.panelFontSize) : '14';
+    $('#set-expand-up').value = String(state.expandUp || 0);
+    $('#set-expand-down').value = String(state.expandDown || 0);
+    $('#set-offset').value = [-10, -8, -5, 0, 5, 8].includes(state.pageOffsetPct) ? String(state.pageOffsetPct) : '-8';
+    $('#set-notes-open').checked = state.notesOpen !== false;
+    $('#set-sentence-locate').checked = state.sentenceLocate !== false;
+    $('#set-autosave').checked = state.autoSave !== false;
+  }
+  function saveDeskDisplaySettings() {
+    if (!state.book || asReader()) return;
+    const primary=$('#set-en').checked?'en':'zh';
+    state.fontSize=parseFloat($('#set-font').value)||17.5;
+    state.panelFontSize=parseFloat($('#set-ws-font').value)||14;
+    state.expandUp=parseInt($('#set-expand-up').value,10)||0;
+    state.expandDown=parseInt($('#set-expand-down').value,10)||0;
+    state.pageOffsetPct=parseFloat($('#set-offset').value)||0;
+    const notesOpen=$('#set-notes-open').checked;
+    const notesChanged=notesOpen!==state.notesOpen;
+    state.notesOpen=notesOpen;
+    state.sentenceLocate=$('#set-sentence-locate').checked;
+    state.autoSave=$('#set-autosave').checked;
+    anchored(()=>{
+      document.documentElement.style.setProperty('--fs',state.fontSize+'px');
+      document.documentElement.style.setProperty('--ws-fs',state.panelFontSize+'px');
+      layoutReaderCenter();
+      if(notesChanged) document.querySelectorAll('.blk-note,.ws-note').forEach(note=>{note.hidden=!notesOpen});
+      refreshWsAll();
+    });
+    if(primary!==state.primary) setPrimary(primary);
+    updateSaveStatus();
+    persistSettings();
+  }
+  function openSettingsDialog() {
     if (!state.book) return;
-    $('#settings-title').textContent = (first ? '开始设置 · ' : '设置 · ') + state.book.name;
-    $('#settings-submit').textContent = first ? '开始阅读' : '保存设置';
+    $('#settings-title').textContent = '本书版本 · ' + state.book.name;
+    $('#settings-submit').textContent = '保存版本设置';
     const baseSel = $('#set-base');
     baseSel.replaceChildren();
     if (state.versions.length) {
@@ -1761,29 +1887,12 @@ const Reader=(() => {
       o.textContent = '无（从原文开始）';
       baseSel.appendChild(o);
     }
-    if (first) {
-      const def = defaultBaseTarget(state.versions);
-      baseSel.value = def.base || '';
-      $('#set-target').value = def.target;
-    } else {
-      baseSel.value = state.base || (state.versions.length ? state.versions[state.versions.length - 1] : '');
-      $('#set-target').value = state.target || suggestTarget(baseSel.value);
-    }
-    $('#set-zh').checked = state.primary !== 'en';
-    $('#set-en').checked = state.primary === 'en';
-    $('#set-font').value = [16, 17.5, 19, 21].includes(state.fontSize) ? String(state.fontSize) : '17.5';
-    $('#set-ws-font').value = [12, 14, 16, 18].includes(state.panelFontSize) ? String(state.panelFontSize) : '14';
-    $('#set-expand-up').value = String(state.expandUp || 0);
-    $('#set-expand-down').value = String(state.expandDown || 0);
-    $('#set-offset').value = [-10, -8, -5, 0, 5, 8].includes(state.pageOffsetPct) ? String(state.pageOffsetPct) : '-8';
-    $('#set-workspace').textContent = state.booksRoot || '当前浏览器';
+    baseSel.value = state.base || (state.versions.length ? state.versions[state.versions.length - 1] : '');
+    $('#set-target').value = state.target || suggestTarget(baseSel.value);
     $('#set-ref-follow').checked = state.refFollow !== false;
-    $('#set-notes-open').checked = state.notesOpen !== false;
-    $('#set-sentence-locate').checked = state.sentenceLocate !== false;
-    $('#set-autosave').checked = state.autoSave !== false;
     $('#settings-msg').hidden = true;
-    renderCycleChoices(first ? null : state.switchButtons);
-    renderAttachChoices(first ? '' : state.refAttach);
+    renderCycleChoices(state.switchButtons);
+    renderAttachChoices(state.refAttach);
     syncRefControls();
     $('#settings-dialog').showModal();
     setTimeout(() => { const t = $('#set-target'); t.focus(); t.select(); }, 30);
@@ -1859,37 +1968,24 @@ const Reader=(() => {
       return fail('“正文与参照区相反（原 ⇄ 现）”需要同时勾选“现本”和“原文”。');
     }
     msg.hidden = true;
-    const first = !state.settingsReady;
     const s = {
       base, target,
-      primary: $('#set-en').checked ? 'en' : 'zh',
-      fontSize: parseFloat($('#set-font').value) || 17.5,
-      wsFont: parseFloat($('#set-ws-font').value) || 14,
-      expandUp: parseInt($('#set-expand-up').value, 10) || 0,
-      expandDown: parseInt($('#set-expand-down').value, 10) || 0,
-      pageOffset: parseFloat($('#set-offset').value) || 0,
       switchButtons: pickedBtns,
       refFollow: $('#set-ref-follow').checked,
       refMode: state.refMode,
       refAttach: $('#set-ref-attach').value || '',
-      notesOpen: $('#set-notes-open').checked,
-      sentenceLocate: $('#set-sentence-locate').checked,
-      autoSave: $('#set-autosave').checked,
     };
-    if (!first) {await flushAll();if(state.chapters.some(ch=>ch.error))return fail('请先导出未保存的修改')}
-    state.editorLanguage=s.primary;
+    await flushAll();
+    if(state.chapters.some(ch=>ch.error))return fail('请先导出未保存的修改');
     state.settingsReady = false;
-    applySettings(s);
+    applySettings({
+      primary:state.editorLanguage || state.primary,fontSize:state.fontSize,wsFont:state.panelFontSize,
+      expandUp:state.expandUp,expandDown:state.expandDown,pageOffset:state.pageOffsetPct,
+      notesOpen:state.notesOpen,sentenceLocate:state.sentenceLocate,autoSave:state.autoSave,...s,
+    });
     state.settingsReady = true;
     persistSettings();
     $('#settings-dialog').close();
-    if (first) {
-      renderTopbar();
-      renderToc();
-      const code = state.chapters[0]?.code;
-      if (code) openChapter(code);
-    } else {
-    }
   });
 
   // ------------------------------------------------------------------ 书库
@@ -2009,11 +2105,11 @@ const Reader=(() => {
     function index(rows) {
       const map = new Map();
       rows.forEach((s, i) => {
-        for (const key of new Set(s.keys)) map.set(key, map.has(key) ? -1 : i);
+        for (const key of new Set(s.keys)) if (key!=='?') map.set(key, map.has(key) ? -1 : i);
       });
       return map;
     }
-    // 同时只在两端各出现一次的注码、数字、保留原词和问句。歧义或交叉时放弃该锚点。
+    // 同时只在两端各出现一次的注码、数字、保留原词。歧义或交叉时放弃该锚点。
     function anchors(a, b) {
       const x = index(a), y = index(b), pairs = [];
       for (const [key, i] of x) {
@@ -2065,9 +2161,9 @@ const Reader=(() => {
       }
       function interval(x, y) {
         if (!x.length || !y.length) return;
-        // 锚点之间句数相等就按序配。仅在不等长的小区间内估计拆句和合句。
+        // 句数相同可以按顺序给出范围，不能据此确认一一对应。
         if (x.length === y.length) {
-          x.forEach((r,i) => emit([r],[y[i]],true));
+          x.forEach((r,i) => emit([r],[y[i]],false));
           return;
         }
         const u = positions(x), v = positions(y);
@@ -2096,7 +2192,8 @@ const Reader=(() => {
           for (let i=0;i<a.length;i++) {
             while (other[j]<ends[i]) j++;
             if (ends[i]!==other[j]) continue;
-            emit(a.slice(l,i+1),b.slice(r,j+1),true);
+            const confirmed=i===l && j===r && pins.some(([p,q])=>p===i && q===j);
+            emit(a.slice(l,i+1),b.slice(r,j+1),confirmed);
             l=i+1; r=j+1;
           }
           return groups;
@@ -2584,9 +2681,10 @@ const Reader=(() => {
       persistFocusNow();
       if (state.chapters.some(c => c.dirty)) { flushAll(); e.preventDefault(); e.returnValue = ''; }
     });
-    window.addEventListener('pagehide', () => { persistFocusNow(); });
+    window.addEventListener('pagehide', () => { saveReadingPosition(); persistFocusNow(); });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) return;
+      saveReadingPosition();
       persistFocusNow();
       if (state.autoSave) flushAll();
     });

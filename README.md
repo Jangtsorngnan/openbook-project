@@ -38,6 +38,8 @@ Windows 安装 Python 3.11 或更高版本，解压后双击「启动.bat」。�
 
 [部署与管理](app/README.md) · [数据标准](Skill/数据标准.md) · [开发约定](AGENTS.md)
 
+本机版本：运行 `python app/library.py --version`。版本带 `-dev` 表示还在开发验证。
+
 ---
 
 <p align="center">

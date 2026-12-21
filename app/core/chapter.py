@@ -36,11 +36,12 @@ def _blocks_of(source, errors):
     return None
 
 
-def validate_chapter(source, translation):
+def validate_chapter(source, translation, *, footnote_warnings=None):
     """校验章节结构与译文段号/注码结构。
 
     source 为已解析 JSON（块数组或含 blocks 数组的对象），
     translation 为段号到字符串的映射。返回错误列表，空列表表示通过。
+    导入旧稿可另行接收 footnote_warnings，其他校验规则不变。
     """
     errors = []
     blocks = _blocks_of(source, errors)
@@ -81,6 +82,7 @@ def validate_chapter(source, translation):
         errors.append("译文：应为段号到字符串的映射")
         return errors
 
+    notes = errors if footnote_warnings is None else footnote_warnings
     for seg, value in translation.items():
         if seg not in seen:
             errors.append(f"段 {seg}：译文中出现未知段号")
@@ -94,11 +96,11 @@ def validate_chapter(source, translation):
         expected = originals[seg]
         actual = _footnotes(value)
         if len(expected) != len(actual):
-            errors.append(
+            notes.append(
                 f"段 {seg}：注码数量不一致（原文 {len(expected)} 个，译文 {len(actual)} 个）"
             )
         elif expected != actual:
-            errors.append(
+            notes.append(
                 f"段 {seg}：注码顺序或内容不一致（原文 {expected}，译文 {actual}）"
             )
 
