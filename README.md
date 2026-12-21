@@ -9,6 +9,19 @@
   · <a href="TODO.md">进度</a>
 </p>
 
+## 界面预览
+
+<p align="center"><img src="docs/screenshots/bookshelf.png" width="840" alt="开放书库书架，展示四本书的封面、书名与版次"></p>
+
+<details>
+<summary>展开工作台预览</summary>
+
+<p align="center"><img src="docs/screenshots/workbench.png" width="1080" alt="校订工作台，左侧是目录，中间是当前译文，右侧是原文参照"></p>
+
+<sub>PS：呆龙友情路过，暂无参展计划。</sub>
+
+</details>
+
 ## 开始阅读
 
 Windows 安装 Python 3.11 或更高版本，解压后双击「启动.bat」。自带一本示例书。
