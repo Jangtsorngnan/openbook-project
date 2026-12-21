@@ -194,6 +194,22 @@ def edition_text(data,edition,filename,cache=None):
     return merged
 
 
+def chapter_title(blocks, tr):
+    headings = [b for b in blocks if b.get("kind") == "heading" and b.get("text")]
+    if not headings:
+        return None
+    def label(b):
+        return tr.get(b["id"]) or b["text"]
+    # A part marker and subtitle can precede the actual chapter heading.
+    if len(headings) >= 3:
+        marker, part, chapter = headings[:3]
+        if (re.fullmatch(r"[IVXLC]+", marker["text"].strip())
+                and str(part.get("level")) == "2" and str(chapter.get("level", 1)) == "1"
+                and re.match(r"^\d+\s+", chapter["text"].strip())):
+            return label(chapter)
+    return label(headings[0])
+
+
 def legacy_meta(folder, edition=None):
     info=summary(folder,edition)
     if not info:
@@ -213,8 +229,7 @@ def legacy_meta(folder, edition=None):
             try:
                 src=load(f)
                 tr=edition_text(folder/"数据",info["edition"],f.name)
-                title=next((tr.get(b["id"]) or b.get("text") for b in _legacy_blocks(src)
-                            if b.get("kind")=="heading" and b.get("text")),None)
+                title=chapter_title(_legacy_blocks(src), tr)
                 extra=src if isinstance(src,dict) else {}
                 item={"id":f.stem,"title":str(title or extra.get("title") or f.stem)[:110],"order":extra.get("order")}
                 _LEGACY_CACHE[target]=(stamp,item)
@@ -498,7 +513,7 @@ def import_book(source, key, title, author, edition, start="", color=0, public=F
                         shutil.copyfile(asset,image_dir/name)
                         row["image"] = name
                 cleaned.append(row)
-            title_row = next((tr.get(b["id"]) or b.get("text") for b in blocks if b["kind"]=="heading"),None)
+            title_row = chapter_title(blocks, tr)
             label = title_row or (x.get("title") if isinstance(x,dict) else None)
             label = label or ("卷首" if not toc else f.stem)
             toc.append({"id":f.stem,"title":label[:110],"order":x.get("order") if isinstance(x,dict) else None})

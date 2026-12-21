@@ -133,6 +133,12 @@ const Reader=(() => {
   function deriveTitle(ch) {
     const txt = id => (ch.workMap[id] ?? ch.baseMap[id] ?? '').trim();
     const hs = ch.blocks.filter(b => b.kind === 'heading');
+    const [marker, part, chapter] = hs;
+    if (chapter && ROMAN_RE.test(String(marker.text || '').trim()) &&
+        +part.level === 2 && (+chapter.level || 1) === 1 &&
+        /^\d+\s+/.test(String(chapter.text || '').trim())) {
+      return txt(chapter.id) || chapter.text;
+    }
     for (let i = 0; i < hs.length; i++) {
       const b = hs[i], t = txt(b.id);
       if (!t) continue;
