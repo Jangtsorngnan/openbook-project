@@ -12,7 +12,8 @@ const Reader=(() => {
 
   const KEY = {
     lastBook: 'reader.lastBook',
-    settings: p => 'reader.settings.' + p,
+    settings: 'reader.settings.global',
+    bookSettings: p => 'reader.settings.' + p,
     lastChapter: p => 'reader.chapter.' + p,
     focus: p => 'reader.focus.' + p,
     tocCollapsed: 'reader.tocCollapsed',
@@ -160,15 +161,21 @@ const Reader=(() => {
   // ------------------------------------------------------------------ 设置
   function readSettings() {
     if (!state.book) return null;
-    const s = readJSON(KEY.settings(state.book.path), null);
-    if (!s || typeof s !== 'object') return null;
-    if (s.base && !state.versions.includes(s.base)) return null;
-    return s;
+    const saved = readJSON(KEY.bookSettings(state.book.path)) || {};
+    const {base, target, ...legacyPreferences} = saved;
+    let preferences = readJSON(KEY.settings);
+    if (!preferences && Object.keys(legacyPreferences).length) {
+      preferences = legacyPreferences;
+      writeJSON(KEY.settings, preferences);
+    }
+    const bookTarget = (!base || state.versions.includes(base)) && target;
+    return bookTarget ? {...preferences, target: bookTarget} : preferences;
   }
   function persistSettings() {
     if (!state.book || !state.settingsReady) return;
-    writeJSON(KEY.settings(state.book.path), {
-      base: state.base, target: state.target, primary: state.editorLanguage||state.primary,
+    writeJSON(KEY.bookSettings(state.book.path), {base: state.base, target: state.target});
+    writeJSON(KEY.settings, {
+      primary: state.editorLanguage || state.primary,
       fontSize: state.fontSize, wsFont: state.panelFontSize,
       expandUp: state.expandUp, expandDown: state.expandDown,
       pageOffset: state.pageOffsetPct,
