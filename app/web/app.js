@@ -6,7 +6,7 @@ function el(tag,text,cls){
   if(cls)node.className=cls;
   return node;
 }
-let admin=false, library=[],ticket=0,timer,shelfOffline=false;
+let admin=false, library=[],ticket=0,timer,shelfOffline=false,renderedHash=null;
 let savedBooks=new Set();
 const offlineRefreshing=new Map();
 const offlinePending=new Set();
@@ -113,7 +113,9 @@ function drawShelf(){
 }
 
 async function route(){
-  const current=++ticket;
+  const current=++ticket, requestedHash=location.hash;
+  let redirecting=false;
+  if(renderedHash!==null&&requestedHash!==renderedHash&&!$('#reader').hidden)Reader.setTransition(true);
   try{
     const state=await api('books');
     if(current!==ticket)return;
@@ -128,18 +130,21 @@ async function route(){
       }).catch(()=>{});
     }
     $('#account').textContent=admin?'退出管理':'管理员登录';
-    const [,kind,id,cid,jump]=location.hash.split('/');
+    const [,kind,id,cid,jump]=requestedHash.split('/');
     const active=kind==='read' && library.find(b=>b.id===id);
     if(!active){
       if(!await Reader.hide())return;
       if(kind==='read')history.replaceState(null,'','#/');
+      renderedHash=location.hash;
       $('#shelf').hidden=false;document.title='OpenBook Project';drawShelf();scrollTo(0,0);return;
     }
     shelf=active.local?'local':'site';
     const next=await api('book/'+id+(active.local?'?edition='+encodeURIComponent(editionOf(active)):''));
     if(current!==ticket)return;
-    if(!next.toc.some(c=>c.id===cid)){location.replace(url(id,next.start));return}
-    if(!await Reader.show(next,cid,jump&&decodeURIComponent(jump),()=>current===ticket))return;
+    if(!next.toc.some(c=>c.id===cid)){redirecting=true;location.replace(url(id,next.start));return}
+    if(!await Reader.show(next,cid,jump&&decodeURIComponent(jump),()=>current===ticket&&requestedHash===location.hash))return;
+    if(current!==ticket||requestedHash!==location.hash)return;
+    renderedHash=requestedHash;
     rememberPref('obl.chapter.'+id,cid);
     if(!shelfOffline&&OpenBookOffline.available&&!active.local&&active.public===true&&!(Date.now()-(offlineRefreshing.get(id)||0)<600000)){
       offlineRefreshing.set(id,Date.now());
@@ -150,6 +155,14 @@ async function route(){
     document.title=next.title+' · OpenBook Project';
     $('#notice').hidden=true;
   }catch(e){if(current===ticket)message(e.message)}
+  finally{
+    if(current===ticket&&!redirecting){
+      if(renderedHash!==null&&requestedHash===location.hash&&renderedHash!==requestedHash&&!$('#reader').hidden){
+        history.replaceState(null,'',renderedHash);
+      }
+      Reader.setTransition(false);
+    }
+  }
 }
 $('#account').onclick=async()=>{
   if(admin){await api('logout','POST');location.href='/';return}

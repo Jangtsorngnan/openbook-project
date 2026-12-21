@@ -491,6 +491,72 @@ def edit(key: str, cid: str, body: Edit, req: Request):
     return {"ok":True}
 
 
+class ContributionSelection(BaseModel):
+    edition: str = Field(min_length=1, max_length=120)
+    selected: list[Edit] = Field(min_length=1, max_length=50)
+
+
+class ContributionUndo(BaseModel):
+    edition: str = Field(min_length=1, max_length=120)
+    transaction: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+def contribution_chapter(req, key, cid, edition):
+    folder, meta = resolve(req, key, "edit")
+    if DIRECT or meta.get("local"):
+        raise HTTPException(403, "只允许在站内副本合入")
+    if meta["edition"] != edition:
+        raise HTTPException(409, "站内底本已变化，请重新预检")
+    rows, path, translated = chapter_files(folder, meta, cid)
+    if path.resolve() != path:
+        raise HTTPException(409, "站内译文路径异常")
+    return rows, path, translated
+
+
+@app.patch("/api/book/{key}/chapter/{cid}/contributions")
+def apply_contribution(key: str, cid: str, body: ContributionSelection, req: Request):
+    from core.contribution_apply import ReviewError, plan, revision
+    with LOCK:
+        rows, path, translated = contribution_chapter(req, key, cid, body.edition)
+        try:
+            after = plan(rows, translated, [item.model_dump() for item in body.selected])
+        except ReviewError as exc:
+            raise HTTPException(409 if exc.stale else 400, str(exc)) from exc
+        handle = secrets.token_hex(16)
+        # 先保存撤销所需的真实旧稿，再一次替换单章译文；不动原文、插图或公开状态。
+        save(DATA/"contribution-undo"/(handle+".json"), {
+            "book":key, "chapter":cid, "edition":body.edition,
+            "after":revision(after), "previous":translated, "hadFile":path.is_file(),
+        })
+        save(path, after)
+    return {"ok":True,"transaction":handle}
+
+
+@app.patch("/api/book/{key}/chapter/{cid}/contributions/undo")
+def undo_contribution(key: str, cid: str, body: ContributionUndo, req: Request):
+    from core.contribution_apply import revision
+    with LOCK:
+        _, path, translated = contribution_chapter(req, key, cid, body.edition)
+        journal = DATA/"contribution-undo"/(body.transaction+".json")
+        if not journal.is_file() or journal.is_symlink():
+            raise HTTPException(404, "找不到撤销记录")
+        undo = load(journal)
+        if (undo["book"],undo["chapter"],undo["edition"]) != (key,cid,body.edition):
+            raise HTTPException(404, "撤销记录不属于本章")
+        if revision(translated) != undo["after"]:
+            raise HTTPException(409, "本章在合入后又有修改，不能自动撤销")
+        if undo["hadFile"]:
+            save(path, undo["previous"])
+        else:
+            path.unlink()
+        # 译文已恢复。即使此处清理失败，旧章已不再满足事务的回滚前置条件。
+        try:
+            journal.unlink()
+        except OSError:
+            pass
+    return {"ok":True}
+
+
 def import_book(source, key, title, author, edition, start="", color=0, public=False,
                 *, dry_run=False, work_id=None, expected_chapters=()):
     """校验单本书及一个版次；仅完整副本可进入站内书库。"""

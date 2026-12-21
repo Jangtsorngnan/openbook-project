@@ -496,12 +496,23 @@ const Reader=(() => {
     };
     $('#btn-library').onclick=e=>{e.preventDefault();location.hash='#/'};
     $('#veil').onclick=$('#closeToc').onclick=()=>{document.body.classList.remove('drawer');document.body.classList.add('toc-collapsed')};
+    const importDraft=document.createElement('button');
+    importDraft.type='button';importDraft.textContent='核对改稿';importDraft.hidden=true;
+    importDraft.id='reviewContribution';
+    $('#menu').append(importDraft);
+    importDraft.onclick=()=>{
+      if(!admin||state.book?.local||!state.current||$('#reader').inert||typeof ContributionReview==='undefined')return;
+      const book=state.book,edition=state.base,chapter=state.current.code;
+      ContributionReview.open({book:book.id,edition,chapter,request:api,
+        isCurrent:()=>active&&admin&&state.book===book&&state.base===edition&&state.current?.code===chapter});
+    };
     $('#more').onclick=()=>{
       $('#menu').hidden=!$('#menu').hidden;
       const id=state.focusId,ch=state.current;
       const figure=state.blockById.get(id)?.kind==='figure';
       $('#restoreParagraph').hidden=figure||protectedText()||!id||!ch||ch.baseMap[id]==null||ch.baseMap[id]===ch.workMap[id];
       $('#publishEdit').hidden=figure||state.book.local||!admin;
+      importDraft.hidden=!admin||state.book.local||!ch||typeof ContributionReview==='undefined';
     };
     document.addEventListener('pointerdown',e=>{if(!e.target.closest('#more,#menu'))$('#menu').hidden=true});
     document.addEventListener('keydown',e=>{
@@ -2674,7 +2685,7 @@ const Reader=(() => {
       });
     });
     document.addEventListener('keydown', e => {
-      if(!active||asReader())return;
+      if(!active||asReader()||$('#reader').inert)return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); doSave(); }
     });
     window.addEventListener('beforeunload', e => {
@@ -2691,5 +2702,13 @@ const Reader=(() => {
     bindModes();
   }
   bindUI();
-  return {show:loadReader,hide:hideReader};
+  function setTransition(pending){
+    const reader=$('#reader');
+    reader.inert=pending;
+    if(pending){
+      reader.setAttribute('aria-busy','true');
+      $('#menu').hidden=true;closeCopyMenu();
+    }else reader.removeAttribute('aria-busy');
+  }
+  return {show:loadReader,hide:hideReader,setTransition};
 })();
