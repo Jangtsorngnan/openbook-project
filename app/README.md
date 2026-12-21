@@ -44,7 +44,7 @@ docker compose exec library python library.py import
 输入路径 /tmp/example，译本 V1。默认只监听主机回环地址。外网部署请用同源 HTTPS 反向代理，关闭公网直连应用端口，确认授权范围后再上架。会话有效期 12 小时，重启服务后重新登录。只运行一个进程。GitHub 负责程序分发，带权限的编辑服务需要 Python 运行环境。
 
 
-## Mido 局域网
+## 本地部署与局域网访问
 
 主程序与书库放到用户目录下，分别命名为 openbook-project 和 openbook-library。在主程序根目录运行以下命令。部署前按设备热点地址调整服务文件，连接热点的设备均能阅读。
 
