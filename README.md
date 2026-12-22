@@ -36,9 +36,11 @@ Windows 安装 Python 3.11 或更高版本，解压后双击「启动.bat」。�
 
 改一句，注明书名、版本和段号。译一本，把 [Skill](Skill/SKILL.md) 交给自己的 Agent。新译本保留原段号，方便大家切换比较。
 
-[部署与管理](app/README.md) · [数据标准](Skill/数据标准.md) · [开发约定](AGENTS.md)
+[贡献指南](CONTRIBUTING.md) · [部署与管理](app/README.md) · [数据标准](Skill/数据标准.md) · [开发约定](AGENTS.md)
 
 本机版本：运行 `python app/library.py --version`。版本带 `-dev` 表示还在开发验证。
+
+程序代码和自行编写的配套技术文档采用 [MIT License](LICENSE)。第三方依赖、素材及书稿不因本协议改变原有授权。
 
 ---
 
