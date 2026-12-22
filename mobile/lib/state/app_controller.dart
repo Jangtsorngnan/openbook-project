@@ -123,9 +123,12 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  Future<void> saveReadingProgress(ReadingProgress progress) async {
+  Future<void> saveReadingProgress(
+    ReadingProgress progress, {
+    bool notify = true,
+  }) async {
     _progressMap[progress.bookId] = progress;
-    notifyListeners();
+    if (notify) notifyListeners();
     await storage.saveProgress(progress);
   }
 
@@ -338,10 +341,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<String> testSemanticServer(
-    String serverUrl, {
-    http.Client? client,
-  }) {
+  Future<String> testSemanticServer(String serverUrl, {http.Client? client}) {
     return searchService.testRemoteServer(serverUrl, client: client);
   }
 }

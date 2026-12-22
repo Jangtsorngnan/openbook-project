@@ -151,3 +151,4 @@ if __name__=='__main__':
         root=Path(tmp); binary=args.rust_bin.resolve()
         navigation(binary,automation,root); draft_search(binary,automation,root); offline(binary,automation,root)
         original_test('reader-preferences-browser').exercise(binary,automation,root)
+        original_test('reader-eink-browser').exercise(binary,automation,root)

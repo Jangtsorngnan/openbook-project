@@ -10,10 +10,7 @@ import 'git_sync_screen.dart';
 import 'reader_screen.dart';
 
 class BookshelfScreen extends StatefulWidget {
-  const BookshelfScreen({
-    super.key,
-    required this.controller,
-  });
+  const BookshelfScreen({super.key, required this.controller});
 
   final AppController controller;
 
@@ -38,12 +35,12 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     super.dispose();
   }
 
-  void _openBook(
+  Future<void> _openBook(
     BookSummary book, {
     String? chapterId,
     String? blockId,
-  }) {
-    Navigator.of(context).push(
+  }) async {
+    await Navigator.of(context).push(
       OpenBookTheme.route<void>(
         einkMode: widget.controller.settings.einkMode,
         builder: (_) => ReaderScreen(
@@ -54,6 +51,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         ),
       ),
     );
+    if (mounted) setState(() {});
   }
 
   void _openGitSync() {
@@ -64,6 +62,32 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       ),
     );
   }
+
+  Future<void> _showReadingSettings() => showDialog<void>(
+    context: context,
+    builder: (context) => ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final ctrl = widget.controller;
+        return AlertDialog(
+          title: const Text('阅读设置'),
+          content: SwitchListTile(
+            key: const Key('shelf_eink_switch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('墨水屏模式'),
+            value: ctrl.settings.einkMode,
+            onChanged: (_) => ctrl.toggleEinkMode(),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('完成'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 
   Future<void> _editBookMetadata(BookSummary book) async {
     final result = await BookMetadataDialog.show(
@@ -79,9 +103,8 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       tags: result.tags,
     );
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已保存《${book.title}》信息与标签')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已保存《${book.title}》信息与标签')));
   }
 
   @override
@@ -107,7 +130,9 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: eink ? Colors.black : palette.accent,
-                    borderRadius: eink ? BorderRadius.zero : BorderRadius.circular(7),
+                    borderRadius: eink
+                        ? BorderRadius.zero
+                        : BorderRadius.circular(7),
                   ),
                   child: const Text(
                     '书',
@@ -124,10 +149,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      const Text(
-                        'OpenBook',
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      const Text('OpenBook', overflow: TextOverflow.ellipsis),
                       Text(
                         '本地离线书架 · ${ctrl.books.length} 本',
                         style: TextStyle(
@@ -143,12 +165,12 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             ),
             actions: <Widget>[
               _HeaderActionChip(
-                key: const Key('eink_toggle_button'),
-                icon: eink ? Icons.contrast : Icons.chrome_reader_mode_outlined,
-                label: eink ? '墨水屏·开' : '墨水屏',
-                active: eink,
+                key: const Key('shelf_reading_settings_button'),
+                icon: Icons.tune,
+                label: '设置',
+                active: false,
                 einkMode: eink,
-                onTap: () => ctrl.toggleEinkMode(),
+                onTap: _showReadingSettings,
               ),
               const SizedBox(width: 6),
               _HeaderActionChip(
@@ -227,7 +249,11 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     suffixIcon: _searchController.text.isNotEmpty
                         ? IconButton(
                             key: const Key('clear_search_button'),
-                            icon: Icon(Icons.close, size: 18, color: palette.ink),
+                            icon: Icon(
+                              Icons.close,
+                              size: 18,
+                              color: palette.ink,
+                            ),
                             onPressed: () {
                               _searchController.clear();
                               ctrl.clearSearch();
@@ -275,10 +301,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                         : '未配置远程语义服务（可在「同步书库」页配置）',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: palette.inkSecondary,
-                    ),
+                    style: TextStyle(fontSize: 12, color: palette.inkSecondary),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -381,7 +404,11 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(Icons.menu_book_outlined, size: 40, color: palette.inkSecondary),
+              Icon(
+                Icons.menu_book_outlined,
+                size: 40,
+                color: palette.inkSecondary,
+              ),
               const SizedBox(height: 12),
               Text(
                 ctrl.selectedTags.isNotEmpty
@@ -417,8 +444,8 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         final crossAxisCount = width >= 900
             ? 4
             : width >= 620
-                ? 3
-                : 2;
+            ? 3
+            : 2;
 
         return GridView.builder(
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
@@ -502,10 +529,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               ),
               Text(
                 '优先级：ISBN > 书名 > 作者 > 正文',
-                style: TextStyle(
-                  fontSize: 11,
-                  color: palette.inkSecondary,
-                ),
+                style: TextStyle(fontSize: 11, color: palette.inkSecondary),
               ),
             ],
           );
@@ -522,7 +546,9 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: palette.surface,
-              borderRadius: eink ? BorderRadius.zero : BorderRadius.circular(10),
+              borderRadius: eink
+                  ? BorderRadius.zero
+                  : BorderRadius.circular(10),
               border: Border.all(color: palette.border, width: 1),
             ),
             child: Column(
@@ -551,8 +577,9 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                           decoration: BoxDecoration(
                             color: eink ? Colors.black : palette.surfaceMuted,
                             border: Border.all(color: palette.border),
-                            borderRadius:
-                                eink ? BorderRadius.zero : BorderRadius.circular(4),
+                            borderRadius: eink
+                                ? BorderRadius.zero
+                                : BorderRadius.circular(4),
                           ),
                           child: Text(
                             _exactFieldLabel(f),
@@ -653,16 +680,18 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         return InkWell(
           onTap: hit.localBook != null
               ? () => _openBook(
-                    hit.localBook!,
-                    chapterId: hit.chapterId,
-                    blockId: hit.blockId,
-                  )
+                  hit.localBook!,
+                  chapterId: hit.chapterId,
+                  blockId: hit.blockId,
+                )
               : null,
           child: Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: palette.surface,
-              borderRadius: eink ? BorderRadius.zero : BorderRadius.circular(10),
+              borderRadius: eink
+                  ? BorderRadius.zero
+                  : BorderRadius.circular(10),
               border: Border.all(color: palette.border),
             ),
             child: Column(
@@ -687,8 +716,9 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: eink ? Colors.black : palette.accent,
-                        borderRadius:
-                            eink ? BorderRadius.zero : BorderRadius.circular(4),
+                        borderRadius: eink
+                            ? BorderRadius.zero
+                            : BorderRadius.circular(4),
                       ),
                       child: Text(
                         '相关度 ${hit.percentScore}%',
@@ -771,7 +801,9 @@ class _BookCard extends StatelessWidget {
       child: Container(
         decoration: BoxDecoration(
           color: palette.surface,
-          borderRadius: einkMode ? BorderRadius.zero : BorderRadius.circular(12),
+          borderRadius: einkMode
+              ? BorderRadius.zero
+              : BorderRadius.circular(12),
           border: Border.all(color: palette.border, width: 1),
         ),
         padding: const EdgeInsets.all(9),
@@ -814,22 +846,27 @@ class _BookCard extends StatelessWidget {
                   itemCount: book.tags.length,
                   separatorBuilder: (_, _) => const SizedBox(width: 4),
                   itemBuilder: (_, i) => Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1,
+                    ),
                     decoration: BoxDecoration(
                       color: einkMode ? Colors.white : palette.surfaceMuted,
                       border: Border.all(
                         color: einkMode ? Colors.black : palette.border,
                         width: 0.9,
                       ),
-                      borderRadius:
-                          einkMode ? BorderRadius.zero : BorderRadius.circular(4),
+                      borderRadius: einkMode
+                          ? BorderRadius.zero
+                          : BorderRadius.circular(4),
                     ),
                     child: Text(
                       book.tags[i],
                       style: TextStyle(
                         fontSize: 10,
-                        fontWeight:
-                            einkMode ? FontWeight.w700 : FontWeight.w500,
+                        fontWeight: einkMode
+                            ? FontWeight.w700
+                            : FontWeight.w500,
                         color: palette.ink,
                       ),
                     ),
@@ -857,11 +894,15 @@ class _BookCard extends StatelessWidget {
                   key: Key('edit_meta_${book.id}'),
                   onTap: onEditMetadata,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
                       border: Border.all(color: palette.border, width: 1),
-                      borderRadius:
-                          einkMode ? BorderRadius.zero : BorderRadius.circular(5),
+                      borderRadius: einkMode
+                          ? BorderRadius.zero
+                          : BorderRadius.circular(5),
                     ),
                     child: Text(
                       '标签',
@@ -1014,7 +1055,9 @@ class _CompactChoiceChip extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
           color: selected ? palette.accent : palette.surface,
-          borderRadius: einkMode ? BorderRadius.zero : BorderRadius.circular(16),
+          borderRadius: einkMode
+              ? BorderRadius.zero
+              : BorderRadius.circular(16),
           border: Border.all(
             color: selected ? palette.accent : palette.border,
             width: 1,

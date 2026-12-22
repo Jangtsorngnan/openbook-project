@@ -8,7 +8,6 @@ import '../models/reader_models.dart';
 import '../services/volume_key_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
-import '../widgets/eink_paginator.dart';
 
 class ReaderScreen extends StatefulWidget {
   const ReaderScreen({
@@ -32,10 +31,13 @@ class ReaderScreen extends StatefulWidget {
   State<ReaderScreen> createState() => _ReaderScreenState();
 }
 
-class _ReaderScreenState extends State<ReaderScreen> {
+class _ReaderScreenState extends State<ReaderScreen>
+    with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final FocusNode _focusNode = FocusNode();
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _scrollController = ScrollController(
+    keepScrollOffset: false,
+  );
 
   late String _chapterId;
   late String _edition;
@@ -47,9 +49,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
   String? _highlightedBlockId;
   int _pageIndex = 0;
   int _totalPages = 1;
+  double? _pendingOffset;
+  bool _syncQueued = false;
+  bool? _wasPaginated;
+  int? _legacyPage;
+  bool _settingsOpen = false;
+  bool _foreground = true;
+  bool? _volumeEnabledSent;
+  Timer? _saveTimer;
+  ReadingProgress? _lastPersisted;
+  GlobalKey? _jumpKey;
   int _turnsSinceRefresh = 0;
   bool _flashingBlack = false;
-  bool _jumpToLastPageOnLoad = false;
 
   StreamSubscription<VolumeKeyDirection>? _volumeSub;
 
@@ -58,20 +69,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
     super.initState();
     _showToolbar = widget.initialShowToolbar;
     final saved = widget.controller.progressFor(widget.book.id);
+    _lastPersisted = saved;
 
     _chapterId = _resolveInitialChapter(saved);
     _edition = _resolveInitialEdition(saved);
     _highlightedBlockId = widget.initialBlockId;
-    _pageIndex = (widget.initialBlockId == null &&
+    _pageIndex =
+        (widget.initialBlockId == null &&
             saved != null &&
-            saved.chapterId == _chapterId)
+            saved.chapterId == _chapterId &&
+            saved.edition == _edition)
         ? saved.pageIndex
         : 0;
 
+    if (widget.initialBlockId != null) {
+      _jumpKey = GlobalKey();
+    } else if (saved != null &&
+        saved.chapterId == _chapterId &&
+        saved.edition == _edition) {
+      _pendingOffset = saved.scrollOffset > 0 ? saved.scrollOffset : null;
+      if (_pendingOffset == null && _pageIndex > 0) _legacyPage = _pageIndex;
+    }
     _loadTocAndChapter(saveProgress: false);
-    _syncVolumeKeyChannel();
+    WidgetsBinding.instance.addObserver(this);
+    _scrollController.addListener(_scheduleScrollSync);
+    _scheduleScrollSync();
     _volumeSub = VolumeKeyService.instance.events.listen((direction) {
-      if (!mounted || !widget.controller.settings.volumeKeysEnabled) return;
+      if (!mounted || !_canCaptureVolume) return;
       if (direction == VolumeKeyDirection.up) {
         _handlePreviousPage();
       } else {
@@ -82,6 +106,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _saveTimer?.cancel();
+    _persistProgress();
     _volumeSub?.cancel();
     VolumeKeyService.instance.setEnabled(false);
     _focusNode.dispose();
@@ -113,10 +140,88 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return widget.book.defaultEdition;
   }
 
+  bool get _canCaptureVolume =>
+      _foreground &&
+      !_settingsOpen &&
+      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      !(_scaffoldKey.currentState?.isDrawerOpen ?? false) &&
+      widget.controller.settings.einkMode &&
+      widget.controller.settings.volumeKeysEnabled;
+
   void _syncVolumeKeyChannel() {
-    VolumeKeyService.instance.setEnabled(
-      widget.controller.settings.volumeKeysEnabled,
-    );
+    final enabled = _canCaptureVolume;
+    if (enabled == _volumeEnabledSent) return;
+    _volumeEnabledSent = enabled;
+    VolumeKeyService.instance.setEnabled(enabled);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _syncVolumeKeyChannel();
+    if (!_foreground) _persistProgress();
+  }
+
+  double _step(ScrollPosition position) => position.viewportDimension * .8;
+
+  // Layout after chapter, orientation and typography changes must finish before
+  // restoring offsets. The scroll position, not estimated paragraph heights,
+  // is the source of truth.
+  void _scheduleScrollSync() {
+    if (_syncQueued || !mounted) return;
+    _syncQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncQueued = false;
+      if (!mounted || !_scrollController.hasClients) return;
+      final pos = _scrollController.position;
+      if (!pos.hasContentDimensions) return;
+      if (_jumpKey?.currentContext != null) {
+        Scrollable.ensureVisible(
+          _jumpKey!.currentContext!,
+          duration: Duration.zero,
+        );
+        _jumpKey = null;
+      } else {
+        final pending = _pendingOffset;
+        if (pending != null) {
+          _pendingOffset = null;
+          pos.jumpTo(pending.clamp(0.0, pos.maxScrollExtent).toDouble());
+        } else if (_legacyPage != null) {
+          // Migrate old whole-page progress approximately when no pixel offset exists.
+          final legacyPage = _legacyPage!;
+          _legacyPage = null;
+          pos.jumpTo(
+            (legacyPage * _step(pos))
+                .clamp(0.0, pos.maxScrollExtent)
+                .toDouble(),
+          );
+        }
+      }
+      final step = _step(pos);
+      if (step <= 0) return;
+      final total = (pos.maxScrollExtent / step).ceil() + 1;
+      final index =
+          pos.maxScrollExtent > 0 && pos.pixels >= pos.maxScrollExtent - .5
+          ? total - 1
+          : ((pos.pixels - .5).clamp(0.0, double.infinity) / step).ceil().clamp(
+              0,
+              total - 1,
+            );
+      if (_pageIndex != index || _totalPages != total) {
+        setState(() {
+          _pageIndex = index;
+          _totalPages = total;
+        });
+      }
+      _saveTimer?.cancel();
+      if (_usePaginatedMode) {
+        _persistProgress();
+      } else {
+        _saveTimer = Timer(const Duration(milliseconds: 200), () {
+          if (mounted) _persistProgress();
+        });
+      }
+    });
   }
 
   void _loadTocAndChapter({bool saveProgress = true}) {
@@ -137,11 +242,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _selectChapter(String chapterId, {bool goLastPage = false}) {
     if (!widget.book.chapterIds.contains(chapterId)) return;
+    _saveTimer?.cancel();
     setState(() {
       _chapterId = chapterId;
       _highlightedBlockId = null;
       _pageIndex = 0;
-      _jumpToLastPageOnLoad = goLastPage;
+      _pendingOffset = goLastPage ? double.infinity : 0.0;
+      _totalPages = 1;
+      _jumpKey = null;
+      _legacyPage = null;
       _chapter = widget.controller.parser.loadChapter(
         widget.book,
         _chapterId,
@@ -149,33 +258,44 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
       _flippedBlockIds.clear();
     });
-    if (_scrollController.hasClients) {
-      _scrollController.jumpTo(0);
-    }
-    _persistProgress();
+    _scheduleScrollSync();
   }
 
   void _selectEdition(String edition) {
     if (_edition == edition) return;
     setState(() {
       _edition = edition;
-      _loadTocAndChapter(saveProgress: true);
+      _loadTocAndChapter(saveProgress: false);
+      _pendingOffset = _scrollController.hasClients
+          ? _scrollController.offset
+          : 0.0;
     });
+    _scheduleScrollSync();
   }
 
   void _persistProgress() {
-    widget.controller.saveReadingProgress(
-      ReadingProgress(
-        bookId: widget.book.id,
-        chapterId: _chapterId,
-        edition: _edition,
-        pageIndex: _pageIndex,
-        scrollOffset:
-            _scrollController.hasClients ? _scrollController.offset : 0.0,
-        blockId: _highlightedBlockId,
-        updatedAt: DateTime.now(),
-      ),
+    if (_pendingOffset != null || !_scrollController.hasClients) return;
+    final offset = _scrollController.offset;
+    final prev = _lastPersisted;
+    if (prev != null &&
+        prev.chapterId == _chapterId &&
+        prev.edition == _edition &&
+        prev.pageIndex == _pageIndex &&
+        prev.blockId == _highlightedBlockId &&
+        (prev.scrollOffset - offset).abs() < .5) {
+      return;
+    }
+    final progress = ReadingProgress(
+      bookId: widget.book.id,
+      chapterId: _chapterId,
+      edition: _edition,
+      pageIndex: _pageIndex,
+      scrollOffset: offset,
+      blockId: _highlightedBlockId,
+      updatedAt: DateTime.now(),
     );
+    _lastPersisted = progress;
+    widget.controller.saveReadingProgress(progress, notify: false);
   }
 
   bool get _usePaginatedMode {
@@ -185,57 +305,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   int get _currentChapterIndex => widget.book.chapterIds.indexOf(_chapterId);
 
-  void _handleNextPage() {
-    if (!_usePaginatedMode) {
-      if (_scrollController.hasClients) {
-        final next = (_scrollController.offset + 360)
-            .clamp(0.0, _scrollController.position.maxScrollExtent);
-        _scrollController.jumpTo(next);
+  void _handleNextPage() => _turnPage(1);
+
+  void _handlePreviousPage() => _turnPage(-1);
+
+  void _turnPage(int direction) {
+    if (!_scrollController.hasClients || _pendingOffset != null) return;
+    final pos = _scrollController.position;
+    if (!pos.hasContentDimensions) return;
+    final edge = direction > 0
+        ? pos.pixels >= pos.maxScrollExtent - .5
+        : pos.pixels <= .5;
+    if (edge && _usePaginatedMode) {
+      final next = _currentChapterIndex + direction;
+      if (next >= 0 && next < widget.book.chapterIds.length) {
+        _selectChapter(widget.book.chapterIds[next], goLastPage: direction < 0);
+        _onEinkPageTurned();
+      } else {
+        _showBriefMessage(direction > 0 ? '已是本书最后一页' : '已是本书第一页');
       }
       return;
     }
-
-    if (_pageIndex + 1 < _totalPages) {
-      setState(() {
-        _pageIndex++;
-        _highlightedBlockId = null;
-      });
-      _onEinkPageTurned();
-      _persistProgress();
-    } else if (_currentChapterIndex + 1 < widget.book.chapterIds.length) {
-      _selectChapter(widget.book.chapterIds[_currentChapterIndex + 1]);
-      _onEinkPageTurned();
-    } else {
-      _showBriefMessage('已是本书最后一页');
-    }
-  }
-
-  void _handlePreviousPage() {
-    if (!_usePaginatedMode) {
-      if (_scrollController.hasClients) {
-        final prev = (_scrollController.offset - 360)
-            .clamp(0.0, _scrollController.position.maxScrollExtent);
-        _scrollController.jumpTo(prev);
-      }
-      return;
-    }
-
-    if (_pageIndex > 0) {
-      setState(() {
-        _pageIndex--;
-        _highlightedBlockId = null;
-      });
-      _onEinkPageTurned();
-      _persistProgress();
-    } else if (_currentChapterIndex > 0) {
-      _selectChapter(
-        widget.book.chapterIds[_currentChapterIndex - 1],
-        goLastPage: true,
-      );
-      _onEinkPageTurned();
-    } else {
-      _showBriefMessage('已是本书第一页');
-    }
+    final step = widget.controller.settings.einkMode ? _step(pos) : 360.0;
+    final target = (pos.pixels + direction * step).clamp(
+      0.0,
+      pos.maxScrollExtent,
+    );
+    if (target == pos.pixels) return;
+    setState(() => _highlightedBlockId = null);
+    pos.jumpTo(target.toDouble());
+    if (_usePaginatedMode) _onEinkPageTurned();
+    _scheduleScrollSync();
   }
 
   void _onEinkPageTurned() {
@@ -282,7 +382,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    final volumeEnabled = widget.controller.settings.volumeKeysEnabled;
+    final volumeEnabled = _canCaptureVolume;
 
     if (volumeEnabled && key == LogicalKeyboardKey.audioVolumeUp) {
       _handlePreviousPage();
@@ -314,6 +414,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
         final settings = ctrl.settings;
         final eink = settings.einkMode;
         final palette = OpenBookPalette.of(eink);
+        if (_wasPaginated != null &&
+            _wasPaginated != _usePaginatedMode &&
+            _scrollController.hasClients &&
+            _pendingOffset == null) {
+          _pendingOffset = _scrollController.offset;
+          _scheduleScrollSync();
+        }
+        _wasPaginated = _usePaginatedMode;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncVolumeKeyChannel();
+        });
 
         return Focus(
           focusNode: _focusNode,
@@ -324,13 +435,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
               Scaffold(
                 key: _scaffoldKey,
                 drawer: _buildTocDrawer(palette, eink),
+                onDrawerChanged: (_) => _syncVolumeKeyChannel(),
                 backgroundColor: palette.background,
                 appBar: _showToolbar
                     ? AppBar(
                         titleSpacing: 0,
                         leading: IconButton(
                           icon: const Icon(Icons.arrow_back),
-                          onPressed: () => Navigator.of(context).pop(),
+                          onPressed: () {
+                            _persistProgress();
+                            Navigator.of(context).pop();
+                          },
                         ),
                         title: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -366,14 +481,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                 _scaffoldKey.currentState?.openDrawer(),
                           ),
                           IconButton(
-                            key: const Key('reader_eink_button'),
-                            tooltip: eink ? '退出墨水屏模式' : '开启软件墨水屏模式',
-                            icon: Icon(
-                              eink ? Icons.contrast : Icons.chrome_reader_mode_outlined,
-                            ),
-                            onPressed: () => ctrl.toggleEinkMode(),
-                          ),
-                          IconButton(
                             key: const Key('reader_settings_button'),
                             tooltip: '阅读与墨水屏设置',
                             icon: const Icon(Icons.tune),
@@ -403,9 +510,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               ),
               if (_flashingBlack)
                 const Positioned.fill(
-                  child: IgnorePointer(
-                    child: ColoredBox(color: Colors.black),
-                  ),
+                  child: IgnorePointer(child: ColoredBox(color: Colors.black)),
                 ),
             ],
           ),
@@ -422,39 +527,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final sideBySide = constraints.maxWidth >= 680;
-        const horizontalPad = 20.0;
-        const topPad = 14.0;
-        const footerHeight = 36.0;
-        final contentWidth =
-            (constraints.maxWidth - horizontalPad * 2).clamp(160.0, 1200.0);
-        final contentHeight =
-            (constraints.maxHeight - footerHeight - topPad - 12)
-                .clamp(160.0, 3000.0);
-
-        final pages = EinkPaginator.paginate(
-          blocks: _chapter.blocks,
-          maxWidth: contentWidth,
-          maxHeight: contentHeight,
-          fontSize: settings.fontSize,
-          lineHeight: settings.lineHeight,
-          readingMode: settings.readingMode,
-          sideBySide: sideBySide,
-          fontFamily: Theme.of(context).textTheme.bodyLarge?.fontFamily,
-        );
-
-        _totalPages = pages.length;
-        if (_jumpToLastPageOnLoad) {
-          _pageIndex = pages.length - 1;
-          _jumpToLastPageOnLoad = false;
-        } else if (_highlightedBlockId != null) {
-          final target =
-              EinkPaginator.findPageForBlock(pages, _highlightedBlockId);
-          _pageIndex = target;
-        }
-        final safePageIndex = _pageIndex.clamp(0, pages.length - 1);
-        _pageIndex = safePageIndex;
-        final currentSlice = pages[safePageIndex];
-
+        if (_pendingOffset != null) _scheduleScrollSync();
         return GestureDetector(
           key: const Key('eink_tap_area'),
           behavior: HitTestBehavior.opaque,
@@ -472,33 +545,35 @@ class _ReaderScreenState extends State<ReaderScreen> {
             children: <Widget>[
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    horizontalPad,
-                    topPad,
-                    horizontalPad,
-                    8,
-                  ),
-                  child: SingleChildScrollView(
-                    physics: const NeverScrollableScrollPhysics(),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: currentSlice.blocks
-                          .map(
-                            (block) => _buildBlockItem(
-                              block: block,
-                              settings: settings,
-                              palette: palette,
-                              eink: eink,
-                              sideBySide: sideBySide,
-                            ),
-                          )
-                          .toList(),
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+                  child: NotificationListener<ScrollMetricsNotification>(
+                    onNotification: (_) {
+                      _scheduleScrollSync();
+                      return false;
+                    },
+                    child: SingleChildScrollView(
+                      controller: _scrollController,
+                      physics: const NeverScrollableScrollPhysics(),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: _chapter.blocks
+                            .map(
+                              (block) => _buildBlockItem(
+                                block: block,
+                                settings: settings,
+                                palette: palette,
+                                eink: eink,
+                                sideBySide: sideBySide,
+                              ),
+                            )
+                            .toList(),
+                      ),
                     ),
                   ),
                 ),
               ),
               Container(
-                height: footerHeight,
+                height: 36,
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 decoration: BoxDecoration(
                   color: palette.background,
@@ -528,7 +603,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     ),
                     Expanded(
                       child: Text(
-                        '第 ${safePageIndex + 1} / ${pages.length} 页 · ${_chapter.title}',
+                        '第 ${_pageIndex + 1} / $_totalPages 页 · ${_chapter.title}',
                         key: const Key('eink_page_indicator'),
                         textAlign: TextAlign.center,
                         maxLines: 1,
@@ -576,57 +651,67 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final sideBySide = constraints.maxWidth >= 680;
+        if (_pendingOffset != null) _scheduleScrollSync();
         return GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: () => setState(() => _showToolbar = !_showToolbar),
-          child: ListView(
-            controller: _scrollController,
-            physics: eink
-                ? const ClampingScrollPhysics()
-                : const BouncingScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
-            children: <Widget>[
-              ..._chapter.blocks.map(
-                (block) => _buildBlockItem(
-                  block: block,
-                  settings: settings,
-                  palette: palette,
-                  eink: eink,
-                  sideBySide: sideBySide,
+          child: NotificationListener<ScrollMetricsNotification>(
+            onNotification: (_) {
+              _scheduleScrollSync();
+              return false;
+            },
+            child: ListView(
+              controller: _scrollController,
+              physics: eink
+                  ? const ClampingScrollPhysics()
+                  : const BouncingScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
+              children: <Widget>[
+                ..._chapter.blocks.map(
+                  (block) => _buildBlockItem(
+                    block: block,
+                    settings: settings,
+                    palette: palette,
+                    eink: eink,
+                    sideBySide: sideBySide,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Container(height: 1, color: palette.border),
-              const SizedBox(height: 14),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _currentChapterIndex > 0
-                          ? () => _selectChapter(
-                                widget.book.chapterIds[_currentChapterIndex - 1],
+                const SizedBox(height: 16),
+                Container(height: 1, color: palette.border),
+                const SizedBox(height: 14),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _currentChapterIndex > 0
+                            ? () => _selectChapter(
+                                widget.book.chapterIds[_currentChapterIndex -
+                                    1],
                               )
-                          : null,
-                      icon: const Icon(Icons.chevron_left, size: 18),
-                      label: const Text('上一章'),
+                            : null,
+                        icon: const Icon(Icons.chevron_left, size: 18),
+                        label: const Text('上一章'),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _currentChapterIndex + 1 <
-                              widget.book.chapterIds.length
-                          ? () => _selectChapter(
-                                widget.book.chapterIds[_currentChapterIndex + 1],
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed:
+                            _currentChapterIndex + 1 <
+                                widget.book.chapterIds.length
+                            ? () => _selectChapter(
+                                widget.book.chapterIds[_currentChapterIndex +
+                                    1],
                               )
-                          : null,
-                      icon: const Icon(Icons.chevron_right, size: 18),
-                      label: const Text('下一章'),
+                            : null,
+                        icon: const Icon(Icons.chevron_right, size: 18),
+                        label: const Text('下一章'),
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -689,7 +774,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       content = Container(
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          color: eink ? Colors.white : palette.highlightBg.withValues(alpha: 0.35),
+          color: eink
+              ? Colors.white
+              : palette.highlightBg.withValues(alpha: 0.35),
           border: Border.all(
             color: eink ? Colors.black : palette.accent,
             width: eink ? 2 : 1.5,
@@ -700,12 +787,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
 
     return Padding(
+      key: _highlightedBlockId == block.id ? _jumpKey : null,
       padding: EdgeInsets.only(
         bottom: block.kind == BlockKind.heading ? 18 : 14,
       ),
       child: GestureDetector(
         onLongPress: () => _copyBilingualBlock(block),
-        onDoubleTap: block.hasTranslation &&
+        onDoubleTap:
+            block.hasTranslation &&
                 settings.readingMode != ReadingMode.bilingual
             ? () {
                 setState(() {
@@ -727,8 +816,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
     OpenBookPalette palette,
     bool eink,
   ) {
-    final file =
-        widget.controller.parser.resolveAssetFile(widget.book.dirPath, block.asset);
+    final file = widget.controller.parser.resolveAssetFile(
+      widget.book.dirPath,
+      block.asset,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
@@ -740,17 +831,29 @@ class _ReaderScreenState extends State<ReaderScreen> {
             child: ColorFiltered(
               colorFilter: eink
                   ? const ColorFilter.matrix(<double>[
-                      0.2126, 0.7152, 0.0722, 0, 0,
-                      0.2126, 0.7152, 0.0722, 0, 0,
-                      0.2126, 0.7152, 0.0722, 0, 0,
-                      0, 0, 0, 1, 0,
+                      0.2126,
+                      0.7152,
+                      0.0722,
+                      0,
+                      0,
+                      0.2126,
+                      0.7152,
+                      0.0722,
+                      0,
+                      0,
+                      0.2126,
+                      0.7152,
+                      0.0722,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      1,
+                      0,
                     ])
                   : const ColorFilter.mode(Colors.transparent, BlendMode.dst),
-              child: Image.file(
-                file,
-                height: 180,
-                fit: BoxFit.contain,
-              ),
+              child: Image.file(file, height: 180, fit: BoxFit.contain),
             ),
           )
         else
@@ -789,8 +892,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final baseSize = isHeading
         ? settings.fontSize + (block.level <= 1 ? 6 : 3)
         : (block.kind == BlockKind.note || block.kind == BlockKind.caption)
-            ? (settings.fontSize - 2).clamp(12.0, 26.0)
-            : settings.fontSize;
+        ? (settings.fontSize - 2).clamp(12.0, 26.0)
+        : settings.fontSize;
 
     final primaryStyle = TextStyle(
       fontSize: baseSize,
@@ -814,10 +917,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         children: <Widget>[
           child,
           const SizedBox(height: 8),
-          Container(
-            height: eink ? 1.5 : 1,
-            color: palette.border,
-          ),
+          Container(height: eink ? 1.5 : 1, color: palette.border),
         ],
       );
     }
@@ -886,9 +986,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   child: Text(block.displayTranslation, style: primaryStyle),
                 ),
                 const SizedBox(width: 20),
-                Expanded(
-                  child: Text(block.sourceText, style: secondaryStyle),
-                ),
+                Expanded(child: Text(block.sourceText, style: secondaryStyle)),
               ],
             ),
           );
@@ -926,7 +1024,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final selected = settings.readingMode == target;
       return GestureDetector(
         key: Key('reading_mode_${target.name}'),
-        onTap: () => ctrl.updateSettings(settings.copyWith(readingMode: target)),
+        onTap: () =>
+            ctrl.updateSettings(settings.copyWith(readingMode: target)),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           decoration: BoxDecoration(
@@ -985,8 +1084,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   ),
                   decoration: BoxDecoration(
                     border: Border.all(color: palette.border, width: 1),
-                    borderRadius:
-                        eink ? BorderRadius.zero : BorderRadius.circular(6),
+                    borderRadius: eink
+                        ? BorderRadius.zero
+                        : BorderRadius.circular(6),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1006,34 +1106,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
               ),
               const SizedBox(width: 6),
             ],
-            if (eink) ...<Widget>[
-              GestureDetector(
-                key: const Key('toggle_paginated_button'),
-                onTap: () => ctrl.updateSettings(
-                  settings.copyWith(einkPaginated: !settings.einkPaginated),
-                ),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: settings.einkPaginated ? Colors.black : Colors.white,
-                    border: Border.all(color: Colors.black, width: 1),
-                  ),
-                  child: Text(
-                    settings.einkPaginated ? '分页翻页' : '连续滚动',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color:
-                          settings.einkPaginated ? Colors.white : Colors.black,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-            ],
             GestureDetector(
               onTap: () => ctrl.updateSettings(
                 settings.copyWith(
@@ -1044,8 +1116,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
                 decoration: BoxDecoration(
                   border: Border.all(color: palette.border),
-                  borderRadius:
-                      eink ? BorderRadius.zero : BorderRadius.circular(6),
+                  borderRadius: eink
+                      ? BorderRadius.zero
+                      : BorderRadius.circular(6),
                 ),
                 child: Text(
                   'A-',
@@ -1068,8 +1141,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
                 decoration: BoxDecoration(
                   border: Border.all(color: palette.border),
-                  borderRadius:
-                      eink ? BorderRadius.zero : BorderRadius.circular(6),
+                  borderRadius: eink
+                      ? BorderRadius.zero
+                      : BorderRadius.circular(6),
                 ),
                 child: Text(
                   'A+',
@@ -1124,8 +1198,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
             Expanded(
               child: ListView.separated(
                 itemCount: _toc.length,
-                separatorBuilder: (_, _) =>
-                    Container(height: 1, color: palette.border.withValues(alpha: eink ? 1 : 0.5)),
+                separatorBuilder: (_, _) => Container(
+                  height: 1,
+                  color: palette.border.withValues(alpha: eink ? 1 : 0.5),
+                ),
                 itemBuilder: (context, index) {
                   final item = _toc[index];
                   final selected = item.id == _chapterId;
@@ -1138,8 +1214,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       item.title,
                       style: TextStyle(
                         fontSize: 14,
-                        fontWeight:
-                            selected ? FontWeight.w700 : FontWeight.w400,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w400,
                         color: selected && eink ? Colors.white : palette.ink,
                       ),
                     ),
@@ -1166,11 +1243,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  void _showSettingsSheet(BuildContext context) {
-    showModalBottomSheet<void>(
+  Future<void> _showSettingsSheet(BuildContext context) async {
+    _settingsOpen = true;
+    _syncVolumeKeyChannel();
+    await showModalBottomSheet<void>(
       context: context,
-      backgroundColor:
-          OpenBookPalette.of(widget.controller.settings.einkMode).surface,
+      backgroundColor: OpenBookPalette.of(widget.controller.settings.einkMode)
+          .surface,
       shape: RoundedRectangleBorder(
         borderRadius: widget.controller.settings.einkMode
             ? BorderRadius.zero
@@ -1224,7 +1303,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             width: 68,
                             child: Text(
                               '字号 ${s.fontSize.round()}',
-                              style: TextStyle(fontSize: 13, color: palette.ink),
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: palette.ink,
+                              ),
                             ),
                           ),
                           Expanded(
@@ -1233,9 +1315,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                               min: 14,
                               max: 28,
                               divisions: 14,
-                              onChanged: (v) => ctrl.updateSettings(
-                                s.copyWith(fontSize: v),
-                              ),
+                              onChanged: (v) =>
+                                  ctrl.updateSettings(s.copyWith(fontSize: v)),
                             ),
                           ),
                         ],
@@ -1246,7 +1327,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             width: 68,
                             child: Text(
                               '行距 ${s.lineHeight.toStringAsFixed(2)}',
-                              style: TextStyle(fontSize: 13, color: palette.ink),
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: palette.ink,
+                              ),
                             ),
                           ),
                           Expanded(
@@ -1270,52 +1354,56 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         value: s.einkMode,
                         onChanged: (_) => ctrl.toggleEinkMode(),
                       ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('墨水屏点击分页阅读'),
-                        subtitle: const Text('左 30% 上一页 · 中 40% 菜单 · 右 30% 下一页'),
-                        value: s.einkPaginated,
-                        onChanged: (v) => ctrl.updateSettings(
-                          s.copyWith(einkPaginated: v),
+                      if (eink) ...<Widget>[
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('墨水屏点击分页阅读'),
+                          subtitle: const Text(
+                            '左右点按瞬移约 80% 可读屏高，保留 20% 重叠；中间显示菜单',
+                          ),
+                          value: s.einkPaginated,
+                          onChanged: (v) =>
+                              ctrl.updateSettings(s.copyWith(einkPaginated: v)),
                         ),
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Android 硬件音量键翻页'),
-                        subtitle: const Text('音量+ 上一页，音量- 下一页（阅读时生效）'),
-                        value: s.volumeKeysEnabled,
-                        onChanged: (v) async {
-                          await ctrl.updateSettings(
-                            s.copyWith(volumeKeysEnabled: v),
-                          );
-                          _syncVolumeKeyChannel();
-                        },
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '防残影整屏黑白全刷（约 80ms）',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: palette.ink,
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Android 硬件音量键翻页'),
+                          subtitle: const Text('音量+ 上一页，音量- 下一页（墨水屏阅读时生效）'),
+                          value: s.volumeKeysEnabled,
+                          onChanged: (v) async {
+                            await ctrl.updateSettings(
+                              s.copyWith(volumeKeysEnabled: v),
+                            );
+                            _syncVolumeKeyChannel();
+                          },
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        children: const <int>[0, 3, 5, 10].map((interval) {
-                          final selected = s.einkFullRefreshEvery == interval;
-                          final label =
-                              interval == 0 ? '关闭' : '每 $interval 页';
-                          return ChoiceChip(
-                            label: Text(label),
-                            selected: selected,
-                            onSelected: (_) => ctrl.updateSettings(
-                              s.copyWith(einkFullRefreshEvery: interval),
-                            ),
-                          );
-                        }).toList(),
-                      ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '防残影整屏黑白全刷（约 80ms）',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: palette.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          children: const <int>[0, 3, 5, 10].map((interval) {
+                            final selected = s.einkFullRefreshEvery == interval;
+                            final label = interval == 0
+                                ? '关闭'
+                                : '每 $interval 页';
+                            return ChoiceChip(
+                              label: Text(label),
+                              selected: selected,
+                              onSelected: (_) => ctrl.updateSettings(
+                                s.copyWith(einkFullRefreshEvery: interval),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ],
                       const SizedBox(height: 6),
                       Text(
                         '提示：长按任意段落可复制双语整段；单语阅读时双击段落可快速查看对照。',
@@ -1333,6 +1421,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
         );
       },
     );
+    _settingsOpen = false;
+    if (mounted) _syncVolumeKeyChannel();
   }
 }
 

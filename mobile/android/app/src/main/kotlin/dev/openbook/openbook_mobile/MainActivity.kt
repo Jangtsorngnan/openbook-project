@@ -32,11 +32,11 @@ class MainActivity : FlutterActivity() {
         if (interceptVolumeKeys) {
             when (keyCode) {
                 KeyEvent.KEYCODE_VOLUME_UP -> {
-                    volumeChannel?.invokeMethod("onVolumeKey", "up")
+                    if ((event?.repeatCount ?: 0) == 0) volumeChannel?.invokeMethod("onVolumeKey", "up")
                     return true
                 }
                 KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    volumeChannel?.invokeMethod("onVolumeKey", "down")
+                    if ((event?.repeatCount ?: 0) == 0) volumeChannel?.invokeMethod("onVolumeKey", "down")
                     return true
                 }
             }

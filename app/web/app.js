@@ -17,21 +17,21 @@ let einkPaginate=pref('obl.einkPaginate')!=='0';
 function applyEinkMode(){
   document.documentElement.classList.toggle('eink-mode',einkMode);
   document.documentElement.classList.toggle('eink-paginated',einkMode&&einkPaginate);
-  for(const id of ['#einkToggleShelf','#einkToggleReader']){
-    const btn=$(id);
-    if(!btn)continue;
-    btn.setAttribute('aria-pressed',String(einkMode));
-    btn.textContent=einkMode?'墨水屏 · 开':'墨水屏';
-  }
+  const toggle=$('#einkToggleReader'), mode=$('#einkScrollToggle');
+  toggle.setAttribute('aria-pressed',String(einkMode));
+  toggle.textContent=einkMode?'开启':'关闭';
+  $('#einkScrollSetting').hidden=!einkMode;
+  mode.setAttribute('aria-pressed',String(einkPaginate));
+  mode.textContent=einkPaginate?'点击翻页':'连续滚动';
   if(typeof Reader!=='undefined'&&typeof Reader.syncEink==='function'){
     Reader.syncEink(einkMode,einkPaginate);
   }
 }
 function toggleEinkMode(){
   einkMode=!einkMode;
+  if(einkMode){einkPaginate=true;rememberPref('obl.einkPaginate','1')}
   rememberPref('obl.eink',einkMode?'1':'0');
   applyEinkMode();
-  message(einkMode?'已开启软件墨水屏模式':'已退出软件墨水屏模式');
 }
 function toggleEinkPagination(){
   einkPaginate=!einkPaginate;
@@ -271,7 +271,6 @@ $('#shelves').onclick=e=>{
   shelf=e.target.dataset.shelf;$('#search').value='';searchShelf();
 };
 $('#search').oninput=searchShelf;
-$('#einkToggleShelf')?.addEventListener('click',toggleEinkMode);
 $('#einkToggleReader')?.addEventListener('click',toggleEinkMode);
 $('#einkScrollToggle')?.addEventListener('click',toggleEinkPagination);
 window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());route()};

@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=15"><link rel="stylesheet" href="/web/reader.css?v=13"><script defer src="/web/reader.js?v=17"></script>
-<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=16"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=15"><link rel="stylesheet" href="/web/reader.css?v=14"><script defer src="/web/reader.js?v=18"></script>
+<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=17"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
 <nav id="shelves" aria-label="书架来源" hidden><button data-shelf="local">本机</button><button data-shelf="site">站内</button></nav>
-<div class="bar-actions"><a class="issue-link" href="https://github.com/Jangtsorngnan/openbook-project/issues" target="_blank" rel="noopener noreferrer" aria-label="GitHub Issues" title="反馈问题 · GitHub Issues"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6" stroke-linecap="round"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg><span>Issue</span></a><button type="button" id="einkToggleShelf" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">墨水屏</button><button id="account">管理员登录</button></div>
+<div class="bar-actions"><a class="issue-link" href="https://github.com/Jangtsorngnan/openbook-project/issues" target="_blank" rel="noopener noreferrer" aria-label="GitHub Issues" title="反馈问题 · GitHub Issues"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6" stroke-linecap="round"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg><span>Issue</span></a><button id="account">管理员登录</button></div>
 </div></header>
 <main id="shelf">
 <div class="titlebar"><div><span class="small">OPEN BOOK LIBRARY</span><h1>书架<span id="amount"></span></h1></div>
@@ -87,9 +87,8 @@
 <div id="einkBar" role="region" aria-label="墨水屏翻页控制" hidden>
   <button type="button" id="einkPrev">← 上一页</button>
   <div class="eink-bar-center">
-    <span id="einkPageInfo">第 1 / 1 页</span>
+    <span id="einkPageInfo">本章 0%</span>
     <span class="eink-tap-hint">轻触两侧翻页</span>
-    <button type="button" id="einkScrollToggle" title="切换分页翻页或连续滚动">连续滚动</button>
   </div>
   <button type="button" id="einkNext">下一页 →</button>
 </div>
@@ -146,7 +145,8 @@
 
 <dialog id="preferences"><form method="dialog">
 <div class="dlgTitle"><b>全局阅读设置</b><button aria-label="关闭">×</button></div>
-<button type="button" id="einkToggleReader" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">墨水屏</button>
+<div class="setting"><span>墨水屏</span><button type="button" id="einkToggleReader" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">关闭</button></div>
+<div class="setting" id="einkScrollSetting" hidden><span>阅读方式</span><button type="button" id="einkScrollToggle" class="eink-btn" aria-pressed="true" title="切换跳屏翻页或连续滚动">点击翻页</button></div>
 <div id="read-display-settings">
 <div class="setting">字号<div class="options"><button type="button" id="smaller" aria-label="减小字号">A−</button><output id="fontSize"></output><button type="button" id="larger" aria-label="增大字号">A+</button></div></div>
 <div class="setting">行距<div class="options"><button type="button" data-space="tight">紧凑</button><button type="button" data-space="normal">标准</button><button type="button" data-space="loose">宽松</button></div></div>

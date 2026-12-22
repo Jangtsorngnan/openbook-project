@@ -52,6 +52,7 @@ def desk_fonts(page, width):
     page.set_viewport_size({"width":width,"height":800})
     if width<720: page.locator("#compact").select_option("desk")
     else: page.locator('button[data-view="desk"]').click()
+    expect(page.locator('body')).to_have_attribute('data-view','desk')
     sizes={}
     for size in ("16","21"):
         page.locator("#size").click()

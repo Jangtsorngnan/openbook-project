@@ -484,7 +484,7 @@ body[data-view=desk] .blk.src-view.focus{background:#edf2f4;box-shadow:0 0 0 5px
 #preferences .check-line{gap:9px;line-height:1.5;min-height:24px;margin-bottom:0}
 #preferences .check-line span{white-space:nowrap}
 #preferences .expand-row{flex-wrap:wrap;gap:8px 14px}
-#preferences .eink-btn{margin-bottom:12px}
+#preferences .eink-btn{margin:0}
 @media(max-width:480px){#reader #preferences{padding:18px}}
 #notice{z-index:200}
 body:where([data-view=pure],[data-view=parallel]) #reader-wrap{padding:0;scrollbar-gutter:stable both-edges}
@@ -644,9 +644,9 @@ html.eink-mode .blk.focus{
 }
 html.eink-mode .blk.focus{outline:1px solid #000000 !important}
 html.eink-mode .blk.focus::after{background:#000000 !important}
-html.eink-mode.eink-paginated #shell{bottom:44px !important}
-html.eink-mode.eink-paginated #reader-wrap{
+html.eink-mode.eink-paginated body:not([data-view=desk]) #shell{bottom:44px !important}
+html.eink-mode.eink-paginated body:not([data-view=desk]) #reader-wrap{
+  overflow-y:hidden !important;
   scroll-behavior:auto !important;
-  padding-bottom:28px !important;
   cursor:pointer;
 }

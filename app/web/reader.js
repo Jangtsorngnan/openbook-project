@@ -292,7 +292,7 @@ const Reader=(() => {
   const small=matchMedia('(max-width: 900px)');
   const modeKey=()=> 'obl.layout.'+(small.matches?'mobile':'desktop');
   const views=['pure','parallel','desk'];
-  let view='parallel', active=false, navigation=0, activeRead=null, locked=false;
+  let view='parallel', active=false, navigation=0, modeRequest=0, activeRead=null, locked=false;
   const preferred=()=>{
     const v=pref(modeKey());
     return views.includes(v)?v:small.matches?'pure':admin?'desk':'parallel';
@@ -349,12 +349,22 @@ const Reader=(() => {
     if(sy>5&&after)readerWrap.scrollTop+=after.getBoundingClientRect().top-y;
   }
   async function changeView(next,remember=true){
-    if(!active||!views.includes(next)||next===view||!state.current)return;
-    if(!await leaveDraft()){$('#compact').value=view;return}
-    const ch=state.current;
+    if(!active||!views.includes(next)||!state.current)return;
+    const request=++modeRequest,key=modeKey(),ch=state.current;
+    // Remember a manual choice even if the previous width still has this view.
+    // A queued matchMedia resize must not restore an older mobile preference.
+    if(remember)setPref(key,next);
+    if(next===view){$('#compact').value=view;return}
+    if(!await leaveDraft()){
+      if(request===modeRequest){
+        if(remember)setPref(key,view);
+        $('#compact').value=view;
+      }
+      return;
+    }
+    if(request!==modeRequest||!active||state.current!==ch)return;
     const picked=entry(getFocus()),rect=picked?.getBoundingClientRect();
     const focus=rect&&rect.bottom>65&&rect.top<innerHeight?picked.dataset.id:null;
-    if(remember)setPref(modeKey(),next);
     const u=new URL(location.href);u.searchParams.delete('mode');history.replaceState(null,'',u);
     clearSentenceHighlights();closeCopyMenu();
     clearTimeout(focusTimer);
@@ -863,6 +873,8 @@ const Reader=(() => {
     const token=++navigation;
     const hit=searchJump?.hash===location.hash?searchJump:null;
     searchJump=null;
+    const turn=einkJump?.hash===location.hash?einkJump:null;
+    einkJump=null;
     saveReadingPosition();
     if(!await leaveDraft()){
       if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
@@ -925,8 +937,10 @@ const Reader=(() => {
     if(asReader())requestAnimationFrame(()=>{
       if(token!==navigation||!state.current)return;
       if(restore){const el=entry(jump);if(el){el.scrollIntoView({block:'center'});selectPair(el)}}
+      else if(turn)readerWrap.scrollTop=turn.delta>0?0:readerWrap.scrollHeight;
       else restoreReadingPosition();
       readingPositionReady=true;
+      if(turn)saveReadingPosition();
     });
     if(hit&&restore)requestAnimationFrame(()=>{
       if(token===navigation&&state.current?.code===code)showHit(jump,hit.source);
@@ -942,7 +956,7 @@ const Reader=(() => {
       if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
       return false;
     }
-    active=false;clearSentenceHighlights();clearTimeout(focusTimer);
+    active=false;einkJump=null;clearSentenceHighlights();clearTimeout(focusTimer);
     closeCopyMenu();state.current=state.book=null;state.chapters=[];
     state.blockById.clear();state.blockChapter.clear();state.wsRows.clear();
     state.raw={versions:{},images:new Map()};drafts=[];
@@ -2924,46 +2938,41 @@ const Reader=(() => {
       $('#menu').hidden=true;closeCopyMenu();
     }else reader.removeAttribute('aria-busy');
   }
-  let einkEnabled=false, einkPaginated=true;
+  let einkEnabled=false, einkPaginated=true, einkJump=null;
   function einkMetrics(){
-    const step=Math.max(200,readerWrap.clientHeight-56);
+    const step=Math.max(1,Math.round(readerWrap.clientHeight*0.8));
     const maxScroll=Math.max(0,readerWrap.scrollHeight-readerWrap.clientHeight);
-    const total=Math.max(1,Math.ceil(maxScroll/step)+1);
-    const page=maxScroll<=2?1:Math.min(total,Math.round(readerWrap.scrollTop/step)+1);
-    return {step,maxScroll,total,page};
+    const top=Math.max(0,Math.min(maxScroll,readerWrap.scrollTop));
+    return {step,maxScroll,top};
   }
   function refreshEinkBar(){
     const bar=$('#einkBar');
     if(!bar)return;
     einkEnabled=document.documentElement.classList.contains('eink-mode');
     einkPaginated=document.documentElement.classList.contains('eink-paginated');
-    const showBar=active&&einkEnabled&&view!=='desk';
+    const showBar=active&&einkEnabled&&einkPaginated&&view!=='desk';
     bar.hidden=!showBar;
     if(!showBar)return;
-    const prevBtn=$('#einkPrev'), nextBtn=$('#einkNext'), info=$('#einkPageInfo'), tog=$('#einkScrollToggle');
-    const hint=bar.querySelector('.eink-tap-hint');
-    if(tog)tog.textContent=einkPaginated?'连续滚动':'分页翻页';
-    if(!einkPaginated){
-      if(prevBtn)prevBtn.hidden=true;
-      if(nextBtn)nextBtn.hidden=true;
-      if(hint)hint.hidden=true;
-      if(info)info.textContent='墨水屏 · 连续滚动';
-      return;
-    }
-    if(prevBtn)prevBtn.hidden=false;
-    if(nextBtn)nextBtn.hidden=false;
-    if(hint)hint.hidden=false;
-    const {total,page}=einkMetrics();
-    if(info)info.textContent='第 '+page+' / '+total+' 页';
-    if(prevBtn)prevBtn.disabled=page<=1;
-    if(nextBtn)nextBtn.disabled=page>=total;
+    const {maxScroll,top}=einkMetrics();
+    const i=state.chapters.indexOf(state.current);
+    $('#einkPageInfo').textContent='本章 '+(maxScroll<=1?100:Math.round(100*top/maxScroll))+'%';
+    $('#einkPrev').disabled=top<=1&&i<=0;
+    $('#einkNext').disabled=top>=maxScroll-1&&i>=state.chapters.length-1;
   }
   function turnEinkPage(delta){
-    if(view==="desk"||!active||!einkEnabled||!einkPaginated)return;
-    const {step,maxScroll,total,page}=einkMetrics();
-    const targetPage=Math.max(1,Math.min(total,page+delta));
-    const targetTop=targetPage>=total?maxScroll:(targetPage-1)*step;
-    readerWrap.scrollTop=Math.max(0,Math.min(maxScroll,targetTop));
+    if(einkJump&&einkJump.hash!==location.hash)einkJump=null;
+    if(view==="desk"||!active||!einkEnabled||!einkPaginated||$('#reader').inert||einkJump)return;
+    const {step,maxScroll,top}=einkMetrics();
+    if(delta>0?top>=maxScroll-1:top<=1){
+      const i=state.chapters.indexOf(state.current), target=state.chapters[i+delta];
+      if(target){
+        einkJump={hash:url(state.book.id,target.code),delta};
+        openChapter(target.code);
+      }
+      return;
+    }
+    readerWrap.scrollTo({top:Math.max(0,Math.min(maxScroll,top+delta*step)),behavior:'instant'});
+    saveReadingPosition();
     refreshEinkBar();
   }
   function syncEink(enabled, paginated){
@@ -2979,7 +2988,7 @@ const Reader=(() => {
     window.addEventListener('resize',()=>{if(active&&einkEnabled)refreshEinkBar()});
     readerWrap.addEventListener('click',e=>{
       if(view==="desk"||!active||!einkEnabled||!einkPaginated)return;
-      if(e.defaultPrevented||e.button!==0)return;
+      if(e.defaultPrevented||e.button!==0||e.detail===0)return;
       if(window.getSelection&&String(window.getSelection()).trim())return;
       if(e.target.closest('a,button,input,textarea,select,label,dialog,[contenteditable="true"],#chapter-nav,#blk-copy,#blk-quick'))return;
       const rect=readerWrap.getBoundingClientRect();
@@ -2990,10 +2999,13 @@ const Reader=(() => {
     document.addEventListener('keydown',e=>{
       if(view==="desk"||!active||!einkEnabled||!einkPaginated||$('#reader').inert)return;
       if(document.querySelector('dialog[open]'))return;
+      if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.repeat)return;
+      if(window.getSelection&&String(window.getSelection()).trim())return;
       const t=e.target;
-      if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
-      if(e.key==='ArrowRight'||e.key==='PageDown'||e.key===' '){e.preventDefault();turnEinkPage(1)}
-      else if(e.key==='ArrowLeft'||e.key==='PageUp'){e.preventDefault();turnEinkPage(-1)}
+      if(t?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
+      if(e.key===' '&&t?.closest?.('button,a'))return;
+      if(['ArrowRight','ArrowDown','PageDown',' '].includes(e.key)){e.preventDefault();turnEinkPage(1)}
+      else if(['ArrowLeft','ArrowUp','PageUp'].includes(e.key)){e.preventDefault();turnEinkPage(-1)}
     });
   }
   bindEinkReader();

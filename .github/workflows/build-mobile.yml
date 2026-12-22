@@ -28,9 +28,12 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.50.4"
           cache: true
       - run: flutter pub get
-      - run: flutter analyze
+      # Flutter 3.50 reports legacy Material imports as informational diagnostics.
+      # Keep warnings/errors fatal and keep reporting all infos.
+      - run: flutter analyze --no-fatal-infos
       - run: flutter test
 
   build-android:
@@ -50,6 +53,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.50.4"
           cache: true
       - run: flutter pub get
       - run: flutter build apk --release
@@ -71,6 +75,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.50.4"
           cache: true
       - run: flutter pub get
       - run: flutter build ios --release --no-codesign
