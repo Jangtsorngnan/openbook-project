@@ -1,4 +1,4 @@
-"""Rust-only startup cutover checks; all services and data are disposable."""
+"""Rust startup checks; all services and data are disposable."""
 import argparse
 import http.server
 import os
@@ -16,7 +16,7 @@ def run(binary, data, *args):
     return subprocess.run([str(binary),*args],env=env,cwd=ROOT/'app',capture_output=True,text=True,timeout=15)
 
 
-class LegacyHTTP(http.server.BaseHTTPRequestHandler):
+class OtherHTTP(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header('Content-Type','text/html')
@@ -30,21 +30,21 @@ def main():
     parser.add_argument('--rust-bin',type=Path,required=True)
     binary=parser.parse_args().rust_bin.resolve()
     expected=tomllib.loads((ROOT/"app/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    with tempfile.TemporaryDirectory(prefix='openbook-cutover-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='openbook-startup-') as tmp:
         root=Path(tmp)
         untouched=root/'untouched'
         version=run(binary,untouched,'--version')
         assert version.returncode==0 and expected in version.stdout and not untouched.exists()
         print('PASS native version without touching data')
-        with http.server.HTTPServer(('127.0.0.1',0),LegacyHTTP) as old:
+        with http.server.HTTPServer(('127.0.0.1',0),OtherHTTP) as old:
             thread=threading.Thread(target=old.serve_forever,daemon=True);thread.start()
             try:
                 refused=run(binary,untouched,'serve','--site-only','--host','127.0.0.1','--port',str(old.server_port),'--open')
                 assert refused.returncode!=0 and not untouched.exists(), (refused.stdout,refused.stderr)
-                assert 'Python' in refused.stderr
+                assert '端口' in refused.stderr
             finally:
                 old.shutdown();thread.join()
-        print('PASS old non-Rust service is not silently reused and data is untouched')
+        print('PASS occupied port does not launch another service or touch data')
         data=site_fixture(root)
         with server(root,data,binary) as port:
             status,headers,_=request(port,'/api/books')

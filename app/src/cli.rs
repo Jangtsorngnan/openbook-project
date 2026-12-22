@@ -170,7 +170,7 @@ fn collect_hashes(root: &Path, dir: &Path, hashes: &mut BTreeMap<String,String>)
         if file_type.is_dir() { collect_hashes(root,&path,hashes)?; }
         else if file_type.is_file() && path != root.join("book.json") {
             let key=path.strip_prefix(root).map_err(path_error)?.to_string_lossy().replace('\\',"/");
-            // The original Python save helper omits the final newline.
+            // Canonical imported JSON omits the final newline.
             // Normalize only generated chapter JSON, never caller source files or images.
             if key.starts_with("数据/原文/") || (key.starts_with("数据/") && !key.starts_with("数据/资源/")) {
                 if path.extension().and_then(|s|s.to_str())==Some("json") {
@@ -186,13 +186,13 @@ fn collect_hashes(root: &Path, dir: &Path, hashes: &mut BTreeMap<String,String>)
     Ok(())
 }
 
-// Python's default ensure_ascii=False, sort_keys=True encoding for the legacy digest.
-fn canonical_python_json(value: &Value) -> String {
+// Canonical import fingerprint JSON: UTF-8, sorted keys, fixed separators.
+fn canonical_import_json(value: &Value) -> String {
     match value {
-        Value::Array(items) => format!("[{}]",items.iter().map(canonical_python_json).collect::<Vec<_>>().join(", ")),
+        Value::Array(items) => format!("[{}]",items.iter().map(canonical_import_json).collect::<Vec<_>>().join(", ")),
         Value::Object(map) => {
             let mut keys=map.keys().collect::<Vec<_>>(); keys.sort();
-            format!("{{{}}}",keys.into_iter().map(|k|format!("{}: {}",json!(k),canonical_python_json(&map[k]))).collect::<Vec<_>>().join(", "))
+            format!("{{{}}}",keys.into_iter().map(|k|format!("{}: {}",json!(k),canonical_import_json(&map[k]))).collect::<Vec<_>>().join(", "))
         }
         _=>value.to_string(),
     }
@@ -245,7 +245,7 @@ fn run_job(data:&Path, job:&Job, apply:bool)->Result<Value>{
         &job.edition,&job.start,job.color,false)?;
     let staged=stage_books.join(&job.key);
     let mut meta=read_value(&staged.join("book.json"))?.as_object().ok_or("站内书目格式有误")?.clone();
-    // Match the Python metadata allowlist, avoiding private legacy ISBN/tags.
+    // Use the public metadata allowlist; never expose private fields.
     meta.retain(|key,_| matches!(key.as_str(),"id"|"title"|"author"|"edition"|"public"|"start"|"color"|"count"|"toc"|"public_tags"|"public_source"));
     let cover=openbook_server::store::cover_file(&job.source).and_then(|p|p.strip_prefix(&job.source).ok().map(|r|r.to_string_lossy().replace('\\',"/"))).map(Value::String).unwrap_or(Value::Null);
     let mut report=prepare_report(&staged,job,&meta,cover)?;
@@ -256,7 +256,7 @@ fn run_job(data:&Path, job:&Job, apply:bool)->Result<Value>{
         for field in ["public_tags","public_source"]{if let Some(v)=meta.get(field){discovery.insert(field.to_owned(),v.clone());}}
         let mut fingerprint=vec![json!(job.title),json!(job.author),json!(job.edition),meta["start"].clone(),meta["toc"].clone(),json!(hashes)];
         if !discovery.is_empty(){fingerprint.push(Value::Object(discovery));}
-        let digest=hex::encode(Sha256::digest(canonical_python_json(&Value::Array(fingerprint)).as_bytes()));
+        let digest=hex::encode(Sha256::digest(canonical_import_json(&Value::Array(fingerprint)).as_bytes()));
         meta.insert("work_id".into(),json!(work_id));
         meta.insert("import_digest".into(),json!(digest));
         if fs::symlink_metadata(&final_dir).is_ok(){

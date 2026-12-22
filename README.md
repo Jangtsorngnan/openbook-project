@@ -24,7 +24,7 @@
 
 ## 开始阅读
 
-Windows 从 [Actions](https://github.com/Jangtsorngnan/openbook-project/actions) 下载已通过构建的 Windows 程序包，解压后双击「启动.bat」。源码使用 Rust stable 构建，服务端不再需要 Python。自带一本示例书。
+Windows 从 [Actions](https://github.com/Jangtsorngnan/openbook-project/actions) 下载已通过构建的 Windows 程序包，解压后双击「启动.bat」。源码使用 Rust stable 构建。自带一本示例书。
 
 想读更多？把 [书库](https://github.com/Jangtsorngnan/openbook-library) 解压到程序旁边，文件夹命名为 <code>openbook-library</code>，重新启动。
 
@@ -38,7 +38,7 @@ Windows 从 [Actions](https://github.com/Jangtsorngnan/openbook-project/actions)
 
 [贡献指南](CONTRIBUTING.md) · [部署与管理](app/README.md) · [数据标准](Skill/数据标准.md) · [开发约定](AGENTS.md)
 
-本机版本：运行 `app\run.cmd --version`（Linux 用 `app/target/release/openbook-server --version`）。Rust 已成为默认与唯一后端，安装、编译和旧数据接管见 [Rust 后端](app/RUST.md)。版本带 `-dev` 表示还在开发验证。
+本机版本：运行 `app\run.cmd --version`（Linux 用 `app/target/release/openbook-server --version`）。安装包与源码构建见 [安装说明](app/RELEASE.md)。版本带 `-dev` 表示还在开发验证。
 
 程序代码和自行编写的配套技术文档采用 [MIT License](LICENSE)。第三方依赖、素材及书稿不因本协议改变原有授权。
 

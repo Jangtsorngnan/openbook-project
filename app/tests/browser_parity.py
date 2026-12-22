@@ -1,5 +1,5 @@
 """Actual shared-frontend Chromium smoke tests for the Rust development server.
-Uses only disposable synthetic data. No Python backend is required. See contract.py.
+Uses only disposable synthetic data. See contract.py.
 """
 import argparse
 import importlib.util

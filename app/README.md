@@ -4,7 +4,7 @@
 
 ## Windows 快速使用
 
-下载已构建的 Windows 程序包，解压后双击「启动.bat」。若从源码拉取，安装 Rust stable 后启动器会增量构建发布版。打开 http://127.0.0.1:8787/ 即可阅读，无需 Python。
+按 [安装说明](RELEASE.md) 下载 Windows 程序包，解压后双击「启动.bat」。若从源码拉取，安装 Rust stable 后启动器会增量构建发布版。打开 http://127.0.0.1:8787/ 即可阅读。
 
 若旁边有「书库」工作区，本机启动后默认显示「本机」。书名下切换版本，进入工作台后也能在设置里选底本。原文和译文从项目目录读取，个人修改留在当前浏览器。进入「站内」可看已导入的副本。选择对外监听地址时不会自动加载本机书稿。
 
@@ -25,7 +25,7 @@ cd app
 ./target/release/openbook-server serve --site-only
 ~~~
 
-已有管理员密码时不需要重设。Docker Compose、Linux systemd 与低功耗 ARM 设备见 [部署说明](../deploy/README.md)。`--site-only` 和容器模式不加载旁边的本机工作稿，也不与 `OBL_BOOKS_DIR` 直读混用。默认监听回环地址；部署外网时用同源 HTTPS 反向代理。旧服务应先退出；相同数据目录只运行一个服务进程。会话有效期 12 小时，重启后需重新登录。
+已有管理员密码时不需要重设。Docker Compose、Linux systemd 与低功耗 ARM 设备见 [部署说明](../deploy/README.md)。`--site-only` 和容器模式不加载旁边的本机工作稿，也不与 `OBL_BOOKS_DIR` 直读混用。默认监听回环地址；部署外网时用同源 HTTPS 反向代理。相同数据目录只运行一个服务进程。会话有效期 12 小时，重启后需重新登录。
 
 先用原创示例验收：匿名浏览能读已上架章节，不能打开未上架章节、封面和插图的直连地址，也不能修改站内译文。管理员在书架确认所选书及版次后才上架。公开前确认有权发布所选原文、译文和图片。
 
@@ -64,3 +64,18 @@ cd app
 主程序与书库分开存放。Linux ARM、局域网监听、Docker 数据卷升级与恢复见 [部署说明](../deploy/README.md)。不要移动或删除 `app/data`。
 
 书稿变更用 Git 管理，浏览器里的个人修改仍需导出。[书籍格式](FORMAT.md) · [Skill](../Skill/SKILL.md)
+
+## 开发验证
+
+在仓库根目录检查 Rust 和共享读者界面（测试脚本是开发工具，安装包不需要它们）：
+
+~~~sh
+cargo test --manifest-path app/Cargo.toml --locked --no-default-features
+cargo build --manifest-path app/Cargo.toml --locked --release --no-default-features
+python app/tests/startup.py --rust-bin app/target/release/openbook-server
+python app/tests/contract.py --rust-bin app/target/release/openbook-server --direct --auth-offline
+python app/tests/transaction_parity.py --rust-bin app/target/release/openbook-server
+node --test app/tests/*.test.cjs
+~~~
+
+安装 Playwright 与 Chromium 后可运行 `app/tests/browser_parity.py` 和 `app/tests/offline-browser.py`，测试合成数据，不使用真实书稿。性能验证见 `tools/benchmark_reader.py`。

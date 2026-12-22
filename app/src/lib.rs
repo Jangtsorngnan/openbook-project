@@ -4,7 +4,6 @@ pub mod catalog;
 pub mod chapter;
 pub mod routes;
 pub mod store;
-pub mod upload;
 pub mod vector;
 
 use crate::auth::AuthManager;
@@ -14,7 +13,6 @@ use crate::store::{
     ApiError, BookSummary, ImageRegistry, TocCache, direct_folders, is_symlink,
     load_site_book_stored, local_summary, site_summary_from_stored,
 };
-use crate::upload::{CommandRunner, DEFAULT_UPSTREAM_REPO, RealCommandRunner};
 use crate::vector::{Embedder, VectorEngine};
 use axum::Router;
 use axum::body::Body;
@@ -38,8 +36,6 @@ pub struct AppConfig {
     pub books_dir: PathBuf,
     pub workspace: Option<PathBuf>,
     pub direct: bool,
-    pub upstream_repo: String,
-    pub command_runner: Option<Arc<dyn CommandRunner>>,
     pub embedder: Option<Arc<dyn Embedder>>,
 }
 
@@ -50,27 +46,17 @@ pub struct AppState {
     pub books_dir: PathBuf,
     pub workspace: Option<PathBuf>,
     pub direct: bool,
-    pub upstream_repo: String,
     pub auth: AuthManager,
     pub toc_cache: TocCache,
     pub image_registry: ImageRegistry,
     pub vector_engine: Arc<VectorEngine>,
     pub exact_search: Arc<ExactSearchEngine>,
     pub write_lock: Mutex<()>,
-    pub command_runner: Arc<dyn CommandRunner>,
 }
 
 impl AppState {
     pub fn from_config(cfg: AppConfig) -> Arc<Self> {
         let account_path = cfg.data_dir.join("account.json");
-        let upstream = if cfg.upstream_repo.trim().is_empty() {
-            DEFAULT_UPSTREAM_REPO.to_string()
-        } else {
-            cfg.upstream_repo
-        };
-        let runner = cfg
-            .command_runner
-            .unwrap_or_else(|| Arc::new(RealCommandRunner));
         let vector_engine = match cfg.embedder {
             Some(emb) => VectorEngine::with_embedder(cfg.data_dir.clone(), emb),
             None => VectorEngine::from_env_lazy(cfg.data_dir.clone()),
@@ -82,14 +68,12 @@ impl AppState {
             books_dir: cfg.books_dir,
             workspace: cfg.workspace,
             direct: cfg.direct,
-            upstream_repo: upstream,
             auth: AuthManager::new(account_path),
             toc_cache: RwLock::new(HashMap::new()),
             image_registry: RwLock::new(HashMap::new()),
             vector_engine,
             exact_search: Arc::new(ExactSearchEngine::new()),
             write_lock: Mutex::new(()),
-            command_runner: runner,
         })
     }
 

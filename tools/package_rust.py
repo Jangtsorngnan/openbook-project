@@ -14,6 +14,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -32,7 +33,6 @@ ASSETS = (
     "app/README.md",
     "app/FORMAT.md",
     "app/CONTRIBUTIONS.md",
-    "app/RUST.md",
     "app/RELEASE.md",
     "app/demo",
     "app/web",
@@ -142,6 +142,11 @@ def package(stage: Path, output: Path, platform: str) -> None:
 
 
 def main() -> None:
+    # The service emits Chinese UTF-8 logs; Windows CI stdout may otherwise be cp1252.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--platform", choices=PLATFORMS, required=True)

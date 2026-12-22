@@ -2,7 +2,6 @@ mod cli;
 use clap::{Parser, Subcommand};
 use openbook_server::auth::set_password;
 use openbook_server::store::import_site_book;
-use openbook_server::upload::DEFAULT_UPSTREAM_REPO;
 use openbook_server::{AppConfig, AppState, build_router};
 use std::env;
 use std::fs;
@@ -56,7 +55,7 @@ enum Commands {
 
 fn resolve_app_root() -> PathBuf {
     if let Ok(cwd) = env::current_dir() {
-        for root in [cwd.clone(), cwd.join("APP"), cwd.join("app")] {
+        for root in [cwd.clone(), cwd.join("app")] {
             if root.join("web").join("index.html").is_file() {
                 return root;
             }
@@ -280,15 +279,15 @@ async fn main() {
                 eprintln!("未找到现有前端资源，请通过 --web-dir 或 OBL_WEB_DIR 指定 web 目录");
                 std::process::exit(1);
             }
-            let legacy_books = env::var("OBL_BOOKS_DIR").unwrap_or_default();
-            let direct = !legacy_books.trim().is_empty();
+            let direct_books = env::var("OBL_BOOKS_DIR").unwrap_or_default();
+            let direct = !direct_books.trim().is_empty();
             if site_only && direct {
                 eprintln!("站内模式与 OBL_BOOKS_DIR 不能同时使用");
                 std::process::exit(1);
             }
 
             let books_dir = if direct {
-                let p = PathBuf::from(legacy_books.trim());
+                let p = PathBuf::from(direct_books.trim());
                 if !p.is_dir() {
                     eprintln!("OBL_BOOKS_DIR 不是有效目录：{}", p.display());
                     std::process::exit(1);
@@ -330,12 +329,12 @@ async fn main() {
             let listener = match tokio::net::TcpListener::bind(&bind_str).await {
                 Ok(l) => l,
                 Err(e) => {
-                    eprintln!("无法监听 {}：{}。若旧 Python 或旧 Rust 仍在运行，请先停止旧服务。", bind_str, e);
+                    eprintln!("无法监听 {}：{}。请停止占用端口的服务或选择其他端口。", bind_str, e);
                     std::process::exit(1);
                 }
             };
 
-            // Bind before any data operation, so an occupied old Python port never seeds or writes data.
+            // Bind before any data operation so an occupied port never causes data writes.
             let _data_lock = if direct { None } else {
                 match lock_site_data(&data_dir) {
                     Ok(lock) => Some(lock),
@@ -371,11 +370,6 @@ async fn main() {
                 }
             }
 
-            let upstream_repo = env::var("OBL_UPSTREAM_LIBRARY_REPO")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_UPSTREAM_REPO.to_string());
-
             let state = AppState::from_config(AppConfig {
                 app_root: app_root.clone(),
                 web_dir,
@@ -383,8 +377,6 @@ async fn main() {
                 books_dir,
                 workspace: workspace.clone(),
                 direct,
-                upstream_repo,
-                command_runner: None,
                 embedder: None,
             });
             // Indexing is lazy: never warm private books or download models at service startup.
@@ -420,15 +412,15 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn test_detect_workspace_from_rust_subdir_and_standalone() {
+    fn test_detect_workspace_from_app_and_standalone() {
         let tmp = TempDir::new().unwrap();
         let lib = tmp.path().join("openbook-library");
         fs::create_dir_all(lib.join("示例书").join("数据").join("原文")).unwrap();
 
-        // Case 1: running inside openbook-project/rust/ (grandparent sibling ../../openbook-library)
-        let nested_rust = tmp.path().join("openbook-project").join("rust");
-        fs::create_dir_all(&nested_rust).unwrap();
-        let found_nested = detect_workspace(&nested_rust, None).unwrap();
+        // Case 1: running inside openbook-project/app/ (grandparent sibling ../../openbook-library)
+        let nested_app = tmp.path().join("openbook-project").join("app");
+        fs::create_dir_all(&nested_app).unwrap();
+        let found_nested = detect_workspace(&nested_app, None).unwrap();
         assert_eq!(
             found_nested.as_deref(),
             Some(fs::canonicalize(&lib).unwrap().as_path())

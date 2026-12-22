@@ -10,7 +10,7 @@
 
 每个包附 SHA-256 校验文件。Actions 工件本身通常也是 ZIP，先解开外层，再解开这里列出的安装包。
 
-**Windows：** 解压到独立目录，双击「启动.bat」。`app/openbook-server.exe` 与 `app/web/`、`app/demo/` 随包提供；不用安装 Python 或 Rust。更新时先停止服务并备份 `app/data/`，再将新安装包的文件覆盖到旧程序目录，保留原始 data；也可以新旧目录分开并显式指定已备份的数据目录。
+**Windows：** 解压到独立目录，双击「启动.bat」。`app/openbook-server.exe` 与 `app/web/`、`app/demo/` 随包提供；不用安装开发环境。更新时先停止服务并备份 `app/data/`，再将新安装包的文件覆盖到旧程序目录，保留原始 data；也可以新旧目录分开并显式指定已备份的数据目录。
 
 **Linux：** 解开 tar.gz 后，在解压目录运行：
 
@@ -26,4 +26,4 @@
 cargo build --manifest-path app/Cargo.toml --locked --release --no-default-features
 ```
 
-可执行文件位于 `app/target/release/`；Windows 根目录「启动.bat」可识别已编译的程序。默认构建不包含模型、账户、书稿缓存或本机 data；不需 Python 运行服务。预览版不等于真机或线上部署已通过。
+可执行文件位于 `app/target/release/`；Windows 根目录「启动.bat」可识别已编译的程序。默认构建不包含模型、账户、书稿缓存或本机 data；解压即可运行服务。预览版不等于真机或线上部署已通过。

@@ -67,10 +67,12 @@ jobs:
       - name: Exercise Rust-only HTTP and startup contracts
         if: runner.os == 'Linux'
         run: |
-          python app/tests/cutover.py --rust-bin "${{ matrix.binary }}"
+          python app/tests/startup.py --rust-bin "${{ matrix.binary }}"
           python app/tests/contract.py --rust-bin "${{ matrix.binary }}" --direct --auth-offline
           python app/tests/transaction_parity.py --rust-bin "${{ matrix.binary }}"
       - name: Package and smoke-test the bundled reader
+        env:
+          PYTHONUTF8: "1"
         run: python tools/package_rust.py --binary "${{ matrix.binary }}" --platform "${{ matrix.platform }}" --output-dir dist
       - name: Upload validated reader
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
