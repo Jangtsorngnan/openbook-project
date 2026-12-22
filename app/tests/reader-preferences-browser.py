@@ -7,6 +7,46 @@ from playwright.sync_api import expect
 from contract import direct_fixture, server, write_json
 
 
+def verify_preferences_layout(page):
+    # Wait for the responsive mode switch and dialog rendering before measuring.
+    expect(page.locator('#preferences')).to_be_visible()
+    expect(page.locator('#desk-display-settings')).to_be_visible()
+    # Native radio/checkboxes must not inherit full-width text input styles.
+    for label in page.locator('#desk-display-settings :is(.radio-card,.check-line)').all():
+        expect(label).to_be_visible()
+        control=label.locator('input').bounding_box()
+        text=label.locator('span').bounding_box()
+        assert 12<=control['width']<=20 and 12<=control['height']<=20, control
+        assert text['x']>=control['x']+control['width']+4, (control,text)
+        assert text['height']<=24, text
+        assert abs(text['y']+text['height']/2-control['y']-control['height']/2)<3, (control,text)
+    assert page.locator('#preferences').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+
+
+def verify_issue_link(page, origin):
+    page.goto(origin)
+    issue=page.get_by_role('link',name='GitHub Issues')
+    expect(issue).to_have_attribute('href','https://github.com/Jangtsorngnan/openbook-project/issues')
+    expect(issue).to_have_attribute('target','_blank')
+    assert 'noopener' in issue.get_attribute('rel')
+    for width in (1440,420,320):
+        page.set_viewport_size({'width':width,'height':740})
+        for item in page.locator('#shelfBar .bar-actions > *').all():
+            b=item.bounding_box()
+            assert b and b['x']>=0 and b['x']+b['width']<=width+1, (width,b)
+        assert page.locator('#shelfBar').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+    page.set_viewport_size({'width':1280,'height':800})
+    # Check that an actual click opens a separate tab without sending an issue.
+    page.context.route('https://github.com/Jangtsorngnan/openbook-project/issues',
+                       lambda route: route.fulfill(body='GitHub Issues'))
+    with page.expect_popup() as popup:
+        issue.click()
+    popup.value.wait_for_load_state()
+    assert popup.value.url=='https://github.com/Jangtsorngnan/openbook-project/issues'
+    popup.value.close()
+    page.context.unroute('https://github.com/Jangtsorngnan/openbook-project/issues')
+
+
 def desk_fonts(page, width):
     paragraph=page.locator('#content .blk[data-id="C001-P001"]')
     page.set_viewport_size({"width":width,"height":800})
@@ -15,6 +55,7 @@ def desk_fonts(page, width):
     sizes={}
     for size in ("16","21"):
         page.locator("#size").click()
+        verify_preferences_layout(page)
         page.locator("#set-font").select_option(size)
         page.locator("#preferences button[aria-label=关闭]").click()
         for lang in ("zh","en","zh"):
@@ -51,6 +92,7 @@ def exercise(binary, automation, root):
             page.set_default_timeout(3500)
             writes=[]
             page.on('request',lambda req:writes.append(req.method) if '/api/' in req.url and req.method!='GET' else None)
+            verify_issue_link(page,origin)
             page.goto(origin+'/#/read/one/C001')
             page.locator('[data-view=pure]').click()
             page.locator('#mode-en').click()
@@ -150,7 +192,7 @@ def local_editions(binary,automation,root):
         try:
             page=browser.new_page(viewport={'width':1280,'height':800},service_workers='block')
             # Exercise migration without replacing the saved state on every navigation.
-            page.goto(origin)
+            verify_issue_link(page,origin)
             page.evaluate("""key=>localStorage.setItem('reader.settings.'+key+'@V2',
                 JSON.stringify({fontSize:21,wsFont:18,primary:'zh',target:'V1',base:'V2'}))""",key)
             page.goto(origin+'/?mode=desk#/read/'+key+'/C002')

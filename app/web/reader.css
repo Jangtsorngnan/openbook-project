@@ -474,7 +474,18 @@ body[data-view=desk] .blk.src-view.focus{background:#edf2f4;box-shadow:0 0 0 5px
 #reader #topbar [hidden]{display:none!important}
 #preferences .setting,#preferences .options{display:flex;align-items:center}
 #preferences .setting{justify-content:space-between}
-#reader #preferences{width:min(390px,92vw);padding:24px;font-size:14px}
+#reader #preferences{width:min(420px,92vw);padding:22px;font-size:14px;max-height:calc(100dvh - 24px);overflow:auto}
+#preferences .field-row{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:14px}
+#preferences .field-row .field{min-width:0;margin-bottom:0}
+#preferences .radio-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+#preferences .radio-card{justify-content:center;min-width:0;gap:8px}
+#preferences .radio-card span{white-space:nowrap}
+#preferences :is(.radio-card,.check-line) input{width:16px;height:16px;padding:0;margin:0;flex:none;accent-color:var(--tone,var(--accent))}
+#preferences .check-line{gap:9px;line-height:1.5;min-height:24px;margin-bottom:0}
+#preferences .check-line span{white-space:nowrap}
+#preferences .expand-row{flex-wrap:wrap;gap:8px 14px}
+#preferences .eink-btn{margin-bottom:12px}
+@media(max-width:480px){#reader #preferences{padding:18px}}
 #notice{z-index:200}
 body:where([data-view=pure],[data-view=parallel]) #reader-wrap{padding:0;scrollbar-gutter:stable both-edges}
 body[data-view=pure] #page{max-width:806px;width:100%;padding:34px 42px 72px}

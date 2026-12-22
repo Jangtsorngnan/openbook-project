@@ -31,7 +31,7 @@ h1{font-size:36px;line-height:1.35;margin-top:7px}
 dialog{border:none;border-radius:16px;padding:24px;width:min(390px,92vw);color:var(--ink);background:var(--paper);box-shadow:0 10px 50px #0a2d1e29}
 dialog::backdrop{background:#1c302747;backdrop-filter:blur(3px)}
 .dlgTitle{font:20px var(--serif);margin-bottom:16px}.dlgTitle button{font:23px system-ui;color:var(--muted)}
-dialog input,textarea{background:#fffefb;width:100%;border-radius:7px;border:1px solid #ccd7cf;padding:12px;outline-color:var(--green);font-size:16px}.ok{width:100%;padding:10px}.ok:hover:not(:disabled){background:#294f41}
+dialog input:not([type=checkbox]):not([type=radio]),textarea{background:#fffefb;width:100%;border-radius:7px;border:1px solid #ccd7cf;padding:12px;outline-color:var(--green);font-size:16px}.ok{width:100%;padding:10px}.ok:hover:not(:disabled){background:#294f41}
 .error{color:#963e32;margin:10px 0}textarea{font:17px/1.65 var(--serif);resize:vertical}
 #notice{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:#25382f;color:white;padding:9px 18px;border-radius:9px;z-index:8}
 
@@ -81,6 +81,12 @@ output{min-width:50px;text-align:center;font-size:15px}
 
 /* Software E-Ink Mode (High-Contrast Monochrome, Zero Animation/Shadow) */
 .bar-actions{display:flex;align-items:center;gap:10px}
+.issue-link{display:inline-flex;align-items:center;gap:5px;padding:5px 8px;border-radius:7px;font-size:12.5px;color:var(--muted);white-space:nowrap}
+.issue-link:hover,.issue-link:focus-visible{color:var(--green);background:#e9eee8}
+.issue-link:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.issue-link svg{flex:none}
+@media(max-width:600px){.bar-actions{gap:4px}.issue-link{padding:5px}.issue-link span{display:none}.bar-actions .eink-btn{padding-inline:6px}}
+@media(max-width:390px){.bar .logo b{display:none}.bar .logo svg{width:28px}}
 .eink-btn{font-size:12.5px;color:#4f5d55;background:#f1f4ee;border:1px solid #d5ddd4;padding:5px 11px;border-radius:7px;white-space:nowrap}
 .eink-btn:hover:not(:disabled){background:#e4ece4;color:var(--green)}
 .eink-btn[aria-pressed=true]{background:#111;color:#fff;border-color:#111;font-weight:600}
