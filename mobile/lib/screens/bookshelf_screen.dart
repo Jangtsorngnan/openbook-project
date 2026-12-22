@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../models/ai_config.dart';
 import '../models/book_models.dart';
 import '../models/reader_models.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/book_cover.dart';
 import '../widgets/book_metadata_dialog.dart';
+import 'ai_companion_screen.dart';
 import 'git_sync_screen.dart';
 import 'reader_screen.dart';
 
@@ -63,6 +65,76 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     );
   }
 
+  Future<void> _openAiCompanion({BookSummary? focusBook}) async {
+    final jump = await Navigator.of(context).push<CitationJumpTarget>(
+      OpenBookTheme.route<CitationJumpTarget>(
+        einkMode: widget.controller.settings.einkMode,
+        builder: (_) => AiCompanionScreen(
+          controller: widget.controller,
+          currentBook: focusBook,
+        ),
+      ),
+    );
+    if (jump == null || !mounted) return;
+    final targetBook = widget.controller.books
+        .where((b) => b.id == jump.bookId)
+        .firstOrNull;
+    if (targetBook == null) return;
+    await _openBook(
+      targetBook,
+      chapterId: jump.chapterId,
+      blockId: jump.blockId,
+    );
+  }
+
+  void _showBookActions(BookSummary book) {
+    final eink = widget.controller.settings.einkMode;
+    final palette = OpenBookPalette.resolve(context, einkMode: eink);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: palette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: eink
+            ? BorderRadius.zero
+            : const BorderRadius.vertical(top: Radius.circular(14)),
+        side: BorderSide(color: palette.border),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ListTile(
+              leading: Icon(Icons.auto_awesome_outlined, color: palette.accent),
+              title: Text(
+                'AI 伴读与研读《${book.title}》',
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                  color: palette.ink,
+                ),
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _openAiCompanion(focusBook: book);
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.edit_outlined, color: palette.ink),
+              title: Text(
+                '编辑作者 / ISBN / 分类标签',
+                style: TextStyle(fontSize: 14.5, color: palette.ink),
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _editBookMetadata(book);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _showReadingSettings() => showDialog<void>(
     context: context,
     builder: (context) => ListenableBuilder(
@@ -114,7 +186,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       builder: (context, _) {
         final ctrl = widget.controller;
         final eink = ctrl.settings.einkMode;
-        final palette = OpenBookPalette.of(eink);
+        final palette = OpenBookPalette.resolve(context, einkMode: eink);
         final books = ctrl.filteredBooks;
         final tagCounts = ctrl.presetTagCounts;
         final hasQuery = ctrl.searchQuery.trim().isNotEmpty;
@@ -165,6 +237,15 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             ),
             actions: <Widget>[
               _HeaderActionChip(
+                key: const Key('shelf_ai_button'),
+                icon: Icons.auto_awesome_outlined,
+                label: 'AI 伴读',
+                active: false,
+                einkMode: eink,
+                onTap: () => _openAiCompanion(),
+              ),
+              const SizedBox(width: 5),
+              _HeaderActionChip(
                 key: const Key('shelf_reading_settings_button'),
                 icon: Icons.tune,
                 label: '设置',
@@ -172,16 +253,16 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 einkMode: eink,
                 onTap: _showReadingSettings,
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
               _HeaderActionChip(
                 key: const Key('git_sync_button'),
                 icon: Icons.cloud_download_outlined,
-                label: '同步书库',
+                label: '同步',
                 active: false,
                 einkMode: eink,
                 onTap: _openGitSync,
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
             ],
             bottom: PreferredSize(
               preferredSize: const Size.fromHeight(1),
@@ -461,9 +542,11 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             final progress = ctrl.progressFor(book.id);
             return _BookCard(
               book: book,
+              patternIndex: index,
               progress: progress,
               einkMode: eink,
               onOpen: () => _openBook(book),
+              onLongPress: () => _showBookActions(book),
               onEditMetadata: () => _editBookMetadata(book),
             );
           },
@@ -780,30 +863,35 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
 class _BookCard extends StatelessWidget {
   const _BookCard({
     required this.book,
+    required this.patternIndex,
     required this.progress,
     required this.einkMode,
     required this.onOpen,
+    required this.onLongPress,
     required this.onEditMetadata,
   });
 
   final BookSummary book;
+  final int patternIndex;
   final ReadingProgress? progress;
   final bool einkMode;
   final VoidCallback onOpen;
+  final VoidCallback onLongPress;
   final VoidCallback onEditMetadata;
 
   @override
   Widget build(BuildContext context) {
-    final palette = OpenBookPalette.of(einkMode);
+    final palette = OpenBookPalette.resolve(context, einkMode: einkMode);
 
     return GestureDetector(
       onTap: onOpen,
+      onLongPress: onLongPress,
       child: Container(
         decoration: BoxDecoration(
           color: palette.surface,
           borderRadius: einkMode
               ? BorderRadius.zero
-              : BorderRadius.circular(12),
+              : BorderRadius.circular(10),
           border: Border.all(color: palette.border, width: 1),
         ),
         padding: const EdgeInsets.all(9),
@@ -812,7 +900,11 @@ class _BookCard extends StatelessWidget {
           children: <Widget>[
             Expanded(
               child: Center(
-                child: BookCoverWidget(book: book, einkMode: einkMode),
+                child: BookCoverWidget(
+                  book: book,
+                  einkMode: einkMode,
+                  patternIndex: patternIndex,
+                ),
               ),
             ),
             const SizedBox(height: 8),
@@ -941,7 +1033,7 @@ class _HeaderActionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = OpenBookPalette.of(einkMode);
+    final palette = OpenBookPalette.resolve(context, einkMode: einkMode);
     final bg = active ? palette.accent : palette.surface;
     final fg = active ? palette.accentForeground : palette.ink;
 
@@ -990,7 +1082,7 @@ class _SearchModeSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = OpenBookPalette.of(einkMode);
+    final palette = OpenBookPalette.resolve(context, einkMode: einkMode);
 
     Widget segment(SearchMode target, String label) {
       final selected = mode == target;
@@ -1048,7 +1140,7 @@ class _CompactChoiceChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = OpenBookPalette.of(einkMode);
+    final palette = OpenBookPalette.resolve(context, einkMode: einkMode);
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -1089,7 +1181,7 @@ class _HighlightedSnippet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = OpenBookPalette.of(einkMode);
+    final palette = OpenBookPalette.resolve(context, einkMode: einkMode);
     final tokens = query
         .trim()
         .toLowerCase()

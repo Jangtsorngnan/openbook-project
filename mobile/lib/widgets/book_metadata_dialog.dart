@@ -64,7 +64,7 @@ class _BookMetadataDialogState extends State<BookMetadataDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = OpenBookPalette.of(widget.einkMode);
+    final palette = OpenBookPalette.resolve(context, einkMode: widget.einkMode);
 
     return AlertDialog(
       title: Text(

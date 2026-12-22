@@ -182,7 +182,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       builder: (context, _) {
         final ctrl = widget.controller;
         final eink = ctrl.settings.einkMode;
-        final palette = OpenBookPalette.of(eink);
+        final palette = OpenBookPalette.resolve(context, einkMode: eink);
         final progress = ctrl.syncProgress;
         final lastResult = ctrl.lastSyncResult;
 
@@ -551,7 +551,7 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = OpenBookPalette.of(einkMode);
+    final palette = OpenBookPalette.resolve(context, einkMode: einkMode);
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
