@@ -153,3 +153,4 @@ if __name__=='__main__':
         original_test('reader-preferences-browser').exercise(binary,automation,root)
         original_test('reader-eink-browser').exercise(binary,automation,root)
         original_test("reader-figures-browser").exercise(binary,automation,root)
+        original_test("reader-ai-browser").exercise(binary,automation,root)

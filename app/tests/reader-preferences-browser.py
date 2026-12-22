@@ -31,7 +31,7 @@ def verify_issue_link(page, origin):
     assert 'noopener' in issue.get_attribute('rel')
     for width in (1440,420,320):
         page.set_viewport_size({'width':width,'height':740})
-        for item in page.locator('#shelfBar .bar-actions > *').all():
+        for item in page.locator('#shelfBar .bar-actions > *:visible').all():
             b=item.bounding_box()
             assert b and b['x']>=0 and b['x']+b['width']<=width+1, (width,b)
         assert page.locator('#shelfBar').evaluate('el=>el.scrollWidth<=el.clientWidth+1')

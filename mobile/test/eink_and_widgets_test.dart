@@ -152,8 +152,10 @@ void main() {
       final v1 = <String, String>{
         'C001-B0001': '第一章 墨水屏分页测试',
         for (var i = 2; i <= 18; i++)
-          'C001-B${i.toString().padLeft(4, '0')}':
-              '第 $i 段中文测试正文，用于验证软件墨水屏模式在手机竖屏视口下能够准确按高度分页并通过左右点击翻页。',
+          'C001-B${i.toString().padLeft(4, '0')}': List.filled(
+            i == 2 ? 80 : 1,
+            '第 $i 段中文测试正文，用于验证软件墨水屏模式在手机竖屏视口下能够准确按高度分页并通过左右点击翻页。',
+          ).join(' '),
       };
       File(p.join(dataDir.path, '原文', 'C001.json'))
           .writeAsStringSync(jsonEncode(blocks));

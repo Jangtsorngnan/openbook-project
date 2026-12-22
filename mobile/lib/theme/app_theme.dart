@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 
 /// OpenBook 视觉系统：
-/// - 正常模式：暖纸极简（#F9F7F2 底、深炭墨字、温润墨绿主色）
-/// - 软件墨水屏模式：纯白底 #FFFFFF、纯黑字 #000000、1px 纯黑线框、0 阴影、0 渐变、0 水波纹、0 路由动画
+/// - 暖纸浅色模式：#F9F7F2 底、深炭墨字、温润墨绿主色
+/// - 深色暖炭模式：#1C1B18 底、#24231F 卡片、#EAE6DC 主字、#8E8A80 次字、#3A3833 细线框
+/// - 软件墨水屏 / 系统高对比模式：纯白底 #FFFFFF、纯黑字 #000000、1px 纯黑线框、0 阴影、0 渐变、0 水波纹、0 路由动画
 class OpenBookPalette {
   const OpenBookPalette({
     required this.background,
@@ -15,6 +16,7 @@ class OpenBookPalette {
     required this.border,
     required this.highlightBg,
     required this.einkMode,
+    this.isDark = false,
   });
 
   final Color background;
@@ -27,6 +29,7 @@ class OpenBookPalette {
   final Color border;
   final Color highlightBg;
   final bool einkMode;
+  final bool isDark;
 
   static const OpenBookPalette warmPaper = OpenBookPalette(
     background: Color(0xFFF9F7F2),
@@ -39,6 +42,21 @@ class OpenBookPalette {
     border: Color(0xFFE3DCCB),
     highlightBg: Color(0xFFF7E5A3),
     einkMode: false,
+    isDark: false,
+  );
+
+  static const OpenBookPalette darkWarmCharcoal = OpenBookPalette(
+    background: Color(0xFF1C1B18),
+    surface: Color(0xFF24231F),
+    surfaceMuted: Color(0xFF2B2A25),
+    ink: Color(0xFFEAE6DC),
+    inkSecondary: Color(0xFF8E8A80),
+    accent: Color(0xFFD8D1BE),
+    accentForeground: Color(0xFF1C1B18),
+    border: Color(0xFF3A3833),
+    highlightBg: Color(0xFF4B4330),
+    einkMode: false,
+    isDark: true,
   );
 
   static const OpenBookPalette eink = OpenBookPalette(
@@ -52,9 +70,27 @@ class OpenBookPalette {
     border: Color(0xFF000000),
     highlightBg: Color(0xFF000000),
     einkMode: true,
+    isDark: false,
   );
 
-  static OpenBookPalette of(bool einkMode) => einkMode ? eink : warmPaper;
+  static OpenBookPalette of(
+    bool einkMode, {
+    Brightness brightness = Brightness.light,
+  }) {
+    if (einkMode) return eink;
+    return brightness == Brightness.dark ? darkWarmCharcoal : warmPaper;
+  }
+
+  /// 综合软件墨水屏开关、系统无障碍高对比与当前亮暗色主题解析色板。
+  static OpenBookPalette resolve(
+    BuildContext context, {
+    required bool einkMode,
+  }) {
+    final highContrast =
+        einkMode || (MediaQuery.maybeHighContrastOf(context) ?? false);
+    if (highContrast) return eink;
+    return of(false, brightness: Theme.of(context).brightness);
+  }
 }
 
 class ZeroDurationPageTransitionsBuilder extends PageTransitionsBuilder {
@@ -124,36 +160,61 @@ class ZeroDurationPageRoute<T> extends PageRoute<T> {
 }
 
 class OpenBookTheme {
+  static const PageTransitionsTheme _zeroTransitions = PageTransitionsTheme(
+    builders: <TargetPlatform, PageTransitionsBuilder>{
+      TargetPlatform.android: ZeroDurationPageTransitionsBuilder(),
+      TargetPlatform.iOS: ZeroDurationPageTransitionsBuilder(),
+      TargetPlatform.macOS: ZeroDurationPageTransitionsBuilder(),
+      TargetPlatform.windows: ZeroDurationPageTransitionsBuilder(),
+      TargetPlatform.linux: ZeroDurationPageTransitionsBuilder(),
+      TargetPlatform.fuchsia: ZeroDurationPageTransitionsBuilder(),
+    },
+  );
+
   static Route<T> route<T>({
     required bool einkMode,
+    bool disableAnimations = false,
     required WidgetBuilder builder,
   }) {
-    if (einkMode) {
+    if (einkMode || disableAnimations) {
       return ZeroDurationPageRoute<T>(builder: builder);
     }
     return MaterialPageRoute<T>(builder: builder);
   }
 
-  static ThemeData build({required bool einkMode, String? fontFamily}) {
-    final palette = OpenBookPalette.of(einkMode);
+  static ThemeData build({
+    required bool einkMode,
+    Brightness brightness = Brightness.light,
+    bool disableAnimations = false,
+    String? fontFamily,
+  }) {
+    final palette = OpenBookPalette.of(einkMode, brightness: brightness);
     if (einkMode) {
       return _buildEinkTheme(palette, fontFamily: fontFamily);
     }
-    return _buildWarmPaperTheme(palette, fontFamily: fontFamily);
+    return _buildEditorialTheme(
+      palette,
+      brightness: brightness,
+      disableAnimations: disableAnimations,
+      fontFamily: fontFamily,
+    );
   }
 
-  static ThemeData _buildWarmPaperTheme(
+  static ThemeData _buildEditorialTheme(
     OpenBookPalette palette, {
+    required Brightness brightness,
+    required bool disableAnimations,
     String? fontFamily,
   }) {
+    final isDark = brightness == Brightness.dark;
     final scheme = ColorScheme(
-      brightness: Brightness.light,
+      brightness: brightness,
       primary: palette.accent,
       onPrimary: palette.accentForeground,
-      secondary: const Color(0xFF8B6F47),
-      onSecondary: Colors.white,
-      error: const Color(0xFFB3261E),
-      onError: Colors.white,
+      secondary: isDark ? const Color(0xFF8E8A80) : const Color(0xFF8B6F47),
+      onSecondary: isDark ? const Color(0xFF1C1B18) : Colors.white,
+      error: isDark ? const Color(0xFFE07A6B) : const Color(0xFFB3261E),
+      onError: isDark ? const Color(0xFF1C1B18) : Colors.white,
       surface: palette.surface,
       onSurface: palette.ink,
       outline: palette.border,
@@ -161,12 +222,15 @@ class OpenBookTheme {
 
     return ThemeData(
       useMaterial3: true,
+      brightness: brightness,
       fontFamily: fontFamily,
       colorScheme: scheme,
       scaffoldBackgroundColor: palette.background,
       canvasColor: palette.background,
       cardColor: palette.surface,
       dividerColor: palette.border,
+      splashFactory: disableAnimations ? NoSplash.splashFactory : null,
+      pageTransitionsTheme: disableAnimations ? _zeroTransitions : null,
       appBarTheme: AppBarTheme(
         backgroundColor: palette.background,
         foregroundColor: palette.ink,
@@ -217,7 +281,12 @@ class OpenBookTheme {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: palette.surface,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        labelStyle: TextStyle(color: palette.inkSecondary),
+        hintStyle: TextStyle(color: palette.inkSecondary),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 12,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide(color: palette.border),
@@ -236,14 +305,18 @@ class OpenBookTheme {
           backgroundColor: palette.accent,
           foregroundColor: palette.accentForeground,
           elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: palette.ink,
           side: BorderSide(color: palette.border),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
         ),
       ),
       dialogTheme: DialogThemeData(
@@ -255,9 +328,22 @@ class OpenBookTheme {
           side: BorderSide(color: palette.border),
         ),
       ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: palette.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+      ),
+      drawerTheme: DrawerThemeData(
+        backgroundColor: palette.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+      ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: palette.ink,
-        contentTextStyle: TextStyle(fontFamily: fontFamily, color: Colors.white),
+        backgroundColor: isDark ? const Color(0xFF31302B) : palette.ink,
+        contentTextStyle: TextStyle(
+          fontFamily: fontFamily,
+          color: isDark ? palette.ink : Colors.white,
+        ),
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -283,17 +369,6 @@ class OpenBookTheme {
       outline: pureBlack,
     );
 
-    const zeroTransitions = PageTransitionsTheme(
-      builders: <TargetPlatform, PageTransitionsBuilder>{
-        TargetPlatform.android: ZeroDurationPageTransitionsBuilder(),
-        TargetPlatform.iOS: ZeroDurationPageTransitionsBuilder(),
-        TargetPlatform.macOS: ZeroDurationPageTransitionsBuilder(),
-        TargetPlatform.windows: ZeroDurationPageTransitionsBuilder(),
-        TargetPlatform.linux: ZeroDurationPageTransitionsBuilder(),
-        TargetPlatform.fuchsia: ZeroDurationPageTransitionsBuilder(),
-      },
-    );
-
     return ThemeData(
       useMaterial3: true,
       fontFamily: fontFamily,
@@ -308,7 +383,7 @@ class OpenBookTheme {
       highlightColor: Colors.transparent,
       hoverColor: Colors.transparent,
       focusColor: Colors.transparent,
-      pageTransitionsTheme: zeroTransitions,
+      pageTransitionsTheme: _zeroTransitions,
       appBarTheme: AppBarTheme(
         backgroundColor: pureWhite,
         foregroundColor: pureBlack,

@@ -1,36 +1,46 @@
 [package]
 name = "openbook-server"
-version = "0.2.0-dev.8"
+version = "0.2.0-dev.9"
 edition = "2024"
 description = "Rust backend for OpenBook Project"
 
 [features]
 default = []
-semantic-local = ["dep:ort", "dep:tokenizers", "dep:reqwest"]
-semantic-cloud = ["dep:reqwest"]
+semantic-local = ["dep:ort", "dep:tokenizers"]
+semantic-cloud = []
 
 [dependencies]
-axum = { version = "0.8", features = ["json", "query"] }
+axum = { version = "0.8", features = ["json", "query", "tokio"] }
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
+encoding_rs = "0.8"
+flate2 = "1"
+futures-util = "0.3"
 hex = "0.4"
 http = "1"
 http-body-util = "0.1"
+lopdf = { version = "0.35", default-features = false, features = ["nom_parser"] }
+pdf-writer = "0.12"
 percent-encoding = "2"
+quick-xml = "0.37"
 rand = "0.8"
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
 rpassword = "7"
 scrypt = { version = "0.11", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
+subsetter = "0.2"
 subtle = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ttf-parser = "0.25"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 ort = { optional = true, version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native"] }
-reqwest = { optional = true, version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
 tokenizers = { optional = true, version = "1.0.0", default-features = false, features = ["parallelism", "serialize", "convert", "normalizers", "bpe", "unigram", "wordpiece", "wordlevel", "unicode-scripts", "regex"] }
 
 [dev-dependencies]

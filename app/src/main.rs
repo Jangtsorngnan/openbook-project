@@ -9,6 +9,7 @@ use std::io::{self, IsTerminal, Read};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 const VERSION_STR: &str = concat!("OpenBook Project ", env!("CARGO_PKG_VERSION"));
@@ -493,7 +494,7 @@ async fn main() {
 
             let vector_readonly = query_only_vector
                 || openbook_server::vector::env_flag_true("OBL_VECTOR_READONLY");
-            let state = AppState::from_config(AppConfig {
+            let mut state = AppState::from_config(AppConfig {
                 app_root: app_root.clone(),
                 web_dir,
                 data_dir,
@@ -504,6 +505,7 @@ async fn main() {
                 vector_readonly,
             });
             // Indexing is lazy: never warm private books or download models at service startup.
+            Arc::get_mut(&mut state).expect("new state").ai_private_local_mode = listener.local_addr().is_ok_and(|addr| addr.ip().is_loopback()) && env::var("OBL_AI_LOCAL_ONLY").is_ok_and(|v| v == "1");
             let router = build_router(state);
 
             println!("OpenBook Rust 服务已启动：{}", url);

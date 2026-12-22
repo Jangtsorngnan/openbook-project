@@ -40,6 +40,15 @@ function toggleEinkPagination(){
 }
 
 const url=(b,c)=>'#/read/'+b+'/'+c;
+function notifyAiState(){
+  window.dispatchEvent(new CustomEvent('openbook:state',{detail:{books:library.slice(),shelf,admin}}));
+}
+window.OpenBookShelf={
+  getBooks:()=>library.slice(),
+  getShelf:()=>shelf,
+  isAdmin:()=>admin,
+  notify:message
+};
 function message(text){
   $('#notice').textContent=text;$('#notice').hidden=false;
   clearTimeout(timer);timer=setTimeout(()=>$('#notice').hidden=true,2900);
@@ -232,7 +241,7 @@ async function route(){
       if(!await Reader.hide())return;
       if(kind==='read')history.replaceState(null,'','#/');
       renderedHash=location.hash;
-      $('#shelf').hidden=false;document.title='OpenBook Project';searchShelf();scrollTo(0,0);return;
+      $('#shelf').hidden=false;document.title='OpenBook Project';searchShelf();notifyAiState();scrollTo(0,0);return;
     }
     shelf=active.local?'local':'site';
     const next=await api('book/'+id+(active.local?'?edition='+encodeURIComponent(editionOf(active)):''));
@@ -250,6 +259,7 @@ async function route(){
     }
     document.title=next.title+' · OpenBook Project';
     $('#notice').hidden=true;
+    notifyAiState();
   }catch(e){if(current===ticket)message(e.message)}
   finally{
     if(current===ticket&&!redirecting){

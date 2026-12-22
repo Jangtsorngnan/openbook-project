@@ -295,7 +295,7 @@ const Reader=(() => {
   let view='parallel', active=false, navigation=0, modeRequest=0, activeRead=null, locked=false;
   const preferred=()=>{
     const v=pref(modeKey());
-    return views.includes(v)?v:small.matches?'pure':admin?'desk':'parallel';
+    return views.includes(v)?v:small.matches?'pure':admin?'desk':'pure';
   };
   const getFocus=()=>view==='desk'?state.focusId:activeRead;
   const entry=id=>id&&[...content.children].find(el=>el.dataset.id===id||el.dataset.groupAlias===id);
@@ -939,7 +939,7 @@ const Reader=(() => {
     openChapter(code,{restoreFocus:!asReader(),loaded:true});
     if(asReader())requestAnimationFrame(()=>{
       if(token!==navigation||!state.current)return;
-      if(restore){const el=entry(jump);if(el){el.scrollIntoView({block:'center'});selectPair(el)}}
+      if(restore){const el=entry(jump);if(el){el.scrollIntoView({block:'center'});selectPair(el);el.classList.remove('search-hit-flash');void el.offsetWidth;el.classList.add('search-hit-flash');setTimeout(()=>el.classList.remove('search-hit-flash'),2800);refreshEinkBar()}}
       else if(turn)readerWrap.scrollTop=turn.delta>0?0:readerWrap.scrollHeight;
       else restoreReadingPosition();
       readingPositionReady=true;
@@ -2747,6 +2747,8 @@ const Reader=(() => {
 
   // 原生选区决定复制范围。句子匹配仅负责高亮。
   const selectionTools=$('#selection-tools');
+  const selectionAskAi=$('#selection-ask-ai');
+  const blkAskAi=$('#blk-ask-ai');
   const copyTriggers=[...document.querySelectorAll('.copy-open')];
   const quickSelection=[...document.querySelectorAll('#blk-copy [data-copy=selection],.reference-copy [data-copy=selection]')];
   let menuTrigger=null, menuData=null;
@@ -2766,6 +2768,7 @@ const Reader=(() => {
     }
     for(const btn of quickSelection)btn.disabled=!ready;
     selectionTools.hidden=!ready&&menuTrigger!==selectionTools;
+    if(selectionAskAi)selectionAskAi.hidden=!ready||!document.documentElement.classList.contains("ai-enabled");
   }
   function selectionInfo(){
     const range=readingRange();
@@ -2894,9 +2897,18 @@ const Reader=(() => {
   function bindCopy(){
     // 鼠标按下按钮时不移动正文插入点，也不改变选区。
     const hold=e=>{if(e.button===0)e.preventDefault()};
-    for(const el of [copyBar,$('.reference-copy'),copyMenu,selectionTools,$('#more')]){
+    for(const el of [copyBar,$('.reference-copy'),copyMenu,selectionTools,selectionAskAi,$('#more')].filter(Boolean)){
       el.addEventListener('mousedown',hold);
     }
+    const triggerAskAi=()=>{
+      if(!document.documentElement.classList.contains("ai-enabled"))return;
+      const ctx=getAiContext();
+      if(window.OpenBookAI&&typeof window.OpenBookAI.askWithContext==='function'){
+        window.OpenBookAI.askWithContext(ctx);
+      }
+    };
+    if(selectionAskAi)selectionAskAi.addEventListener('click',triggerAskAi);
+    if(blkAskAi)blkAskAi.addEventListener('click',triggerAskAi);
     for(const trigger of copyTriggers)trigger.onclick=e=>openCopyMenu(trigger,e.detail===0);
     for(const bar of [copyBar,$('.reference-copy')]){
       bar.addEventListener('click',e=>{
@@ -3054,7 +3066,7 @@ const Reader=(() => {
       if(view==="desk"||!active||!einkEnabled||!einkPaginated)return;
       if(e.defaultPrevented||e.button!==0||e.detail===0)return;
       if(window.getSelection&&String(window.getSelection()).trim())return;
-      if(e.target.closest('a,button,input,textarea,select,label,dialog,[contenteditable="true"],#chapter-nav,#blk-copy,#blk-quick'))return;
+      if(e.target.closest('a,button,input,textarea,select,label,dialog,[contenteditable="true"],#chapter-nav,#blk-copy,#blk-quick,#aiDrawer'))return;
       const rect=readerWrap.getBoundingClientRect();
       const x=e.clientX-rect.left;
       if(x<rect.width*0.35)turnEinkPage(-1);
@@ -3066,12 +3078,30 @@ const Reader=(() => {
       if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.repeat)return;
       if(window.getSelection&&String(window.getSelection()).trim())return;
       const t=e.target;
-      if(t?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
+      if(t?.closest?.('input,textarea,select,[contenteditable="true"],#aiDrawer'))return;
       if(e.key===' '&&t?.closest?.('button,a'))return;
       if(['ArrowRight','ArrowDown','PageDown',' '].includes(e.key)){e.preventDefault();turnEinkPage(1)}
       else if(['ArrowLeft','ArrowUp','PageUp'].includes(e.key)){e.preventDefault();turnEinkPage(-1)}
     });
   }
   bindEinkReader();
-  return {show:loadReader,hide:hideReader,setTransition,syncEink,refreshEinkBar};
+  function getAiContext(){
+    if(!active||!state.book)return null;
+    const data=copyData();
+    const selText=data.selection?.text?data.selection.text.trim():'';
+    const firstRow=data.rows?.[0]||null;
+    return {
+      book_id:state.book.id||'',
+      book_title:state.book.name||'',
+      chapter_id:firstRow?.chapter||state.current?.code||'',
+      chapter_title:state.current?.title||'',
+      block_id:firstRow?.id||getFocus()||'',
+      selected_text:selText,
+      source_text:firstRow?cleanCopy(firstRow.source):'',
+      translated_text:firstRow?cleanCopy(firstRow.translation):''
+    };
+  }
+  const apiObj={show:loadReader,hide:hideReader,setTransition,syncEink,refreshEinkBar,getAiContext};
+  window.Reader=apiObj;
+  return apiObj;
 })();

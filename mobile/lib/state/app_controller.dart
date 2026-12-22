@@ -4,29 +4,33 @@ import 'package:http/http.dart' as http;
 
 import '../data/local_storage.dart';
 import '../data/openbook_parser.dart';
+import '../models/ai_config.dart';
 import '../models/book_models.dart';
 import '../models/reader_models.dart';
 import '../services/git_sync_service.dart';
 import '../services/search_service.dart';
 
-/// 全局应用状态控制器：管理本地书库、阅读偏好、软件墨水屏、10 类标签筛选、双模搜索与 Git 同步。
+/// 全局应用状态控制器：管理本地书库、阅读偏好、软件墨水屏、10 类标签筛选、双模搜索、Git 同步与本机 BYOK AI 配置。
 class AppController extends ChangeNotifier {
   AppController({
     required this.storage,
     this.parser = const OpenBookParser(),
     this.gitSyncService = const GitSyncService(),
     this.searchService = const SearchService(),
+    this.aiConfigStorage = const AiConfigStorage(),
   });
 
   final LocalStorage storage;
   final OpenBookParser parser;
   final GitSyncService gitSyncService;
   final SearchService searchService;
+  final AiConfigStorage aiConfigStorage;
 
   bool _initialized = false;
   bool _isLoading = true;
   List<BookSummary> _books = const <BookSummary>[];
   AppSettings _settings = const AppSettings();
+  AiConfig _aiConfig = const AiConfig();
   Map<String, ReadingProgress> _progressMap = <String, ReadingProgress>{};
   List<GitRepoSource> _repos = <GitRepoSource>[];
   String _activeRepoId = '';
@@ -48,6 +52,7 @@ class AppController extends ChangeNotifier {
   bool get isLoading => _isLoading;
   List<BookSummary> get books => _books;
   AppSettings get settings => _settings;
+  AiConfig get aiConfig => _aiConfig;
   Map<String, ReadingProgress> get progressMap => _progressMap;
   List<GitRepoSource> get repos => _repos;
   Set<String> get selectedTags => Set<String>.unmodifiable(_selectedTags);
@@ -87,6 +92,7 @@ class AppController extends ChangeNotifier {
 
     await storage.seedDemoBookIfNeeded(bundle: bundle);
     _settings = await storage.loadSettings();
+    _aiConfig = await aiConfigStorage.load();
     _progressMap = await storage.loadAllProgress();
     _repos = await storage.loadRepos();
     if (_repos.isNotEmpty) {
@@ -110,6 +116,22 @@ class AppController extends ChangeNotifier {
     _settings = next;
     notifyListeners();
     await storage.saveSettings(_settings);
+  }
+
+  Future<void> updateAiConfig(AiConfig next) async {
+    _aiConfig = next;
+    notifyListeners();
+    await aiConfigStorage.save(_aiConfig);
+  }
+
+  Future<void> setAiEnabled(bool enabled) async {
+    await updateAiConfig(
+      _aiConfig.copyWith(
+        enabled: enabled,
+        apiKey: enabled ? _aiConfig.apiKey : '',
+        externalSearchApiKey: enabled ? _aiConfig.externalSearchApiKey : '',
+      ),
+    );
   }
 
   /// 一键切换软件墨水屏模式；首次开启默认启用点击分页阅读。
