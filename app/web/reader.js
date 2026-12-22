@@ -302,6 +302,7 @@ const Reader=(() => {
   const pairMode=()=>view==='parallel';
   const setPref=(k,v)=>rememberPref(k,String(v));
   function applyMode(){
+    refreshEinkBar();
     document.body.dataset.view=view;
     $('#compact').value=view;
     document.querySelectorAll('.layouts button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));
@@ -718,7 +719,7 @@ const Reader=(() => {
       else restoreReadingPosition();
       readingPositionReady=true;
     });
-    requestAnimationFrame(()=>{$('#toc-list .active')?.scrollIntoView({block:'nearest'})});
+    requestAnimationFrame(()=>{$('#toc-list .active')?.scrollIntoView({block:'nearest'});refreshEinkBar()});
     return true;
   }
   function blockElSafe(id,code){return state.blockChapter.get(id)?.code===code}
@@ -735,6 +736,7 @@ const Reader=(() => {
     state.raw={versions:{},images:new Map()};drafts=[];
     content.replaceChildren();wsList.replaceChildren();
     $('#reader').hidden=true;
+    const eb=$('#einkBar');if(eb)eb.hidden=true;
     document.body.classList.remove('reading','drawer','mode-en','toc-collapsed');
     return true;
   }
@@ -2710,5 +2712,78 @@ const Reader=(() => {
       $('#menu').hidden=true;closeCopyMenu();
     }else reader.removeAttribute('aria-busy');
   }
-  return {show:loadReader,hide:hideReader,setTransition};
+  let einkEnabled=false, einkPaginated=true;
+  function einkMetrics(){
+    const step=Math.max(200,readerWrap.clientHeight-56);
+    const maxScroll=Math.max(0,readerWrap.scrollHeight-readerWrap.clientHeight);
+    const total=Math.max(1,Math.ceil(maxScroll/step)+1);
+    const page=maxScroll<=2?1:Math.min(total,Math.round(readerWrap.scrollTop/step)+1);
+    return {step,maxScroll,total,page};
+  }
+  function refreshEinkBar(){
+    const bar=$('#einkBar');
+    if(!bar)return;
+    einkEnabled=document.documentElement.classList.contains('eink-mode');
+    einkPaginated=document.documentElement.classList.contains('eink-paginated');
+    const showBar=active&&einkEnabled&&view!=='desk';
+    bar.hidden=!showBar;
+    if(!showBar)return;
+    const prevBtn=$('#einkPrev'), nextBtn=$('#einkNext'), info=$('#einkPageInfo'), tog=$('#einkScrollToggle');
+    const hint=bar.querySelector('.eink-tap-hint');
+    if(tog)tog.textContent=einkPaginated?'连续滚动':'分页翻页';
+    if(!einkPaginated){
+      if(prevBtn)prevBtn.hidden=true;
+      if(nextBtn)nextBtn.hidden=true;
+      if(hint)hint.hidden=true;
+      if(info)info.textContent='墨水屏 · 连续滚动';
+      return;
+    }
+    if(prevBtn)prevBtn.hidden=false;
+    if(nextBtn)nextBtn.hidden=false;
+    if(hint)hint.hidden=false;
+    const {total,page}=einkMetrics();
+    if(info)info.textContent='第 '+page+' / '+total+' 页';
+    if(prevBtn)prevBtn.disabled=page<=1;
+    if(nextBtn)nextBtn.disabled=page>=total;
+  }
+  function turnEinkPage(delta){
+    if(view==="desk"||!active||!einkEnabled||!einkPaginated)return;
+    const {step,maxScroll,total,page}=einkMetrics();
+    const targetPage=Math.max(1,Math.min(total,page+delta));
+    const targetTop=targetPage>=total?maxScroll:(targetPage-1)*step;
+    readerWrap.scrollTop=Math.max(0,Math.min(maxScroll,targetTop));
+    refreshEinkBar();
+  }
+  function syncEink(enabled, paginated){
+    einkEnabled=!!enabled;
+    einkPaginated=paginated!==false;
+    refreshEinkBar();
+    requestAnimationFrame(refreshEinkBar);
+  }
+  function bindEinkReader(){
+    $('#einkPrev')?.addEventListener('click',()=>turnEinkPage(-1));
+    $('#einkNext')?.addEventListener('click',()=>turnEinkPage(1));
+    readerWrap.addEventListener('scroll',()=>{if(active&&einkEnabled)refreshEinkBar()},{passive:true});
+    window.addEventListener('resize',()=>{if(active&&einkEnabled)refreshEinkBar()});
+    readerWrap.addEventListener('click',e=>{
+      if(view==="desk"||!active||!einkEnabled||!einkPaginated)return;
+      if(e.defaultPrevented||e.button!==0)return;
+      if(window.getSelection&&String(window.getSelection()).trim())return;
+      if(e.target.closest('a,button,input,textarea,select,label,dialog,[contenteditable="true"],#chapter-nav,#blk-copy,#blk-quick'))return;
+      const rect=readerWrap.getBoundingClientRect();
+      const x=e.clientX-rect.left;
+      if(x<rect.width*0.35)turnEinkPage(-1);
+      else if(x>rect.width*0.65)turnEinkPage(1);
+    });
+    document.addEventListener('keydown',e=>{
+      if(view==="desk"||!active||!einkEnabled||!einkPaginated||$('#reader').inert)return;
+      if(document.querySelector('dialog[open]'))return;
+      const t=e.target;
+      if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
+      if(e.key==='ArrowRight'||e.key==='PageDown'||e.key===' '){e.preventDefault();turnEinkPage(1)}
+      else if(e.key==='ArrowLeft'||e.key==='PageUp'){e.preventDefault();turnEinkPage(-1)}
+    });
+  }
+  bindEinkReader();
+  return {show:loadReader,hide:hideReader,setTransition,syncEink,refreshEinkBar};
 })();

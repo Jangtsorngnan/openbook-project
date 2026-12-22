@@ -6,7 +6,7 @@
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
 <nav id="shelves" aria-label="书架来源" hidden><button data-shelf="local">本机</button><button data-shelf="site">站内</button></nav>
-<button id="account">管理员登录</button>
+<div class="bar-actions"><button type="button" id="einkToggleShelf" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">墨水屏</button><button id="account">管理员登录</button></div>
 </div></header>
 <main id="shelf">
 <div class="titlebar"><div><span class="small">OPEN BOOK LIBRARY</span><h1>书架<span id="amount"></span></h1></div>
@@ -82,6 +82,15 @@
     <div id="ws-list" class="ws-list"></div>
   </aside>
 </div>
+<div id="einkBar" role="region" aria-label="墨水屏翻页控制" hidden>
+  <button type="button" id="einkPrev">← 上一页</button>
+  <div class="eink-bar-center">
+    <span id="einkPageInfo">第 1 / 1 页</span>
+    <span class="eink-tap-hint">轻触两侧翻页</span>
+    <button type="button" id="einkScrollToggle" title="切换分页翻页或连续滚动">连续滚动</button>
+  </div>
+  <button type="button" id="einkNext">下一页 →</button>
+</div>
 
 <div id="copy-menu" role="group" aria-label="复制方式" hidden>
   <button type="button" data-copy="selection">复制选文</button>
@@ -101,6 +110,7 @@
       <button type="button" class="dlg-x" data-close aria-label="关闭">×</button>
     </div>
     <div class="dlg-body">
+      <button type="button" id="einkToggleReader" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">墨水屏</button>
       <div class="field-row">
       <div class="field">
         <label for="set-base">底本（只读）</label>
