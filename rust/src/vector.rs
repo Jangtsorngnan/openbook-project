@@ -1078,6 +1078,7 @@ pub struct VectorSearchHit {
     pub book_id: String,
     pub book_title: String,
     pub book_author: String,
+    pub isbn: String,
     pub local: bool,
     pub tags: Vec<String>,
     pub chapter_id: String,
@@ -1089,6 +1090,7 @@ pub struct VectorSearchHit {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VectorSearchResponse {
+    pub mode: String,
     pub query: String,
     pub tags: Vec<String>,
     pub matched_book_ids: Vec<String>,
@@ -1544,6 +1546,7 @@ impl VectorEngine {
             let ids: Vec<String> = eligible.iter().map(|b| b.id.clone()).collect();
             let count = ids.len();
             return Ok(VectorSearchResponse {
+                mode: "semantic".to_string(),
                 query: String::new(),
                 tags: norm_tags,
                 matched_book_ids: ids.clone(),
@@ -1573,6 +1576,7 @@ impl VectorEngine {
                 "向量索引构建中，请稍候".to_string()
             };
             return Ok(VectorSearchResponse {
+                mode: "semantic".to_string(),
                 query: q_trimmed,
                 tags: norm_tags,
                 matched_book_ids: Vec::new(),
@@ -1629,6 +1633,7 @@ impl VectorEngine {
                         book_id: book.id.clone(),
                         book_title: book.title.clone(),
                         book_author: book.author.clone(),
+                        isbn: book.isbn.clone(),
                         local: book.local,
                         tags: book.tags.clone(),
                         chapter_id: meta.chapter_id.clone(),
@@ -1673,6 +1678,7 @@ impl VectorEngine {
         };
 
         Ok(VectorSearchResponse {
+            mode: "semantic".to_string(),
             query: q_trimmed,
             tags: norm_tags,
             matched_book_ids: matched_book_ids.clone(),

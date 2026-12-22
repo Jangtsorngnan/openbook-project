@@ -7,6 +7,7 @@ pub mod upload;
 pub mod vector;
 
 use crate::auth::AuthManager;
+use crate::catalog::ExactSearchEngine;
 use crate::routes::api_error_response;
 use crate::store::{
     ApiError, BookSummary, ImageRegistry, TocCache, direct_folders, is_symlink,
@@ -53,6 +54,7 @@ pub struct AppState {
     pub toc_cache: TocCache,
     pub image_registry: ImageRegistry,
     pub vector_engine: Arc<VectorEngine>,
+    pub exact_search: Arc<ExactSearchEngine>,
     pub write_lock: Mutex<()>,
     pub command_runner: Arc<dyn CommandRunner>,
 }
@@ -84,6 +86,7 @@ impl AppState {
             toc_cache: RwLock::new(HashMap::new()),
             image_registry: RwLock::new(HashMap::new()),
             vector_engine,
+            exact_search: Arc::new(ExactSearchEngine::new()),
             write_lock: Mutex::new(()),
             command_runner: runner,
         })
@@ -239,6 +242,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/book/{key}", get(routes::get_book).put(routes::put_visibility))
         .route("/api/book/{key}/visibility", put(routes::put_visibility))
         .route("/api/book/{key}/tags", put(routes::put_book_tags))
+        .route("/api/book/{key}/metadata", put(routes::put_book_metadata))
         .route(
             "/api/book/{key}/chapter/{cid}",
             get(routes::get_chapter).patch(routes::patch_chapter_edit),

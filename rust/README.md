@@ -2,9 +2,11 @@
 
 本目录提供独立、零破坏的可选 Rust（Axum + Tokio）后端实现，与原有 Python 后端（`app/`）相互独立，完整兼容 OpenBook 书稿格式、现有阅读器三种模式（纯读 / 对照 / 工作台）、管理员登录与校订合入、离线阅读清单，并扩展了以下能力：
 
-- **五格式上传书本**：本机工作区模式支持上传标准 OpenBook `.zip`、`.txt`（UTF-8 / GB18030 自动识别与中英章节拆分）、`.md`、`.epub`、`.docx`，含安全校验（防 zip-slip / 解压炸弹 / 静态 SVG 与图片魔数校验）、预检编辑与原子写入本机 `openbook-library`，并可选在独立临时目录调用本机 `gh` 自动 Fork 并提交 Pull Request。
-- **10 类预设标签管理**：内置 `历史、哲学、文学、人类学、社会学、数学、密码学、人工智能、金融学、经济学` 10 个预设分类标签，支持书架芯片单/多选筛选与快捷编辑（本机书写入 `数据/项目.json`，站内书管理员写入 `book.json`）。
-- **纯语义向量检索**：基于 Rust 原生 ONNX Runtime（默认本地多语言 INT8 量化模型 `intfloat/multilingual-e5-small`，384 维，支持中英文跨语语义检索）与按书分片二进制持久化增量索引（`data/vectors/<model_slug>/<book_id>.bin`），同时预留 OpenAI 兼容 `/v1/embeddings` 云端接口，并支持与 10 类标签联合筛选及严格的未上架书籍权限隔离。
+- **五格式上传书本与 ISBN 提取**：本机工作区模式支持上传标准 OpenBook `.zip`、`.txt`（UTF-8 / GB18030 自动识别与中英章节拆分）、`.md`、`.epub`（自动提取 `<dc:identifier>` 中的 ISBN）、`.docx`，含安全校验（防 zip-slip / 解压炸弹 / 静态 SVG 与图片魔数校验）、预检编辑（含作者、ISBN 与分类标签）与原子写入本机 `openbook-library`，并可选在独立临时目录调用本机 `gh` 自动 Fork 并提交 Pull Request。
+- **书目元数据（作者 / ISBN）与 10 类预设标签管理**：内置 `历史、哲学、文学、人类学、社会学、数学、密码学、人工智能、金融学、经济学` 10 个预设分类标签，提供 `PUT /api/book/{key}/metadata`（同时保持原 `PUT /api/book/{key}/tags` 向后兼容）快捷维护作者、ISBN 与标签（本机书写入 `数据/项目.json`，站内书管理员写入 `book.json`）。
+- **双模搜索（语义检索 + 精确搜索）**：`GET /api/search` 支持 `mode=semantic|exact` 与 `field=all|title|author|isbn|content`，并与 10 类标签联合筛选及严格隔离未上架书籍：
+  - **语义检索（默认）**：基于 Rust 原生 ONNX Runtime（默认本地多语言 INT8 量化模型 `intfloat/multilingual-e5-small`，384 维，支持中英文跨语语义检索）与按书分片二进制持久化增量索引（`data/vectors/<model_slug>/<book_id>.bin`），同时预留 OpenAI 兼容 `/v1/embeddings` 云端接口。
+  - **精确搜索**：支持按书名、作者、ISBN（自动归一化忽略连字符 `-`、空格及 `ISBN:` 前缀，兼容 ISBN-10 / ISBN-13）与双语正文/章节标题精确查找，返回命中字段徽章与安全高亮上下文片段并直跳对应段落。
 
 ## 快速构建与启动
 

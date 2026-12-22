@@ -1462,9 +1462,7 @@ async fn test_real_tcp_chunked_streaming_body_limit() {
     tx.write_all(headers.as_bytes()).await.unwrap();
     let chunk_data = vec![b'x'; 64 * 1024];
     let chunk_hdr = format!("{:x}\r\n", chunk_data.len());
-    // Send 9 chunks (576 KiB > 512 KiB limit) with clean flushing so the server replies 413
-    // before the client pushes extra unread bytes that can trigger TCP RST on Windows loopback.
-    for i in 0..9 {
+    for _ in 0..10 {
         if tx.write_all(chunk_hdr.as_bytes()).await.is_err() {
             break;
         }
@@ -1475,11 +1473,10 @@ async fn test_real_tcp_chunked_streaming_body_limit() {
             break;
         }
         let _ = tx.flush().await;
-        if i >= 7 {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let _ = tx.shutdown().await;
+    let _ = tx.write_all(b"0\r\n\r\n").await;
+    drop(tx);
 
     let resp = reader.await.unwrap();
     let resp_text = String::from_utf8_lossy(&resp);
@@ -1726,4 +1723,541 @@ fn test_real_local_onnx_multilingual_semantic_retrieval() {
     let s3: Vec<f32> = p_vecs.iter().map(|v| dot_product(&q3, v)).collect();
     println!("Q3 (ZH -> EN Central Bank) scores: {:?}", s3);
     assert!(s3[2] > s3[0] && s3[2] > s3[1] && s3[2] > s3[3], "Q3 scores: {:?}", s3);
+}
+#[test]
+fn test_isbn_normalization_validation_and_epub_extraction() {
+    use openbook_server::catalog::{extract_epub_isbn, normalize_isbn, validate_and_clean_isbn};
+
+    assert_eq!(normalize_isbn("978-7-100-12345-6"), "9787100123456");
+    assert_eq!(normalize_isbn("ISBN: 978 7 100 12345 6"), "9787100123456");
+    assert_eq!(normalize_isbn("urn:isbn:0-8044-2957-x"), "080442957X");
+    assert_eq!(normalize_isbn("ISBN：978-0-13-468599-1"), "9780134685991");
+
+    assert_eq!(validate_and_clean_isbn("").unwrap(), "");
+    assert_eq!(
+        validate_and_clean_isbn("ISBN: 978-7-100-12345-6").unwrap(),
+        "978-7-100-12345-6"
+    );
+    assert_eq!(
+        validate_and_clean_isbn("0-8044-2957-x").unwrap(),
+        "0-8044-2957-X"
+    );
+    assert!(validate_and_clean_isbn("978-ABC-123").is_err());
+    assert!(validate_and_clean_isbn("0X04429571").is_err());
+    assert!(validate_and_clean_isbn(&"9".repeat(40)).is_err());
+
+    assert_eq!(
+        extract_epub_isbn("urn:isbn:978-0-13-468599-1", false).as_deref(),
+        Some("978-0-13-468599-1")
+    );
+    assert_eq!(
+        extract_epub_isbn("0-8044-2957-x", false).as_deref(),
+        Some("0-8044-2957-X")
+    );
+    assert_eq!(extract_epub_isbn("urn:uuid:550e8400-e29b-41d4-a716-446655440000", false), None);
+}
+
+#[tokio::test]
+async fn test_dual_mode_exact_search_and_metadata_editing() {
+    let env = TestEnv::new();
+    env.add_local_book(
+        "精神现象学导读",
+        json!({
+            "title": "精神现象学导读",
+            "author": "黑格尔研究社",
+            "isbn": "978-7-100-12345-6",
+            "tags": ["哲学", "历史"]
+        }),
+        &[(
+            "C001",
+            json!([
+                {"id": "C001-B0001", "kind": "heading", "level": 1, "text": "Absolute Spirit Chapter"},
+                {"id": "C001-B0002", "kind": "paragraph", "text": "Dialectical negation transforms consciousness."}
+            ]),
+        )],
+        &[(
+            "V1",
+            "C001",
+            json!({
+                "C001-B0001": "绝对精神导论",
+                "C001-B0002": "辩证否定推动意识走向自我认识。"
+            }),
+        )],
+    );
+    env.add_local_book(
+        "中央银行与流动性",
+        json!({
+            "title": "中央银行与流动性",
+            "author": "Walter Bagehot",
+            "isbn": "0-8044-2957-X",
+            "tags": ["金融学", "经济学"]
+        }),
+        &[(
+            "C001",
+            json!([
+                {"id": "C001-B0001", "kind": "heading", "level": 1, "text": "Lombard Street"},
+                {"id": "C001-B0002", "kind": "paragraph", "text": "Lend freely at a high rate against good collateral."}
+            ]),
+        )],
+        &[(
+            "V1",
+            "C001",
+            json!({
+                "C001-B0001": "伦巴第街",
+                "C001-B0002": "在恐慌时期以高利率向合格抵押品充分放贷。"
+            }),
+        )],
+    );
+
+    // Public site book
+    let pub_site_src = env.add_local_book(
+        "_pub_site_src",
+        json!({"title": "站内公开译本", "author": "开放译者", "isbn": "978-7-300-54321-0", "tags": ["文学"]}),
+        &[(
+            "C001",
+            json!([{"id": "C001-B0001", "kind": "paragraph", "text": "Public site prose."}]),
+        )],
+        &[("V1", "C001", json!({"C001-B0001": "站内公开散文片段。"}))],
+    );
+    import_site_book(
+        &pub_site_src,
+        &env.books_dir,
+        &env.data_dir,
+        "pub-site-book",
+        "站内公开译本",
+        "开放译者",
+        "V1",
+        "C001",
+        1,
+        true,
+    )
+    .unwrap();
+    fs::remove_dir_all(&pub_site_src).unwrap();
+
+    // Unpublished site draft with unique secret title, author, ISBN, and content
+    let draft_src = env.add_local_book(
+        "_draft_site_src",
+        json!({"title": "机密草稿书名XYZ", "author": "秘密作者ABC", "isbn": "978-9-999-88888-7", "tags": ["密码学"]}),
+        &[(
+            "C001",
+            json!([{"id": "C001-B0001", "kind": "paragraph", "text": "HIDDEN_DRAFT_CONTENT_777"}]),
+        )],
+        &[("V1", "C001", json!({"C001-B0001": "未上架正文秘密词 HIDDEN_DRAFT_CONTENT_777"}))],
+    );
+    import_site_book(
+        &draft_src,
+        &env.books_dir,
+        &env.data_dir,
+        "secret-draft-book",
+        "机密草稿书名XYZ",
+        "秘密作者ABC",
+        "V1",
+        "C001",
+        0,
+        false,
+    )
+    .unwrap();
+    fs::remove_dir_all(&draft_src).unwrap();
+
+    set_password(&env.data_dir.join("account.json"), "dual-search-admin-2026").unwrap();
+    let state = env.state(false, None);
+    state.vector_engine.trigger_sync_all(state.all_indexable_books());
+    state.vector_engine.wait_idle();
+    let router = build_router(state);
+
+    // 1. Verify /api/books returns isbn
+    let (st, _, books_resp) = send_json(&router, Method::GET, "/api/books", loopback(), None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let books = books_resp["books"].as_array().unwrap();
+    let hegel = books.iter().find(|b| b["title"] == "精神现象学导读").unwrap();
+    let hegel_id = hegel["id"].as_str().unwrap().to_string();
+    assert_eq!(hegel["isbn"], "978-7-100-12345-6");
+
+    // 2. Invalid mode / field rejected with 400
+    let (st, _, _) = send_json(&router, Method::GET, "/api/search?mode=fuzzy&q=test", loopback(), None, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = send_json(&router, Method::GET, "/api/search?mode=exact&field=bogus&q=test", loopback(), None, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 3. Exact search by title
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=title&q=%E7%B2%BE%E7%A5%9E%E7%8E%B0%E8%B1%A1%E5%AD%A6&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["mode"], "exact");
+    assert_eq!(r["field"], "title");
+    assert_eq!(r["matched_book_ids"], json!([hegel_id]));
+    assert_eq!(r["matched_books"][0]["match_fields"], json!(["书名"]));
+    assert!(r["hits"].as_array().unwrap().is_empty());
+
+    // 4. Exact search by author (case-insensitive) + field isolation
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=author&q=walter+bagehot&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["total_books"], 1);
+    assert_eq!(r["matched_books"][0]["title"], "中央银行与流动性");
+    assert_eq!(r["matched_books"][0]["match_fields"], json!(["作者"]));
+
+    // Author query with field=title must NOT match
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=title&q=walter+bagehot&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["total_books"], 0);
+
+    // 5. Exact search by ISBN (normalized: with hyphens, without hyphens, spaces, ISBN: prefix, ISBN-10 lowercase x)
+    for q in [
+        "978-7-100-12345-6",
+        "9787100123456",
+        "978%207%20100%2012345%206",
+        "ISBN:978-7-100-12345-6",
+        "100123456",
+    ] {
+        let (st, _, r) = send_json(
+            &router,
+            Method::GET,
+            &format!("/api/search?mode=exact&field=isbn&q={}&shelf=local", q),
+            loopback(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "ISBN query failed: {}", q);
+        assert_eq!(r["matched_book_ids"], json!([hegel_id]), "query={}", q);
+        assert_eq!(r["matched_books"][0]["match_fields"], json!(["ISBN"]));
+    }
+
+    // ISBN-10 with lowercase x
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=all&q=080442957x&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["total_books"], 1);
+    assert_eq!(r["matched_books"][0]["title"], "中央银行与流动性");
+    assert_eq!(r["matched_books"][0]["match_fields"], json!(["ISBN"]));
+
+    // 6. Exact search by bilingual content (Chinese translation, English original, chapter title)
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=content&q=%E8%BE%A9%E8%AF%81%E5%90%A6%E5%AE%9A&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["total_books"], 1);
+    assert_eq!(r["hits"][0]["side"], "translation");
+    assert_eq!(r["hits"][0]["block_id"], "C001-B0002");
+
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=content&q=collateral&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["total_books"], 1);
+    assert_eq!(r["hits"][0]["side"], "original");
+
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=content&q=%E7%BB%9D%E5%AF%B9%E7%B2%BE%E7%A5%9E%E5%AF%BC%E8%AE%BA&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["hits"][0]["side"], "title");
+
+    // 7. Tag + exact search intersection
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&q=%E8%BE%A9%E8%AF%81%E5%90%A6%E5%AE%9A&tags=%E9%87%91%E8%9E%8D%E5%AD%A6&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["total_books"], 0);
+
+    // 8. Unpublished site book isolation: guest cannot find secret title, author, ISBN, or content
+    for q in [
+        "%E6%9C%BA%E5%AF%86%E8%8D%89%E7%A8%BF%E4%B9%A6%E5%90%8DXYZ",
+        "%E7%A7%98%E5%AF%86%E4%BD%9C%E8%80%85ABC",
+        "9789999888887",
+        "HIDDEN_DRAFT_CONTENT_777",
+    ] {
+        let (st, _, r) = send_json(
+            &router,
+            Method::GET,
+            &format!("/api/search?mode=exact&q={}&shelf=site", q),
+            loopback(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(r["total_books"], 0, "guest leaked draft for q={}", q);
+    }
+
+    // 9. PUT /api/book/{key}/metadata on local book + validation + PUT /tags backward compatibility
+    let (st, _, _) = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/book/{}/metadata", hegel_id),
+        loopback(),
+        None,
+        Some(json!({"isbn": "BAD-ISBN-CHARS!!"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _, upd) = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/book/{}/metadata", hegel_id),
+        loopback(),
+        None,
+        Some(json!({
+            "author": "G. W. F. 黑格尔",
+            "isbn": "978-7-100-99999-1",
+            "tags": ["哲学"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(upd["author"], "G. W. F. 黑格尔");
+    assert_eq!(upd["isbn"], "978-7-100-99999-1");
+    assert_eq!(upd["tags"], json!(["哲学"]));
+
+    // Immediately searchable by the new ISBN and author
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=isbn&q=9787100999991&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["matched_book_ids"], json!([hegel_id]));
+
+    // Legacy PUT /api/book/{key}/tags preserves author & isbn
+    let (st, _, t_upd) = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/book/{}/tags", hegel_id),
+        loopback(),
+        None,
+        Some(json!({"tags": ["历史", "哲学"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(t_upd["tags"], json!(["历史", "哲学"]));
+    let (_, _, meta_after) = send_json(
+        &router,
+        Method::GET,
+        &format!("/api/book/{}", hegel_id),
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(meta_after["author"], "G. W. F. 黑格尔");
+    assert_eq!(meta_after["isbn"], "978-7-100-99999-1");
+
+    // 10. Site metadata edit requires admin; after login admin can edit site metadata & search draft
+    let (st, _, _) = send_json(
+        &router,
+        Method::PUT,
+        "/api/book/pub-site-book/metadata",
+        loopback(),
+        None,
+        Some(json!({"isbn": "978-7-300-11111-2"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, login_hdrs, _) = send_json(
+        &router,
+        Method::POST,
+        "/api/login",
+        loopback(),
+        None,
+        Some(json!({"password": "dual-search-admin-2026"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cookie = login_hdrs
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let (st, _, site_upd) = send_json(
+        &router,
+        Method::PUT,
+        "/api/book/pub-site-book/metadata",
+        loopback(),
+        Some(&cookie),
+        Some(json!({"author": "开放书库编委会", "isbn": "978-7-300-11111-2"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(site_upd["author"], "开放书库编委会");
+    assert_eq!(site_upd["isbn"], "978-7-300-11111-2");
+
+    // Admin can exact-search unpublished draft by ISBN
+    let (st, _, r) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=isbn&q=9789999888887&shelf=site",
+        loopback(),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["matched_book_ids"], json!(["secret-draft-book"]));
+
+    // 11. Pure semantic mode explicitly returns mode="semantic" and has no exact fallback
+    let (st, _, sem) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=semantic&q=concept_alpha_philosophy&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sem["mode"], "semantic");
+    assert_eq!(sem["matched_book_ids"], json!([hegel_id]));
+}
+
+#[tokio::test]
+async fn test_upload_epub_and_zip_isbn_extraction_and_submit() {
+    let env = TestEnv::new();
+    let router = build_router(env.state(false, Some(MockRunner::new(false, None))));
+
+    // EPUB with both a UUID identifier and an ISBN identifier -> must extract ISBN cleanly
+    let container_xml = br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+    let opf_xml = br#"<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" xmlns:opf="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Effective Rust Guide</dc:title><dc:creator>Jane Systems</dc:creator><dc:identifier>urn:uuid:11111111-2222-3333-4444-555555555555</dc:identifier><dc:identifier opf:scheme="ISBN">urn:isbn:978-0-13-468599-1</dc:identifier></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+    let ch1 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 1</h1><p>Ownership guarantees memory safety.</p></body></html>"#;
+    let epub_bytes = make_zip(&[
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", opf_xml),
+        ("OEBPS/ch1.xhtml", ch1),
+    ]);
+
+    let (st, _, body) = send_req(
+        &router,
+        Method::POST,
+        "/api/library/upload/preview?filename=rust_guide.epub",
+        loopback(),
+        vec![("x-obl", "1"), ("content-type", "application/octet-stream")],
+        Body::from(epub_bytes),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let prev: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(prev["isbn"], "978-0-13-468599-1");
+
+    // Submit and verify ISBN is persisted and immediately exact-searchable
+    let (st, _, sub) = send_json(
+        &router,
+        Method::POST,
+        "/api/library/upload/submit",
+        loopback(),
+        None,
+        Some(json!({
+            "stage_id": prev["stage_id"].as_str().unwrap(),
+            "title": "Effective Rust Guide",
+            "author": "Jane Systems",
+            "isbn": prev["isbn"].as_str().unwrap(),
+            "edition": "V1",
+            "tags": ["人工智能"],
+            "rights_confirmed": false,
+            "submit_pr": false
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sub["isbn"], "978-0-13-468599-1");
+
+    let (st, _, exact) = send_json(
+        &router,
+        Method::GET,
+        "/api/search?mode=exact&field=isbn&q=9780134685991&shelf=local",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(exact["total_books"], 1);
+    assert_eq!(exact["matched_books"][0]["title"], "Effective Rust Guide");
+
+    // Standard OpenBook ZIP preserves isbn from 数据/项目.json
+    let zip_with_isbn = make_zip(&[
+        (
+            "归档测试/数据/项目.json",
+            r#"{"title":"归档带ISBN书","author":"编者","isbn":"978-7-100-09999-8","tags":["历史"]}"#.as_bytes(),
+        ),
+        (
+            "归档测试/数据/原文/C001.json",
+            r#"[{"id":"C001-B0001","kind":"paragraph","text":"Archive content."}]"#.as_bytes(),
+        ),
+    ]);
+    let (st, _, body) = send_req(
+        &router,
+        Method::POST,
+        "/api/library/upload/preview?filename=with_isbn.zip",
+        loopback(),
+        vec![("x-obl", "1"), ("content-type", "application/octet-stream")],
+        Body::from(zip_with_isbn),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let prev_zip: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(prev_zip["isbn"], "978-7-100-09999-8");
 }

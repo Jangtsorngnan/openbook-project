@@ -15,6 +15,10 @@ const offlinePending=new Set();
 
 let shelf='local';
 const selectedTags=new Set();
+const FIELD_LABELS={all:'全部',title:'书名',author:'作者',isbn:'ISBN',content:'正文'};
+const MATCH_FIELD_CLASS={'书名':'field-title','作者':'field-author','ISBN':'field-isbn','正文':'field-content'};
+let searchMode=pref('obl.searchMode')==='exact'?'exact':'semantic';
+let exactField='all';
 let searchDebounce=null, searchTicket=0, lastSearchState=null, searchPending=false;
 let indexStatus=null, statusPollTimer=null, lastIndexedCount=-1;
 let uploadStatus=null, activeStage=null, editingTagBook=null;
@@ -101,8 +105,8 @@ async function pollSearchStatus(){
     }
     // Automatically refresh active semantic search when additional books finish indexing.
     const activeQ=$('#search').value.trim();
-    if(activeQ&&prevCount>=0&&st.indexed_books>prevCount){
-      runSemanticSearch(true);
+    if(activeQ&&searchMode==='semantic'&&prevCount>=0&&st.indexed_books>prevCount){
+      runSearch(true);
     }
   }catch{}
 }
@@ -148,6 +152,57 @@ function drawTagBar(shelfBooks){
   }
 }
 
+function escapeRegex(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}
+
+function appendHighlightedText(parent, rawText, terms){
+  const text=String(rawText||'');
+  const cleanTerms=[...new Set((terms||[]).map(t=>String(t||'').trim()).filter(Boolean))].sort((a,b)=>b.length-a.length);
+  if(!cleanTerms.length){
+    parent.append(document.createTextNode(text));
+    return;
+  }
+  const re=new RegExp(cleanTerms.map(escapeRegex).join('|'),'gi');
+  let cursor=0, m;
+  while((m=re.exec(text))!==null){
+    if(m.index>cursor)parent.append(document.createTextNode(text.slice(cursor,m.index)));
+    parent.append(el('mark',m[0]));
+    cursor=m.index+m[0].length;
+    if(m[0].length===0)break;
+  }
+  if(cursor<text.length)parent.append(document.createTextNode(text.slice(cursor)));
+}
+
+function isCurrentSearchResult(query){
+  if(!lastSearchState||lastSearchState.query!==query)return false;
+  if((lastSearchState.mode||'semantic')!==searchMode)return false;
+  if(searchMode==='exact'&&(lastSearchState.field||'all')!==exactField)return false;
+  return true;
+}
+
+function syncSearchControls(){
+  const modeWrap=$('#searchModes');
+  if(modeWrap){
+    for(const btn of modeWrap.querySelectorAll('button[data-mode]')){
+      btn.setAttribute('aria-pressed',String(btn.dataset.mode===searchMode));
+    }
+  }
+  const input=$('#search');
+  if(input){
+    input.placeholder=searchMode==='exact'
+      ? '精确搜索书名、文本、作者或 ISBN…'
+      : '语义搜索（输入问题、概念或主题…）';
+  }
+  const fieldBar=$('#exactFieldBar');
+  if(fieldBar){
+    fieldBar.hidden=searchMode!=='exact';
+    for(const btn of fieldBar.querySelectorAll('button[data-field]')){
+      const active=btn.dataset.field===exactField;
+      btn.classList.toggle('active',active);
+      btn.setAttribute('aria-pressed',String(active));
+    }
+  }
+}
+
 function drawSearchResults(){
   const panel=$('#searchResults');
   const query=$('#search').value.trim();
@@ -161,29 +216,53 @@ function drawSearchResults(){
   const head=el('div',null,'sr-head');
   const left=el('div',null,'sr-head-left');
   const right=el('div',null,'sr-head-right');
+  const hasCur=isCurrentSearchResult(query);
 
-  const st=(lastSearchState&&lastSearchState.index_status)||indexStatus;
-  if(searchPending&&(!lastSearchState||lastSearchState.query!==query)){
-    left.append(el('span','正在执行语义向量检索…','sr-summary'));
-  }else if(lastSearchState&&lastSearchState.query===query){
-    const hits=lastSearchState.hits||[];
-    if(hits.length){
-      left.append(el('span','语义向量命中 '+hits.length+' 段 · 覆盖 '+lastSearchState.total_books+' 本相关书籍','sr-summary'));
-    }else if(lastSearchState.message){
-      left.append(el('span',lastSearchState.message,'sr-summary warn'));
+  if(searchMode==='exact'){
+    if(searchPending&&!hasCur){
+      left.append(el('span','正在执行精确搜索…','sr-summary'));
+    }else if(hasCur){
+      const hits=lastSearchState.hits||[];
+      const totalBooks=Number(lastSearchState.total_books||0);
+      if(totalBooks>0){
+        let summary='精确匹配 '+totalBooks+' 本书籍';
+        if(hits.length>0){
+          summary+=' · 正文命中 '+hits.length+' 处'+(lastSearchState.truncated?'（仅展示前 '+hits.length+' 条）':'');
+        }else{
+          summary+='（命中书名 / 作者 / ISBN）';
+        }
+        left.append(el('span',summary,'sr-summary'));
+      }else{
+        left.append(el('span','未在当前筛选范围精确找到与 “'+query+'” 匹配的结果','sr-summary'));
+      }
     }else{
-      left.append(el('span','未在当前筛选范围找到与 “'+query+'” 语义高度相关的段落','sr-summary'));
+      left.append(el('span','等待精确搜索…','sr-summary'));
     }
+    right.append(el('span','精确模式 · '+(FIELD_LABELS[exactField]||exactField),'sr-model-badge'));
   }else{
-    left.append(el('span','等待语义检索…','sr-summary'));
+    const st=(hasCur&&lastSearchState.index_status)||indexStatus;
+    if(searchPending&&!hasCur){
+      left.append(el('span','正在执行语义向量检索…','sr-summary'));
+    }else if(hasCur){
+      const hits=lastSearchState.hits||[];
+      if(hits.length){
+        left.append(el('span','语义向量命中 '+hits.length+' 段 · 覆盖 '+lastSearchState.total_books+' 本相关书籍','sr-summary'));
+      }else if(lastSearchState.message){
+        left.append(el('span',lastSearchState.message,'sr-summary warn'));
+      }else{
+        left.append(el('span','未在当前筛选范围找到与 “'+query+'” 语义高度相关的段落','sr-summary'));
+      }
+    }else{
+      left.append(el('span','等待语义检索…','sr-summary'));
+    }
+    if(st){
+      const badgeText=st.indexing
+        ? (st.model+' · 建库中 '+st.indexed_books+'/'+st.total_books+' 本')
+        : (st.model+' · '+st.indexed_books+'/'+st.total_books+' 本已索引');
+      right.append(el('span',badgeText,'sr-model-badge'));
+    }
   }
 
-  if(st){
-    const badgeText=st.indexing
-      ? (st.model+' · 建库中 '+st.indexed_books+'/'+st.total_books+' 本')
-      : (st.model+' · '+st.indexed_books+'/'+st.total_books+' 本已索引');
-    right.append(el('span',badgeText,'sr-model-badge'));
-  }
   const clearBtn=el('button','清空搜索','btn-link');
   clearBtn.type='button';
   clearBtn.onclick=()=>{
@@ -198,7 +277,54 @@ function drawSearchResults(){
   head.append(left,right);
   panel.append(head);
 
-  if(lastSearchState&&lastSearchState.query===query){
+  if(hasCur&&searchMode==='exact'){
+    const matchedBooks=lastSearchState.matched_books||[];
+    const hits=lastSearchState.hits||[];
+    const metaMatches=matchedBooks.filter(b=>(b.match_fields||[]).some(f=>f!=='正文'));
+    const showcaseBooks=hits.length===0?matchedBooks:metaMatches;
+    if(showcaseBooks.length){
+      const strip=el('div',null,'sr-exact-books');
+      const bookLookup=new Map(library.map(b=>[b.id,b]));
+      for(const mb of showcaseBooks.slice(0,12)){
+        const full=bookLookup.get(mb.id);
+        const startCid=full?(pref('obl.chapter.'+full.id)||full.start):'C001';
+        const link=el('a',null,'sr-exact-book');
+        link.href=url(mb.id,startCid);
+        link.append(el('strong',mb.title));
+        const metaParts=[];
+        if(mb.author)metaParts.push(mb.author);
+        if(mb.isbn)metaParts.push('ISBN '+mb.isbn);
+        if(metaParts.length)link.append(el('small',metaParts.join(' · ')));
+        for(const f of (mb.match_fields||[])){
+          link.append(el('span',f,'match-badge '+(MATCH_FIELD_CLASS[f]||'')));
+        }
+        strip.append(link);
+      }
+      panel.append(strip);
+    }
+    if(hits.length){
+      const list=el('div',null,'sr-list');
+      const sideLabel={translation:'译文',original:'原文',title:'章节标题'};
+      const terms=lastSearchState.terms||[];
+      for(const hit of hits){
+        const item=el('a',null,'hit-item');
+        item.href=url(hit.book_id,hit.chapter_id,hit.block_id);
+        const top=el('div',null,'hit-meta');
+        top.append(
+          el('strong',hit.book_title,'hit-book'),
+          el('span','·','hit-sep'),
+          el('span',hit.chapter_title,'hit-chapter'),
+          el('span',sideLabel[hit.side]||hit.side,'hit-side '+hit.side),
+          el('code',hit.block_id,'hit-id')
+        );
+        const snip=el('p',null,'hit-snippet');
+        appendHighlightedText(snip,hit.snippet,terms);
+        item.append(top,snip);
+        list.append(item);
+      }
+      panel.append(list);
+    }
+  }else if(hasCur){
     if(lastSearchState.message&&(lastSearchState.hits||[]).length>0){
       panel.append(el('p',lastSearchState.message,'sr-note'));
     }
@@ -246,13 +372,19 @@ function drawShelf(){
     return true;
   });
 
-  // When a semantic query has completed, filter & order cards strictly by vector relevance.
+  // When a search has completed, filter & order cards strictly by backend search ranking.
   const rawQuery=$('#search').value.trim();
-  if(rawQuery&&lastSearchState&&lastSearchState.query===rawQuery){
+  const matchFieldsByBook=new Map();
+  if(rawQuery&&isCurrentSearchResult(rawQuery)){
     const matched=lastSearchState.matched_book_ids||lastSearchState.book_ids||[];
     const rank=new Map(matched.map((id,idx)=>[id,idx]));
     visibleBooks=visibleBooks.filter(b=>rank.has(b.id));
     visibleBooks.sort((a,b)=>rank.get(a.id)-rank.get(b.id));
+    if(searchMode==='exact'){
+      for(const mb of (lastSearchState.matched_books||[])){
+        matchFieldsByBook.set(mb.id,mb.match_fields||[]);
+      }
+    }
   }
 
   const grid=$('#grid');
@@ -284,6 +416,18 @@ function drawShelf(){
 
     a.append(cover,el('h3',b.title));
     card.append(a,meta);
+    if(b.isbn){
+      card.append(el('div','ISBN '+b.isbn,'card-isbn'));
+    }
+    const matchedFields=matchFieldsByBook.get(b.id);
+    if(matchedFields&&matchedFields.length){
+      const mRow=el('div',null,'card-match-row');
+      mRow.append(el('span','命中：','card-match-label'));
+      for(const f of matchedFields){
+        mRow.append(el('span',f,'match-badge '+(MATCH_FIELD_CLASS[f]||'')));
+      }
+      card.append(mRow);
+    }
 
     const canEditTags=!shelfOffline&&(b.local||admin);
     const bookTags=b.tags||[];
@@ -300,9 +444,10 @@ function drawShelf(){
         tagRow.append(badge);
       }
       if(canEditTags){
-        const editBtn=el('button','标签','tag-edit-btn');
+        const editBtn=el('button','信息','tag-edit-btn');
         editBtn.type='button';
-        editBtn.setAttribute('aria-label','编辑《'+b.title+'》的标签');
+        editBtn.title='编辑作者、ISBN 与分类标签';
+        editBtn.setAttribute('aria-label','编辑《'+b.title+'》的书目信息与标签');
         editBtn.onclick=()=>openTagDialog(b);
         tagRow.append(editBtn);
       }
@@ -344,7 +489,7 @@ function drawShelf(){
   $('#empty').hidden=!!grid.childElementCount;
 }
 
-function runSemanticSearch(immediate=false){
+function runSearch(immediate=false){
   clearTimeout(searchDebounce);
   const query=$('#search').value.trim();
   if(!query){
@@ -356,12 +501,15 @@ function runSemanticSearch(immediate=false){
     return;
   }
   const curTicket=++searchTicket;
+  const reqMode=searchMode;
+  const reqField=exactField;
   searchPending=true;
   drawSearchResults();
 
   const exec=async()=>{
     try{
-      const params=new URLSearchParams({q:query,shelf});
+      const params=new URLSearchParams({q:query,mode:reqMode,shelf});
+      if(reqMode==='exact')params.set('field',reqField);
       if(selectedTags.size>0)params.set('tags',[...selectedTags].join(','));
       const data=await api('search?'+params.toString());
       if(curTicket!==searchTicket)return;
@@ -387,12 +535,12 @@ function runSemanticSearch(immediate=false){
   };
 
   if(immediate)exec();
-  else searchDebounce=setTimeout(exec,350);
+  else searchDebounce=setTimeout(exec,reqMode==='exact'?180:350);
 }
 
 function onFilterChange(){
   if($('#search').value.trim()){
-    runSemanticSearch(true);
+    runSearch(true);
   }else{
     drawShelf();
     drawSearchResults();
@@ -421,6 +569,8 @@ function readCheckedTags(container){
 function openTagDialog(book){
   editingTagBook=book;
   $('#tagDialogBook').textContent='《'+book.title+'》';
+  $('#metaAuthor').value=book.author||'';
+  $('#metaIsbn').value=book.isbn||'';
   $('#tagDialogError').textContent='';
   buildTagCheckboxes($('#tagCheckList'),book.tags);
   $('#tagDialog').showModal();
@@ -429,15 +579,19 @@ function openTagDialog(book){
 $('#tagForm').onsubmit=async e=>{
   e.preventDefault();
   if(!editingTagBook)return;
+  const author=$('#metaAuthor').value.trim();
+  const isbn=$('#metaIsbn').value.trim();
   const tags=readCheckedTags($('#tagCheckList'));
   $('#tagSaveBtn').disabled=true;
   $('#tagDialogError').textContent='';
   try{
-    const res=await api('book/'+encodeURIComponent(editingTagBook.id)+'/tags','PUT',{tags});
+    const res=await api('book/'+encodeURIComponent(editingTagBook.id)+'/metadata','PUT',{author,isbn,tags});
+    editingTagBook.author=res.author||'';
+    editingTagBook.isbn=res.isbn||'';
     editingTagBook.tags=res.tags||[];
     $('#tagDialog').close();
     onFilterChange();
-    message('已更新《'+editingTagBook.title+'》的分类标签');
+    message('已更新《'+editingTagBook.title+'》的书目信息与标签');
   }catch(err){
     $('#tagDialogError').textContent=err.message;
   }finally{
@@ -541,6 +695,7 @@ async function handleSelectedUploadFile(file){
 
     $('#upTitle').value=data.title||'';
     $('#upAuthor').value=data.author||'';
+    $('#upIsbn').value=data.isbn||'';
     $('#upEdition').value=data.edition||'V1';
     buildTagCheckboxes($('#upTagChecks'),data.tags||[]);
 
@@ -611,6 +766,7 @@ $('#uploadStep2').onsubmit=async e=>{
       stage_id:activeStage.stage_id,
       title:$('#upTitle').value.trim(),
       author:$('#upAuthor').value.trim(),
+      isbn:$('#upIsbn').value.trim(),
       edition:$('#upEdition').value.trim()||'V1',
       tags:readCheckedTags($('#upTagChecks')),
       rights_confirmed:rights,
@@ -729,8 +885,32 @@ $('#shelves').onclick=e=>{
   drawShelf();
   drawSearchResults();
 };
-$('#search').oninput=()=>runSemanticSearch(false);
-$('#search').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();runSemanticSearch(true)}};
+$('#searchModes').onclick=e=>{
+  const btn=e.target.closest('button[data-mode]');
+  if(!btn)return;
+  const nextMode=btn.dataset.mode==='exact'?'exact':'semantic';
+  if(nextMode===searchMode)return;
+  searchMode=nextMode;
+  rememberPref('obl.searchMode',searchMode);
+  lastSearchState=null;
+  syncSearchControls();
+  if($('#search').value.trim())runSearch(true);
+  else{drawShelf();drawSearchResults()}
+};
+$('#exactFieldBar').onclick=e=>{
+  const btn=e.target.closest('button[data-field]');
+  if(!btn)return;
+  const nextField=btn.dataset.field||'all';
+  if(nextField===exactField)return;
+  exactField=nextField;
+  lastSearchState=null;
+  syncSearchControls();
+  if($('#search').value.trim())runSearch(true);
+  else{drawShelf();drawSearchResults()}
+};
+$('#search').oninput=()=>runSearch(false);
+$('#search').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();runSearch(true)}};
 window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());route()};
 
+syncSearchControls();
 route();

@@ -1,4 +1,4 @@
-use crate::catalog::{normalize_tags, validate_and_normalize_tags};
+use crate::catalog::{extract_epub_isbn, normalize_tags, validate_and_clean_isbn, validate_and_normalize_tags};
 use crate::chapter::{BlockRow, blocks_of, validate_chapter};
 use crate::store::{
     ApiError, PICTURE_EXTS, RESERVED_DATA_DIRS, atomic_write_bytes, atomic_write_json,
@@ -103,6 +103,8 @@ pub struct StagedMeta {
     pub filename: String,
     pub title: String,
     pub author: String,
+    #[serde(default)]
+    pub isbn: String,
     pub edition: String,
     pub start: String,
     pub tags: Vec<String>,
@@ -121,6 +123,7 @@ pub struct UploadPreviewResponse {
     pub filename: String,
     pub title: String,
     pub author: String,
+    pub isbn: String,
     pub edition: String,
     pub start: String,
     pub tags: Vec<String>,
@@ -142,6 +145,8 @@ pub struct UploadSubmitRequest {
     #[serde(default)]
     pub author: String,
     #[serde(default)]
+    pub isbn: String,
+    #[serde(default)]
     pub edition: String,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -162,6 +167,7 @@ pub struct UploadSubmitResponse {
     pub folder: String,
     pub title: String,
     pub author: String,
+    pub isbn: String,
     pub edition: String,
     pub tags: Vec<String>,
     pub saved_locally: bool,
@@ -497,6 +503,7 @@ fn decode_text_auto(bytes: &[u8]) -> String {
 struct ConvertedBook {
     title: String,
     author: String,
+    isbn: String,
     edition: String,
     start: String,
     tags: Vec<String>,
@@ -605,6 +612,11 @@ fn parse_openbook_zip(bytes: &[u8], stem: &str) -> Result<ConvertedBook, ApiErro
         .unwrap_or("")
         .trim()
         .to_string();
+    let isbn = info
+        .get("isbn")
+        .and_then(|v| v.as_str())
+        .and_then(|s| validate_and_clean_isbn(s).ok())
+        .unwrap_or_default();
     let tags: Vec<String> = info
         .get("tags")
         .and_then(|v| v.as_array())
@@ -794,6 +806,7 @@ fn parse_openbook_zip(bytes: &[u8], stem: &str) -> Result<ConvertedBook, ApiErro
     Ok(ConvertedBook {
         title,
         author,
+        isbn,
         edition: chosen_edition,
         start,
         tags,
@@ -897,6 +910,7 @@ fn parse_txt(bytes: &[u8], stem: &str) -> Result<ConvertedBook, ApiError> {
     Ok(ConvertedBook {
         title: stem.to_string(),
         author: String::new(),
+        isbn: String::new(),
         edition: "V1".to_string(),
         start: chapters[0].0.clone(),
         tags: Vec::new(),
@@ -1111,6 +1125,7 @@ fn parse_md(bytes: &[u8], stem: &str) -> Result<ConvertedBook, ApiError> {
     Ok(ConvertedBook {
         title,
         author,
+        isbn: String::new(),
         edition: "V1".to_string(),
         start: chapters[0].0.clone(),
         tags: Vec::new(),
@@ -1383,6 +1398,8 @@ fn parse_epub(bytes: &[u8], stem: &str) -> Result<ConvertedBook, ApiError> {
 
     let mut title = String::new();
     let mut author = String::new();
+    let mut isbn = String::new();
+    let mut cur_id_marked_isbn = false;
     let mut cover_id_meta: Option<String> = None;
     let mut cover_href_prop: Option<String> = None;
     let mut manifest: HashMap<String, (String, String)> = HashMap::new(); // id -> (href, media_type)
@@ -1396,6 +1413,21 @@ fn parse_epub(bytes: &[u8], stem: &str) -> Result<ConvertedBook, ApiError> {
                 let name = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
                 if name == "title" || name == "creator" {
                     cur_meta_tag = Some(name);
+                } else if name == "identifier" {
+                    cur_meta_tag = Some(name);
+                    cur_id_marked_isbn = false;
+                    for attr in e.attributes().flatten() {
+                        let k = String::from_utf8_lossy(attr.key.local_name().as_ref())
+                            .to_ascii_lowercase();
+                        if let Ok(v) = attr.unescape_value() {
+                            let vl = v.to_ascii_lowercase();
+                            if (k == "scheme" && vl.contains("isbn"))
+                                || (k == "id" && vl.contains("isbn"))
+                            {
+                                cur_id_marked_isbn = true;
+                            }
+                        }
+                    }
                 } else if name == "meta" {
                     let mut mname = None;
                     let mut mcontent = None;
@@ -1465,6 +1497,10 @@ fn parse_epub(bytes: &[u8], stem: &str) -> Result<ConvertedBook, ApiError> {
                         title = v;
                     } else if tag == "creator" && author.is_empty() && !v.is_empty() {
                         author = v;
+                    } else if tag == "identifier" && isbn.is_empty() && !v.is_empty() {
+                        if let Some(found) = extract_epub_isbn(&v, cur_id_marked_isbn) {
+                            isbn = found;
+                        }
                     }
                 }
             }
@@ -1541,6 +1577,7 @@ fn parse_epub(bytes: &[u8], stem: &str) -> Result<ConvertedBook, ApiError> {
     Ok(ConvertedBook {
         title,
         author,
+        isbn,
         edition: "V1".to_string(),
         start: chapters[0].0.clone(),
         tags: Vec::new(),
@@ -1897,6 +1934,7 @@ fn parse_docx(bytes: &[u8], stem: &str) -> Result<ConvertedBook, ApiError> {
     Ok(ConvertedBook {
         title,
         author,
+        isbn: String::new(),
         edition: "V1".to_string(),
         start: chapters[0].0.clone(),
         tags: Vec::new(),
@@ -2083,6 +2121,7 @@ pub fn preview_upload(
         filename,
         title: converted.title,
         author: converted.author,
+        isbn: converted.isbn,
         edition: converted.edition,
         start: converted.start,
         tags: converted.tags,
@@ -2120,6 +2159,7 @@ pub fn preview_upload(
         filename: staged.filename,
         title: staged.title,
         author: staged.author,
+        isbn: staged.isbn,
         edition: staged.edition,
         start: staged.start,
         tags: staged.tags,
@@ -2392,6 +2432,7 @@ pub fn submit_upload(
 
     let folder_name = sanitize_book_folder_name(&req.title)?;
     let author = req.author.trim().chars().take(120).collect::<String>();
+    let isbn = validate_and_clean_isbn(&req.isbn)?;
     let edition = if req.edition.trim().is_empty() {
         staged.edition.clone()
     } else {
@@ -2422,6 +2463,9 @@ pub fn submit_upload(
     project.insert("title".to_string(), Value::String(folder_name.clone()));
     if !author.is_empty() {
         project.insert("author".to_string(), Value::String(author.clone()));
+    }
+    if !isbn.is_empty() {
+        project.insert("isbn".to_string(), Value::String(isbn.clone()));
     }
     project.insert("edition".to_string(), Value::String(edition.clone()));
     project.insert("start".to_string(), Value::String(staged.start.clone()));
@@ -2479,6 +2523,7 @@ pub fn submit_upload(
         folder: folder_name.clone(),
         title: folder_name,
         author,
+        isbn,
         edition,
         tags,
         saved_locally: true,

@@ -183,6 +183,8 @@ pub struct BookSummary {
     pub id: String,
     pub title: String,
     pub author: String,
+    #[serde(default)]
+    pub isbn: String,
     pub edition: String,
     pub editions: Vec<String>,
     pub public: bool,
@@ -199,6 +201,8 @@ pub struct BookMeta {
     pub id: String,
     pub title: String,
     pub author: String,
+    #[serde(default)]
+    pub isbn: String,
     pub edition: String,
     pub editions: Vec<String>,
     pub public: bool,
@@ -217,6 +221,8 @@ pub struct StoredSiteBook {
     pub id: String,
     pub title: String,
     pub author: String,
+    #[serde(default)]
+    pub isbn: String,
     pub edition: String,
     pub public: bool,
     pub start: String,
@@ -669,6 +675,12 @@ pub fn local_summary(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let isbn = info
+        .get("isbn")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let start = info
         .get("start")
         .and_then(|v| v.as_str())
@@ -687,6 +699,7 @@ pub fn local_summary(
         id: key,
         title,
         author,
+        isbn,
         edition: selected,
         editions,
         public: direct,
@@ -811,6 +824,7 @@ pub fn local_meta(
         id: info.id,
         title: info.title,
         author: info.author,
+        isbn: info.isbn,
         edition: info.edition,
         editions: info.editions,
         public: info.public,
@@ -840,6 +854,7 @@ pub fn site_meta_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookMeta
         id: stored.id.clone(),
         title: stored.title.clone(),
         author: stored.author.clone(),
+        isbn: stored.isbn.clone(),
         edition: stored.edition.clone(),
         editions: vec![stored.edition.clone()],
         public: stored.public,
@@ -859,6 +874,7 @@ pub fn site_summary_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookS
         id: stored.id.clone(),
         title: stored.title.clone(),
         author: stored.author.clone(),
+        isbn: stored.isbn.clone(),
         edition: stored.edition.clone(),
         editions: vec![stored.edition.clone()],
         public: stored.public,
@@ -1128,10 +1144,17 @@ pub fn import_site_book(
         toc[0].id.clone()
     };
 
+    let isbn = info
+        .get("isbn")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let stored = StoredSiteBook {
         id: key.to_string(),
         title: title.to_string(),
         author: author.to_string(),
+        isbn,
         edition: edition.to_string(),
         public,
         start,
@@ -1276,6 +1299,7 @@ pub fn build_offline_manifest(
         id: meta.id.clone(),
         title: meta.title.clone(),
         author: meta.author.clone(),
+        isbn: meta.isbn.clone(),
         edition: meta.edition.clone(),
         editions: meta.editions.clone(),
         public: meta.public,

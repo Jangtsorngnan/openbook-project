@@ -4,8 +4,8 @@
 
 - 新增与 Python `app/` 并行的独立 Rust（Axum + Tokio）后端目录 `rust/`，完整兼容现有阅读器、管理员登录与改稿合入、以及离线阅读清单。
 - 增加本机工作区五格式上传书本（标准 OpenBook `.zip`、`.txt`、`.md`、`.epub`、`.docx`）与独立临时目录 `gh` 自动 Fork 提 PR 能力，内含 zip-slip / 解压炸弹 / 静态 SVG 与图片魔数校验。
-- 增加 10 类预设分类标签筛选与快捷编辑，并将搜索升级为纯多语言语义向量检索（默认本地量化 ONNX `intfloat/multilingual-e5-small` + 按书分片二进制增量索引，预留 OpenAI 兼容 `/v1/embeddings` 接口）。
-- 已通过 `rust/` 全量单元与集成测试（含 Mock 向量、分片持久化、OpenAI 兼容 Mock 服务及真实 ONNX 中英跨语检索），并确认原仓 Python / Node / Skill 测试无回归。
+- 增加书目元数据（作者、ISBN，支持 EPUB `<dc:identifier>` 自动提取与书架弹窗编辑）与 10 类预设分类标签管理，并将 `GET /api/search` 升级为「语义检索 + 精确搜索（书名/文本/作者/ISBN）」双模式共存：语义模式采用本地量化 ONNX `intfloat/multilingual-e5-small` + 按书分片二进制增量索引（预留 OpenAI 兼容 `/v1/embeddings` 接口），精确模式支持 ISBN 横杠空格归一化、字段筛选与多核并行正文命中高亮跳转。
+- 已通过 `rust/` 全量 16 项单元与集成测试（含双模精确搜索、ISBN 归一化与 EPUB 提取、元数据编辑、Mock 向量、分片持久化、OpenAI 兼容 Mock 服务及真实 ONNX 中英跨语检索），并确认原仓 Python / Node / Skill 测试无回归。
 
 ## 0.1.0-dev.3
 

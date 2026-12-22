@@ -1,6 +1,9 @@
 use crate::AppState;
 use crate::auth::{LoginError, SESSION_COOKIE, SESSION_TTL_SECS};
-use crate::catalog::{preset_tags_vec, save_local_book_tags, save_site_book_tags};
+use crate::catalog::{
+    ExactSearchField, ExactSearchResponse, MetadataUpdateRequest, preset_tags_vec,
+    save_local_book_metadata, save_local_book_tags, save_site_book_metadata, save_site_book_tags,
+};
 use crate::vector::VectorSearchResponse;
 use crate::chapter::{
     EditPayload, chapter_revision, plan_contribution, validate_single_edit,
@@ -641,6 +644,7 @@ pub async fn patch_chapter_edit(
         tr.insert(body.id, body.text);
         atomic_write_json(&path, &tr)
             .map_err(|e| ApiError::internal(format!("保存译文失败：{}", e)))?;
+        st.exact_search.invalidate_book(&folder);
         if let Ok(stored) = load_site_book_stored(&folder) {
             let sum = site_summary_from_stored(&folder, &stored);
             st.vector_engine.trigger_index_book(folder, sum);
@@ -735,6 +739,7 @@ pub async fn patch_contributions_apply(
             .map_err(|e| ApiError::internal(format!("写入撤销记录失败：{}", e)))?;
         atomic_write_json(&path, &after)
             .map_err(|e| ApiError::internal(format!("写入合入译文失败：{}", e)))?;
+        st.exact_search.invalidate_book(&folder);
         if let Ok(stored) = load_site_book_stored(&folder) {
             let sum = site_summary_from_stored(&folder, &stored);
             st.vector_engine.trigger_index_book(folder, sum);
@@ -800,6 +805,7 @@ pub async fn patch_contributions_undo(
             let _ = fs::remove_file(&path);
         }
         let _ = fs::remove_file(&journal_path);
+        st.exact_search.invalidate_book(&folder);
         if let Ok(stored) = load_site_book_stored(&folder) {
             let sum = site_summary_from_stored(&folder, &stored);
             st.vector_engine.trigger_index_book(folder, sum);
@@ -879,10 +885,73 @@ pub async fn put_book_tags(
     }
 }
 
+pub async fn put_book_metadata(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<MetadataUpdateRequest>,
+) -> Response {
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _guard = st.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let admin = is_admin_req(&st, &headers);
+        let local_req = is_local_request(&st, peer, &headers);
+
+        if st.direct {
+            return Err(ApiError::forbidden("直读模式不允许修改书目信息"));
+        }
+
+        if local_req && re_local_key().is_match(&key) {
+            if let Some(root_dir) = st.workspace.as_deref() {
+                if let Some(folder) = direct_folders(root_dir, &st.app_root)
+                    .into_iter()
+                    .find(|f| direct_id(f) == key)
+                {
+                    let updated = save_local_book_metadata(&folder, &body)?;
+                    return Ok((key, updated));
+                }
+            }
+        }
+
+        if !admin {
+            return Err(ApiError::forbidden("修改站内书目信息需要管理员登录"));
+        }
+        if !re_site_key().is_match(&key) {
+            return Err(ApiError::not_found("未找到书籍"));
+        }
+        let folder = st.books_dir.join(&key);
+        let Some(canon_folder) = canonical_inside(&folder, &st.books_dir) else {
+            return Err(ApiError::not_found("未找到书籍"));
+        };
+        let updated = save_site_book_metadata(&canon_folder, &body)?;
+        Ok((key, updated))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((id, updated))) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "id": id,
+                "author": updated.author,
+                "isbn": updated.isbn,
+                "tags": updated.tags
+            })),
+        )
+            .into_response(),
+        Ok(Err(e)) => api_error_response(e),
+        Err(_) => api_error_response(ApiError::internal("保存书目信息失败")),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct SearchQuery {
     #[serde(default)]
     pub q: String,
+    pub mode: Option<String>,
+    pub field: Option<String>,
     #[serde(default)]
     pub tags: String,
     pub shelf: Option<String>,
@@ -899,6 +968,26 @@ pub async fn get_search(
     headers: HeaderMap,
     Query(query): Query<SearchQuery>,
 ) -> Response {
+    let mode = query
+        .mode
+        .as_deref()
+        .unwrap_or("semantic")
+        .trim()
+        .to_ascii_lowercase();
+    if mode != "semantic" && mode != "exact" {
+        return api_error_response(ApiError::bad_request(
+            "不支持的搜索模式，请使用 semantic 或 exact",
+        ));
+    }
+    let exact_field = if mode == "exact" {
+        match ExactSearchField::parse(query.field.as_deref()) {
+            Ok(f) => Some(f),
+            Err(e) => return api_error_response(e),
+        }
+    } else {
+        None
+    };
+
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
         let (_, candidates) = collect_visible_books(&st, peer, &headers);
@@ -912,14 +1001,28 @@ pub async fn get_search(
             .shelf
             .as_deref()
             .filter(|s| *s == "local" || *s == "site");
-        st.vector_engine
-            .search(&candidates, &query.q, &tags, shelf, query.limit)
+        if let Some(field) = exact_field {
+            let exact = st.exact_search.search(
+                &candidates,
+                &query.q,
+                field,
+                &tags,
+                shelf,
+                query.limit,
+            );
+            Ok::<Value, ApiError>(serde_json::to_value::<ExactSearchResponse>(exact).unwrap())
+        } else {
+            let sem = st
+                .vector_engine
+                .search(&candidates, &query.q, &tags, shelf, query.limit)?;
+            Ok::<Value, ApiError>(serde_json::to_value::<VectorSearchResponse>(sem).unwrap())
+        }
     })
     .await;
     match res {
-        Ok(Ok(resp)) => (StatusCode::OK, Json::<VectorSearchResponse>(resp)).into_response(),
+        Ok(Ok(val)) => (StatusCode::OK, Json(val)).into_response(),
         Ok(Err(e)) => api_error_response(e),
-        Err(_) => api_error_response(ApiError::internal("语义向量检索失败")),
+        Err(_) => api_error_response(ApiError::internal("搜索服务执行失败")),
     }
 }
 
@@ -1060,6 +1163,7 @@ pub async fn post_upload_submit(
         Ok(Ok(resp)) => {
             // Trigger incremental background vectorization for the newly uploaded book.
             let new_folder = ws_for_vec.join(&resp.folder);
+            state.exact_search.invalidate_book(&new_folder);
             if let Ok(Some(sum)) = local_summary(&new_folder, None, false) {
                 state.vector_engine.trigger_index_book(new_folder, sum);
             }

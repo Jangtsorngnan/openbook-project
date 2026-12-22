@@ -304,10 +304,10 @@ async fn main() {
                 command_runner: None,
                 embedder: None,
             });
-            // Kick off instant shard loading + incremental background vectorization.
-            state
-                .vector_engine
-                .trigger_sync_all(state.all_indexable_books());
+            // Kick off instant shard loading + incremental background vectorization and exact cache warm-up.
+            let all_books = state.all_indexable_books();
+            state.vector_engine.trigger_sync_all(all_books.clone());
+            state.exact_search.trigger_warm(all_books);
             let router = build_router(state);
 
             let bind_str = if host.contains(':') && !host.starts_with('[') {
