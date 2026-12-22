@@ -45,10 +45,5 @@ Windows 安装 Python 3.11 或更高版本，解压后双击「启动.bat」。�
 <p align="center">
   <a href="https://github.com/Jangtsorngnan"><img src="docs/owner-profile.svg" width="136" alt="Jangtsorngnan"></a>
   <img src="docs/along-profile.svg" width="136" alt="ChatGPT 阿龙">
-</p>
-
-<p align="center"><strong>贡献者</strong></p>
-
-<p align="center">
-  <a href="https://github.com/Virginids-Cavendish"><img src="https://avatars.githubusercontent.com/u/246453769?v=4" width="64" alt="Virginids-Cavendish"><br><sub>Virginids-Cavendish</sub></a>
+  <a href="https://github.com/Virginids-Cavendish"><img src="docs/contributor-profile.svg" width="136" alt="Virginids-Cavendish"></a>
 </p>
