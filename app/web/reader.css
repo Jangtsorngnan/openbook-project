@@ -123,6 +123,16 @@
   .blk-figure[tabindex] :is(canvas,img){display:block;margin:auto;max-height:76vh;object-fit:contain}
   .blk-figure.has-draft :is(img,.fig-missing),.mode-en .blk-figure.has-draft canvas{display:none}
   .mode-en .blk-figure.has-draft :is(img,.fig-missing){display:block}
+  .blk-figure .figure-actions{display:none;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:10px;font:12px/1.5 var(--ui)}
+  .blk-figure.focus .figure-actions{display:flex}
+  .figure-actions button{border:1px solid var(--line);background:var(--paper);color:var(--muted);border-radius:5px;padding:5px 9px;cursor:pointer}
+  .figure-actions button[hidden]{display:none}
+  .figure-actions button:hover{color:var(--ink);border-color:var(--line-strong)}
+  .blk-figure.is-removed :is(img,canvas,.fig-missing){display:none}
+  .fig-removed{font:12px/1.5 var(--ui);color:var(--muted);border:1px dashed var(--line);border-radius:6px;padding:10px}
+  .fig-removed[hidden],.mode-en .fig-removed,.mode-en .blk-figure.focus .figure-actions{display:none}
+  .mode-en .blk-figure.is-removed :is(img,.fig-missing){display:block}
+  @media (max-width:900px){body:has(#lock[aria-pressed="true"]) .blk-figure.focus .figure-actions{display:none}}
   .blk-figure.focus{background:#edf1ea;box-shadow:0 0 0 7px #edf1ea}
   .mode-en .blk-figure.focus{background:#edf2f4;box-shadow:0 0 0 7px #edf2f4}
   .blk-figure.focus::after{content:'';position:absolute;inset:0 auto 0 -5px;width:2px;background:var(--cur);border-radius:2px}

@@ -377,7 +377,7 @@ const Reader=(() => {
       applyMode();renderTopbar();renderToc();renderChapter(ch);
     });
     if(view==='desk'){
-      if(focus&&blockEl(focus))setFocus(focus,{instant:true});else pickCenterBlock();
+      if(focus&&blockEl(focus)?.classList.contains('blk'))setFocus(focus,{instant:true});else pickCenterBlock();
       syncWorkspaceScroll();
     }else{
       readingPositionReady=true;
@@ -634,7 +634,7 @@ const Reader=(() => {
       check();
       const {makeWord}=await import($('#exportWord').dataset.offlineModule);
       const edits=new Map(readDrafts().map(d=>[JSON.stringify([d.chapter,d.id]),d]));
-      const images=new Map((await figureDraftsFor(series)).map(d=>[JSON.stringify([d.chapter,d.id,d.original]),d.file]));
+      const images=new Map((await figureDraftsFor(series)).map(d=>[JSON.stringify([d.chapter,d.id,d.original]),d]));
       const chapters=[];
       for(const ch of state.chapters){
         check();
@@ -644,7 +644,9 @@ const Reader=(() => {
           const d=edits.get(JSON.stringify([ch.code,b.id]));
           const saved=b.versions?.[state.target]??b.translated??'';
           if(d&&d.previous!==undefined&&d.previous!==saved&&d.text!==saved)throw Error('底本有变化，请核对 '+b.id);
-          return {...b,translated:ch.workMap?.[b.id]??d?.text??saved};
+          const removed=b.kind==='figure'&&images.get(JSON.stringify([ch.code,b.id,b.image||'']))?.removed;
+          const translated=ch.workMap?.[b.id]??d?.text??saved;
+          return {...b,...(removed?{kind:'caption'}:{}),translated:removed?(translated||b.text||''):translated};
         });
         chapters.push({code:ch.code,blocks});
       }
@@ -652,7 +654,7 @@ const Reader=(() => {
       progress.textContent='排版中…';
       const image=async(ch,b)=>{
         check();
-        let blob=images.get(JSON.stringify([ch.code,b.id,b.image||'']));
+        let blob=images.get(JSON.stringify([ch.code,b.id,b.image||'']))?.file;
         if(!blob){
           if(!b.image)throw Error('缺少插图 '+b.id);
           const resp=await fetch('/api/book/'+book.id+'/image/'+encodeURIComponent(b.image));
@@ -697,10 +699,11 @@ const Reader=(() => {
       }
       if(state.book!==book||draftKey()!==series)return;
       if(!changes.length&&!figures.length)return toast('暂无修改');
-      const bytes=figures.reduce((total,item)=>total+item.file.size,0);
+      const bytes=figures.reduce((total,item)=>total+(item.file?.size||0),0);
       if(bytes>8*1024*1024)throw Error('替换图合计超过 8 MiB，请减少图片后重试');
       const images=[];
-      for(const {chapter,id,original,file} of figures){
+      for(const {chapter,id,original,file,removed} of figures){
+        if(removed){images.push({chapter,id,original,action:'delete'});continue}
         const data=new Uint8Array(await file.arrayBuffer());
         let binary='';
         for(let offset=0;offset<data.length;offset+=0x8000)binary+=String.fromCharCode(...data.subarray(offset,offset+0x8000));
@@ -1133,6 +1136,7 @@ const Reader=(() => {
         if(!cursor)return;
         const [,chapter,id,original]=cursor.key;
         if(cursor.value instanceof Blob)items.push({chapter,id,original,file:cursor.value});
+        else if(cursor.value?.removed===true)items.push({chapter,id,original,removed:true});
         cursor.continue();
       };
       tx.oncomplete=()=>resolve(items);
@@ -1160,48 +1164,106 @@ const Reader=(() => {
     const editable = () => active && !asReader() && !protectedText() &&
       state.primary!=='en' && content.contains(fig);
     fig.tabIndex = 0;
-    let revision = 0;
+    fig.setAttribute('aria-label', b.text||'插图');
+    let revision = 0, clipboardRequest=0;
+    const toolbar=document.createElement('div');
+    toolbar.className='figure-actions';
+    const makeAction=(label,fn)=>{
+      const btn=document.createElement('button');
+      btn.type='button';btn.textContent=label;
+      btn.addEventListener('click',e=>{e.stopPropagation();fn()});
+      toolbar.append(btn);return btn;
+    };
+    const input=document.createElement('input');
+    input.type='file';input.accept='image/*';input.hidden=true;
+    let needsFileClick=false;
+    const replacement=makeAction('替换',()=>{
+      if(!editable())return;
+      if(needsFileClick){openFile();return}
+      replaceFromClipboard();
+    });
+    const remove=makeAction('删除此图片',()=>replace({removed:true}));
+    const restore=makeAction('恢复原图',()=>replace(null));
+    const empty=document.createElement('div');
+    empty.className='fig-removed';empty.textContent='图片已删除';empty.hidden=true;
+    fig.append(empty,toolbar,input);
     const focus = () => {
       state.suppressAutoFocusUntil = performance.now()+400;
       fig.focus({preventScroll:true});
-      setFocus(b.id,{instant:true});
+      setFocus(b.id,{instant:true,explicitFigure:true});
       syncWorkspaceScroll();
     };
-    function show(canvas) {
+    function show(canvas,removed=false) {
       fig.querySelector('canvas')?.remove();
       if(canvas)fig.prepend(canvas);
       fig.classList.toggle('has-draft',!!canvas);
+      fig.classList.toggle('is-removed',removed);
+      empty.hidden=!removed;
+      needsFileClick=false;replacement.textContent='替换';
+      remove.hidden=removed;
+      restore.hidden=!canvas&&!removed;
       positionToggleForFocus();
       syncWorkspaceScroll();
     }
-    async function replace(file) {
+    restore.hidden=true;
+    async function replace(value) {
       if(!editable())return;
       focus();
       const ticket=++revision;
+      const removed=value?.removed===true;
       let canvas;
-      if(file){
-        try{canvas=await previewImage(file,b.text||b.id)}
+      if(value&&!removed){
+        try{canvas=await previewImage(value,b.text||b.id)}
         catch{toast('无法读取这张图片',true);return}
       }
       if(ticket!==revision||!editable())return;
-      try { await imageDraft(key,file?'put':'delete',file) }
+      try { await imageDraft(key,value?'put':'delete',value) }
       catch { toast('图片未保存，请检查浏览器存储空间',true);return }
-      if(ticket===revision&&fig.isConnected)show(canvas);
+      if(ticket===revision&&fig.isConnected)show(canvas,removed);
     }
-    imageDraft(key,'get').then(async file=>{
-      if(!file||revision||!fig.isConnected)return;
-      const canvas=await previewImage(file,b.text||b.id);
-      if(!revision&&fig.isConnected)show(canvas);
+    function openFile(){
+      needsFileClick=false;replacement.textContent='替换';
+      input.value='';input.click();
+    }
+    async function replaceFromClipboard(){
+      if(!editable())return;
+      focus();
+      const ticket=revision,request=++clipboardRequest;
+      let blob;
+      try{
+        const items=await navigator.clipboard.read();
+        for(const item of items){
+          const type=item.types.find(t=>/^image\/(png|jpe?g|webp|gif|bmp|avif)$/i.test(t));
+          if(type){blob=await item.getType(type);break}
+        }
+      }catch{/* 无权限、不支持或无图片时使用文件选择 */}
+      if(request!==clipboardRequest||ticket!==revision||!editable()||state.focusId!==b.id)return;
+      if(blob){await replace(blob);return}
+      // Some browsers consume the click while showing a clipboard permission prompt.
+      if(navigator.userActivation?.isActive===false){
+        needsFileClick=true;replacement.textContent='选择文件';return;
+      }
+      openFile();
+    }
+    input.addEventListener('change',()=>{if(input.files?.length&&state.focusId===b.id)replace(input.files[0])});
+    imageDraft(key,'get').then(async value=>{
+      if(!value||revision||!fig.isConnected)return;
+      const removed=value?.removed===true;
+      const canvas=removed?null:await previewImage(value,b.text||b.id);
+      if(!revision&&fig.isConnected)show(canvas,removed);
     }).catch(()=>{if(fig.isConnected)toast('无法读取个人插图',true)});
 
-    fig.addEventListener('click',focus);
+    fig.addEventListener('click',e=>{if(!e.target.closest('.figure-actions,input'))focus()});
+    fig.addEventListener('keydown',e=>{
+      if(e.target===fig&&(e.key==='Enter'||e.key===' ')){e.preventDefault();focus()}
+    });
     fig.addEventListener('paste',e=>{
       if(!editable()||state.focusId!==b.id)return;
       const file=Array.from(e.clipboardData?.files||[]).find(f=>f.type.startsWith('image/'));
       if(file){e.preventDefault();replace(file)}
     });
     fig.addEventListener('contextmenu',e=>{
-      if(!editable()||!fig.classList.contains('has-draft'))return;
+      if(!editable()||!fig.matches('.has-draft,.is-removed'))return;
       e.preventDefault();
       replace(null);
     });
@@ -1628,6 +1690,7 @@ const Reader=(() => {
 
   function setFocus(id, opts = {}) {
     if (!state.current || !state.blockById.has(id)) return;
+    if (state.blockById.get(id)?.kind==='figure'&&!opts.explicitFigure)return;
     if (state.focusId === id) {
       if (opts.scrollPage) scrollPageToBlock(blockEl(id), opts.focusPage);
       positionToggleForFocus();
@@ -1684,7 +1747,7 @@ const Reader=(() => {
     if(asReader()||!active)return;
     if (trackingPane) return;
     if (!state.current) return;
-    const blks = content.querySelectorAll('.blk,.blk-figure');
+    const blks = content.querySelectorAll('.blk');
     if (!blks.length) return;
     const wr = readerWrap.getBoundingClientRect();
     const mid = wr.top + wr.height / 2;
@@ -1772,6 +1835,7 @@ const Reader=(() => {
       if (restore && restore.id && ch.blocks.some(b => b.id === restore.id)) {
         readerWrap.scrollTop = restore.scrollTop || 0;
         const el = blockEl(restore.id);
+        if(el?.classList.contains('blk-figure')){pickCenterBlock();markFocusDirty();return}
         if (el) {
           const wr = readerWrap.getBoundingClientRect();
           const r = el.getBoundingClientRect();
@@ -1865,7 +1929,7 @@ const Reader=(() => {
   });
   content.addEventListener('focusin', e => {
     const blk = e.target.closest?.('.blk,.blk-figure');
-    if (blk && blk.dataset.id && state.focusId !== blk.dataset.id) setFocus(blk.dataset.id, { instant: true, wsScroll: true });
+    if (blk && blk.dataset.id && state.focusId !== blk.dataset.id) setFocus(blk.dataset.id, { instant: true, wsScroll: true, explicitFigure:blk.classList.contains('blk-figure') });
   });
   content.addEventListener('dragstart', e => e.preventDefault());
   content.addEventListener('load', () => positionToggleForFocus(), true);
@@ -1967,7 +2031,7 @@ const Reader=(() => {
     if(row.classList.contains('ws-figure')){
       const fig=blockEl(row.dataset.id);
       fig.focus({preventScroll:true});
-      setFocus(row.dataset.id,{scrollPage:true,wsScroll:false});
+      setFocus(row.dataset.id,{scrollPage:true,wsScroll:false,explicitFigure:true});
       return;
     }
     if (row.dataset.id === state.focusId) return;

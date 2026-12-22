@@ -115,13 +115,21 @@ pub fn run(data:&Path,bundle:&Path)->Result<(Value,u8),String>{
             if !used.insert((cid,sid)){return Err(format!("条目重复：{cid}/{sid}"));}
             let mut entry=json!({"chapter":cid,"id":sid,"kind":if image{"image"}else{"text"}});
             if image{
-                let original=field(item,"original",255,true)?;let encoded=field(item,"data",(MAX_IMAGES+2)/3*4,false)?;
-                let mime=field(item,"mime",32,true)?.to_lowercase().replace("image/jpg","image/jpeg");
-                let raw=base64(encoded).ok_or_else(||format!("插图编码无效：{cid}/{sid}"))?;
-                total+=raw.len();if total>MAX_IMAGES{return Err("替换图合计超过 8 MiB".into());}
-                let actual=bitmap(&raw).filter(|t|mime.is_empty()||*t==mime).ok_or_else(||format!("插图类型无效：{cid}/{sid}"))?;
-                entry["previous"]=json!(original);entry["mime"]=json!(actual);entry["size"]=json!(raw.len());
-                entry["compatible"]=json!(matches!(actual,"image/png"|"image/jpeg"|"image/gif"|"image/webp"));
+                let original=field(item,"original",255,true)?;
+                entry["previous"]=json!(original);
+                let action=item.get("action").map(|v|v.as_str().ok_or("插图操作无效")).transpose()?.unwrap_or("replace");
+                if action=="delete"{
+                    if item.get("data").is_some()||item.get("mime").is_some(){return Err("删除插图不能同时携带替换图".into());}
+                    entry["action"]=json!("delete");
+                }else if action=="replace"{
+                    let encoded=field(item,"data",(MAX_IMAGES+2)/3*4,false)?;
+                    let mime=field(item,"mime",32,true)?.to_lowercase().replace("image/jpg","image/jpeg");
+                    let raw=base64(encoded).ok_or_else(||format!("插图编码无效：{cid}/{sid}"))?;
+                    total+=raw.len();if total>MAX_IMAGES{return Err("替换图合计超过 8 MiB".into());}
+                    let actual=bitmap(&raw).filter(|t|mime.is_empty()||*t==mime).ok_or_else(||format!("插图类型无效：{cid}/{sid}"))?;
+                    entry["mime"]=json!(actual);entry["size"]=json!(raw.len());
+                    entry["compatible"]=json!(matches!(actual,"image/png"|"image/jpeg"|"image/gif"|"image/webp"));
+                }else{return Err("插图操作无效".into());}
             }else{
                 entry["previous"]=json!(field(item,"previous",100000,true)?);
                 entry["proposed"]=json!(field(item,"text",100000,true)?);
@@ -148,6 +156,7 @@ pub fn run(data:&Path,bundle:&Path)->Result<(Value,u8),String>{
             if image{
                 entry["current"]=row.get("image").cloned().unwrap_or(json!(""));
                 if entry["previous"]!=entry["current"]{status(&mut entry,"conflict","底本插图已变化");}
+                else if entry["action"]=="delete"{status(&mut entry,"review","需人工审核删除插图，原图不自动修改");}
                 else if entry["compatible"]!=true{status(&mut entry,"preview_only","当前站内插图不支持此格式，请先转为 PNG、JPEG、WebP 或 GIF");}
                 else{status(&mut entry,"review","需人工查看替换图");}
             }else{
@@ -184,6 +193,10 @@ mod tests{
         let (report,code)=run(data,&bundle).unwrap();assert_eq!(code,0);assert_eq!(report["items"][0]["status"],"ready");assert_eq!(report["items"][1]["status"],"review");
         assert_eq!(fs::read(&translation).unwrap(),old);
         let valid=read(&bundle,None).unwrap();
+        let mut deletion=valid.clone();deletion["images"][0]=json!({"chapter":"C001","id":"f","original":"x.png","action":"delete"});
+        write_bundle(&bundle,&deletion);let (r,c)=run(data,&bundle).unwrap();assert_eq!(c,0);assert_eq!(r["items"][1]["status"],"review");assert_eq!(r["items"][1]["action"],"delete");
+        deletion["images"][0]["original"]=json!("other.png");write_bundle(&bundle,&deletion);let (r,c)=run(data,&bundle).unwrap();assert_eq!(c,2);assert_eq!(r["items"][1]["status"],"conflict");
+        deletion["images"][0]["data"]=json!("iVBORw0KGgo=");write_bundle(&bundle,&deletion);assert!(run(data,&bundle).is_err());
         let mut next=valid.clone();next["changes"][0]["previous"]=json!("旧底本[^1]");
         write_bundle(&bundle,&next);let (r,c)=run(data,&bundle).unwrap();assert_eq!(c,2);assert_eq!(r["items"][0]["status"],"conflict");assert_eq!(r["items"][0]["current"],"旧[^1]");
         let mut next=valid.clone();next["format"]=json!("open-book-library/revisions/1");next["changes"][0]["text"]=json!("丢注码");

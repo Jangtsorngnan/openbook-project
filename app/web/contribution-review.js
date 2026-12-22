@@ -31,7 +31,7 @@ const ContributionReview = (() => {
     picker.type='file';
     picker.accept='.json,application/json';
     picker.setAttribute('aria-label','选择改稿包');
-    const status = element('p','一次只合入本章选中的文字。替换图和其他章节可用全包预检命令单独核对。');
+    const status = element('p','一次只合入本章选中的文字。插图改动和其他章节可用全包预检命令单独核对。');
     status.setAttribute('aria-live','polite');
     const list = element('div');
     list.className='contribution-list';
@@ -107,7 +107,7 @@ const ContributionReview = (() => {
         }
         list.replaceChildren(fragment);
         status.textContent='本章 '+edits.length+' 项，其他章 '+(p.changes.length-edits.length)
-          +' 项，替换图 '+(Array.isArray(p.images)?p.images.length:0)+' 项。仅勾选需要合入的本章文字。';
+          +' 项，插图改动 '+(Array.isArray(p.images)?p.images.length:0)+' 项。仅勾选需要合入的本章文字。';
         updateButtons();
       }catch(err){
         if(id!==ticket||!ready())return;

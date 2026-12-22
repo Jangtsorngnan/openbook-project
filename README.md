@@ -9,7 +9,7 @@
   · <a href="TODO.md">进度</a>
 </p>
 
-[预览版 0.2.0-dev.7](https://github.com/Jangtsorngnan/openbook-project/tree/v0.2.0-dev.7) · 工作台「··· → 导出 Word」可保存译本或双语对照。
+[当前开发版 0.2.0-dev.8](https://github.com/Jangtsorngnan/openbook-project/tree/main) · [已发布预览版](https://github.com/Jangtsorngnan/openbook-project/tree/v0.2.0-dev.7) · 工作台「··· → 导出 Word」可保存译本或双语对照。
 
 ## 界面预览
 
