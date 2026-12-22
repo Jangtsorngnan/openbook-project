@@ -70,4 +70,4 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
    flutter build ios --release --no-codesign
    ```
 2. 使用 Xcode 打开 `mobile/ios/Runner.xcworkspace`，在 `Signing & Capabilities` 中选择你的 Apple 开发者团队签名，即可真机运行或导出 `.ipa`。
-3. 也可在 GitHub 仓库的 **Actions → Build OpenBook Mobile (Android & iOS)** 手动触发 `.github/workflows/build-mobile.yml`，同时产出 Android APK 与无签名 iOS `.ipa` 归档。
+3. GitHub 主分支的移动端改动自动构建无签名 iOS IPA；也可在 **Actions → Build OpenBook Mobile (Android & iOS)** 手动触发，同时构建 Android APK。iOS 下载后必须使用自己的 Apple 开发签名（如 Xcode 或 AltStore）安装；IPA 未签名，不能直接在 iPhone 上点开安装。
