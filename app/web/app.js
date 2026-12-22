@@ -120,6 +120,12 @@ function searchShelf(){
     }catch{/* Local matches stay available when the index is offline. */}
   },350);
 }
+function bookRank(book,query){
+  const title=normalizeTerm(book.title),author=normalizeTerm(book.author);
+  if(title===query)return 0;
+  if(title.includes(query)||author.includes(query))return 1;
+  return 2;
+}
 function drawShelf(){
   const hasLocal=library.some(b=>b.local),hasSite=library.some(b=>!b.local);
   if(!hasLocal)shelf='site';else if(!hasSite)shelf='local';
@@ -128,7 +134,8 @@ function drawShelf(){
   const books=library.filter(book=>!!book.local===(shelf==='local'));
   const query=normalizeTerm($('#search').value),grid=$('#grid');
   grid.replaceChildren();
-  const results=query?books.filter(book=>matchesBook(book,query)):books;
+  const results=query?books.filter(book=>matchesBook(book,query))
+    .sort((a,b)=>bookRank(a,query)-bookRank(b,query)):books;
   if(query && shelf==='site'){
     for(const id of semanticIds){
       const book=books.find(b=>b.id===id&&b.public);
