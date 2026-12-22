@@ -295,7 +295,6 @@ fn discovery_fields(info: &Map<String, Value>) -> (Vec<String>, String) {
             }).collect();
             if !tag.is_empty() && seen.insert(key) {
                 tags.push(tag);
-                if tags.len() == 12 { break; }
             }
         }
     }

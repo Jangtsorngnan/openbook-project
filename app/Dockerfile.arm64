@@ -1,0 +1,55 @@
+# Multi-stage Linux ARM64 (aarch64) / x86_64 Rust build for OpenBook Project.
+# Build context is `app/` (same as app/Dockerfile):
+#
+#   # Ultra-lean default build (no ONNX runtime, exact search only, ~7-20 MiB RAM):
+#   docker buildx build --platform linux/arm64 -f app/Dockerfile.arm64 -t openbook-server:arm64 app
+#
+#   # Optional local semantic query build (for pre-built shards + --query-only-vector):
+#   docker buildx build --platform linux/arm64 --build-arg CARGO_FEATURES=semantic-local \
+#     -f app/Dockerfile.arm64 -t openbook-server:arm64-semantic app
+
+FROM rust:1-bookworm AS builder
+
+ARG CARGO_FEATURES=""
+ARG CARGO_BUILD_JOBS=3
+
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config libssl-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY web ./web
+COPY demo ./demo
+
+RUN mkdir -p /build/out-libs && \
+    if [ -n "$CARGO_FEATURES" ]; then \
+      CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" cargo build --locked --release --features "$CARGO_FEATURES"; \
+    else \
+      CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" cargo build --locked --release --no-default-features; \
+    fi && \
+    find /build/target/release -maxdepth 1 -name 'libonnxruntime*' -exec cp -a {} /build/out-libs/ \;
+
+FROM debian:bookworm-slim AS runtime
+
+WORKDIR /opt/obl
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates libstdc++6 libssl3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home reader \
+    && mkdir -p /opt/obl/data \
+    && chown -R reader:reader /opt/obl
+
+COPY --from=builder /build/target/release/openbook-server /opt/obl/openbook-server
+COPY --from=builder /build/out-libs/ /opt/obl/
+COPY --from=builder /build/web /opt/obl/web
+COPY --from=builder /build/demo /opt/obl/demo
+
+ENV LD_LIBRARY_PATH=/opt/obl
+ENV OBL_DATA=/opt/obl/data
+USER reader
+EXPOSE 8787
+
+ENTRYPOINT ["/opt/obl/openbook-server"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "8787", "--site-only", "--web-dir", "/opt/obl/web"]

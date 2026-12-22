@@ -1,0 +1,17 @@
+{
+  "bookFolder": "山谷来信",
+  "files": [
+    {
+      "asset": "assets/demo/project.json",
+      "target": "数据/项目.json"
+    },
+    {
+      "asset": "assets/demo/source_C001.json",
+      "target": "数据/原文/C001.json"
+    },
+    {
+      "asset": "assets/demo/v1_C001.json",
+      "target": "数据/V1/C001.json"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+name: openbook_mobile
+description: "OpenBook 跨平台本地双语阅读器（支持 Git 书库拉取、10 类标签、离线精确搜索与软件墨水屏模式）"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+  archive: ^4.0.7
+  flutter_svg: ^2.3.0
+  http: ^1.6.0
+  path: ^1.9.1
+  path_provider: ^2.1.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/demo/manifest.json
+    - assets/demo/project.json
+    - assets/demo/source_C001.json
+    - assets/demo/v1_C001.json

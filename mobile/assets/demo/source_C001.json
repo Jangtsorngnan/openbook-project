@@ -1,0 +1,23 @@
+[
+  {
+    "id": "C001-B0001",
+    "kind": "heading",
+    "level": 1,
+    "text": "A Letter from the Valley"
+  },
+  {
+    "id": "C001-B0002",
+    "kind": "paragraph",
+    "text": "We reached the inn well after dark. The last train had gone, and no one was waiting at the station."
+  },
+  {
+    "id": "C001-B0003",
+    "kind": "paragraph",
+    "text": "A light rain began to fall, and the windows slowly misted over. By morning the whole valley was white."
+  },
+  {
+    "id": "C001-B0004",
+    "kind": "paragraph",
+    "text": "Someone downstairs was playing the piano. The same four notes drifted up to my room, over and over."
+  }
+]

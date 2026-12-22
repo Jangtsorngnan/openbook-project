@@ -12,6 +12,32 @@ const offlineRefreshing=new Map();
 const offlinePending=new Set();
 function pref(key){try{return localStorage.getItem(key)}catch{return null}}
 function rememberPref(key,value){try{localStorage.setItem(key,value)}catch{}}
+let einkMode=pref('obl.eink')==='1';
+let einkPaginate=pref('obl.einkPaginate')!=='0';
+function applyEinkMode(){
+  document.documentElement.classList.toggle('eink-mode',einkMode);
+  document.documentElement.classList.toggle('eink-paginated',einkMode&&einkPaginate);
+  for(const id of ['#einkToggleShelf','#einkToggleReader']){
+    const btn=$(id);
+    if(!btn)continue;
+    btn.setAttribute('aria-pressed',String(einkMode));
+    btn.textContent=einkMode?'墨水屏 · 开':'墨水屏';
+  }
+  if(typeof Reader!=='undefined'&&typeof Reader.syncEink==='function'){
+    Reader.syncEink(einkMode,einkPaginate);
+  }
+}
+function toggleEinkMode(){
+  einkMode=!einkMode;
+  rememberPref('obl.eink',einkMode?'1':'0');
+  applyEinkMode();
+  message(einkMode?'已开启软件墨水屏模式':'已退出软件墨水屏模式');
+}
+function toggleEinkPagination(){
+  einkPaginate=!einkPaginate;
+  rememberPref('obl.einkPaginate',einkPaginate?'1':'0');
+  applyEinkMode();
+}
 
 const url=(b,c)=>'#/read/'+b+'/'+c;
 function message(text){
@@ -50,7 +76,7 @@ const privateKey=book=>'obl.privateTags.'+JSON.stringify([!!book.local,book.id])
 function privateTags(book){
   try{
     const tags=JSON.parse(pref(privateKey(book))||'[]');
-    return Array.isArray(tags)?tags.filter(tag=>typeof tag==='string').slice(0,12):[];
+    return Array.isArray(tags)?tags.filter(tag=>typeof tag==='string').slice(0,100):[];
   }catch{return []}
 }
 const relatedTerms = [
@@ -236,6 +262,10 @@ $('#shelves').onclick=e=>{
   shelf=e.target.dataset.shelf;$('#search').value='';searchShelf();
 };
 $('#search').oninput=searchShelf;
+$('#einkToggleShelf')?.addEventListener('click',toggleEinkMode);
+$('#einkToggleReader')?.addEventListener('click',toggleEinkMode);
+$('#einkScrollToggle')?.addEventListener('click',toggleEinkPagination);
 window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());route()};
 
+applyEinkMode();
 route();
