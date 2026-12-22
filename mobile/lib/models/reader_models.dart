@@ -1,0 +1,335 @@
+import 'book_models.dart';
+
+enum ReadingMode {
+  translation,
+  original,
+  bilingual,
+}
+
+enum SearchMode {
+  exact,
+  semantic,
+}
+
+enum ExactSearchField {
+  all,
+  title,
+  author,
+  isbn,
+  content,
+}
+
+class ReadingProgress {
+  const ReadingProgress({
+    required this.bookId,
+    required this.chapterId,
+    this.edition = '',
+    this.pageIndex = 0,
+    this.scrollOffset = 0.0,
+    this.blockId,
+    required this.updatedAt,
+  });
+
+  final String bookId;
+  final String chapterId;
+  final String edition;
+  final int pageIndex;
+  final double scrollOffset;
+  final String? blockId;
+  final DateTime updatedAt;
+
+  ReadingProgress copyWith({
+    String? chapterId,
+    String? edition,
+    int? pageIndex,
+    double? scrollOffset,
+    String? blockId,
+    DateTime? updatedAt,
+  }) {
+    return ReadingProgress(
+      bookId: bookId,
+      chapterId: chapterId ?? this.chapterId,
+      edition: edition ?? this.edition,
+      pageIndex: pageIndex ?? this.pageIndex,
+      scrollOffset: scrollOffset ?? this.scrollOffset,
+      blockId: blockId ?? this.blockId,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'bookId': bookId,
+        'chapterId': chapterId,
+        'edition': edition,
+        'pageIndex': pageIndex,
+        'scrollOffset': scrollOffset,
+        'blockId': blockId,
+        'updatedAt': updatedAt.toIso8601String(),
+      };
+
+  factory ReadingProgress.fromJson(Map<String, dynamic> json) {
+    return ReadingProgress(
+      bookId: (json['bookId'] ?? '').toString(),
+      chapterId: (json['chapterId'] ?? '').toString(),
+      edition: (json['edition'] ?? '').toString(),
+      pageIndex: (json['pageIndex'] as num?)?.toInt() ?? 0,
+      scrollOffset: (json['scrollOffset'] as num?)?.toDouble() ?? 0.0,
+      blockId: json['blockId']?.toString(),
+      updatedAt: DateTime.tryParse((json['updatedAt'] ?? '').toString()) ??
+          DateTime.fromMillisecondsSinceEpoch(0),
+    );
+  }
+}
+
+class AppSettings {
+  const AppSettings({
+    this.fontSize = 18.0,
+    this.lineHeight = 1.65,
+    this.readingMode = ReadingMode.bilingual,
+    this.einkMode = false,
+    this.einkPaginated = true,
+    this.volumeKeysEnabled = false,
+    this.einkFullRefreshEvery = 0,
+    this.semanticServerUrl = '',
+  });
+
+  final double fontSize;
+  final double lineHeight;
+  final ReadingMode readingMode;
+  final bool einkMode;
+  final bool einkPaginated;
+  final bool volumeKeysEnabled;
+  final int einkFullRefreshEvery;
+  final String semanticServerUrl;
+
+  bool get hasSemanticServer => semanticServerUrl.trim().isNotEmpty;
+
+  AppSettings copyWith({
+    double? fontSize,
+    double? lineHeight,
+    ReadingMode? readingMode,
+    bool? einkMode,
+    bool? einkPaginated,
+    bool? volumeKeysEnabled,
+    int? einkFullRefreshEvery,
+    String? semanticServerUrl,
+  }) {
+    return AppSettings(
+      fontSize: fontSize ?? this.fontSize,
+      lineHeight: lineHeight ?? this.lineHeight,
+      readingMode: readingMode ?? this.readingMode,
+      einkMode: einkMode ?? this.einkMode,
+      einkPaginated: einkPaginated ?? this.einkPaginated,
+      volumeKeysEnabled: volumeKeysEnabled ?? this.volumeKeysEnabled,
+      einkFullRefreshEvery: einkFullRefreshEvery ?? this.einkFullRefreshEvery,
+      semanticServerUrl: semanticServerUrl ?? this.semanticServerUrl,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'fontSize': fontSize,
+        'lineHeight': lineHeight,
+        'readingMode': readingMode.name,
+        'einkMode': einkMode,
+        'einkPaginated': einkPaginated,
+        'volumeKeysEnabled': volumeKeysEnabled,
+        'einkFullRefreshEvery': einkFullRefreshEvery,
+        'semanticServerUrl': semanticServerUrl,
+      };
+
+  factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final modeName = (json['readingMode'] ?? 'bilingual').toString();
+    final mode = ReadingMode.values.firstWhere(
+      (m) => m.name == modeName,
+      orElse: () => ReadingMode.bilingual,
+    );
+    return AppSettings(
+      fontSize: ((json['fontSize'] as num?)?.toDouble() ?? 18.0).clamp(13.0, 30.0),
+      lineHeight: ((json['lineHeight'] as num?)?.toDouble() ?? 1.65).clamp(1.2, 2.4),
+      readingMode: mode,
+      einkMode: json['einkMode'] == true,
+      einkPaginated: json['einkPaginated'] != false,
+      volumeKeysEnabled: json['volumeKeysEnabled'] == true,
+      einkFullRefreshEvery: (json['einkFullRefreshEvery'] as num?)?.toInt() ?? 0,
+      semanticServerUrl: (json['semanticServerUrl'] ?? '').toString().trim(),
+    );
+  }
+}
+
+class GitRepoSource {
+  const GitRepoSource({
+    required this.id,
+    required this.name,
+    required this.url,
+    this.branch = 'main',
+    this.token = '',
+    this.lastSyncedAt,
+    this.lastBookCount = 0,
+  });
+
+  static const String defaultRepoUrl =
+      'https://github.com/Jangtsorngnan/openbook-library';
+
+  static GitRepoSource defaultPreset() => const GitRepoSource(
+        id: 'default-openbook-library',
+        name: 'OpenBook 官方书库',
+        url: defaultRepoUrl,
+        branch: 'main',
+      );
+
+  final String id;
+  final String name;
+  final String url;
+  final String branch;
+  final String token;
+  final DateTime? lastSyncedAt;
+  final int lastBookCount;
+
+  GitRepoSource copyWith({
+    String? id,
+    String? name,
+    String? url,
+    String? branch,
+    String? token,
+    DateTime? lastSyncedAt,
+    int? lastBookCount,
+  }) {
+    return GitRepoSource(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      url: url ?? this.url,
+      branch: branch ?? this.branch,
+      token: token ?? this.token,
+      lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+      lastBookCount: lastBookCount ?? this.lastBookCount,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'url': url,
+        'branch': branch,
+        'token': token,
+        'lastSyncedAt': lastSyncedAt?.toIso8601String(),
+        'lastBookCount': lastBookCount,
+      };
+
+  factory GitRepoSource.fromJson(Map<String, dynamic> json) {
+    return GitRepoSource(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      url: (json['url'] ?? '').toString(),
+      branch: (json['branch'] ?? 'main').toString().trim().isEmpty
+          ? 'main'
+          : (json['branch'] ?? 'main').toString().trim(),
+      token: (json['token'] ?? '').toString(),
+      lastSyncedAt: json['lastSyncedAt'] == null
+          ? null
+          : DateTime.tryParse(json['lastSyncedAt'].toString()),
+      lastBookCount: (json['lastBookCount'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+enum SyncStage {
+  idle,
+  downloading,
+  extracting,
+  applying,
+  done,
+  error,
+}
+
+class SyncProgress {
+  const SyncProgress({
+    required this.stage,
+    required this.message,
+    this.receivedBytes = 0,
+    this.totalBytes = 0,
+    this.fraction,
+  });
+
+  const SyncProgress.idle()
+      : stage = SyncStage.idle,
+        message = '',
+        receivedBytes = 0,
+        totalBytes = 0,
+        fraction = null;
+
+  final SyncStage stage;
+  final String message;
+  final int receivedBytes;
+  final int totalBytes;
+  final double? fraction;
+}
+
+class SyncResult {
+  const SyncResult({
+    required this.repoName,
+    required this.repoUrl,
+    required this.branch,
+    required this.addedBooks,
+    required this.updatedBooks,
+    required this.totalBooksInArchive,
+    required this.syncedAt,
+  });
+
+  final String repoName;
+  final String repoUrl;
+  final String branch;
+  final List<String> addedBooks;
+  final List<String> updatedBooks;
+  final int totalBooksInArchive;
+  final DateTime syncedAt;
+}
+
+class ExactSearchHit {
+  const ExactSearchHit({
+    required this.book,
+    required this.matchedFields,
+    this.chapterId,
+    this.chapterTitle,
+    this.blockId,
+    this.snippet,
+    required this.query,
+    required this.priority,
+  });
+
+  final BookSummary book;
+  final Set<ExactSearchField> matchedFields;
+  final String? chapterId;
+  final String? chapterTitle;
+  final String? blockId;
+  final String? snippet;
+  final String query;
+  final int priority;
+}
+
+class SemanticSearchHit {
+  const SemanticSearchHit({
+    required this.bookKey,
+    required this.bookTitle,
+    this.author = '',
+    this.tags = const <String>[],
+    this.chapterId,
+    this.chapterTitle,
+    this.blockId,
+    required this.snippet,
+    required this.score,
+    this.localBook,
+  });
+
+  final String bookKey;
+  final String bookTitle;
+  final String author;
+  final List<String> tags;
+  final String? chapterId;
+  final String? chapterTitle;
+  final String? blockId;
+  final String snippet;
+  final double score;
+  final BookSummary? localBook;
+
+  int get percentScore => (score * 100).round().clamp(0, 100);
+}
