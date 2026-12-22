@@ -38,7 +38,7 @@ Windows 安装 Python 3.11 或更高版本，解压后双击「启动.bat」。�
 
 [贡献指南](CONTRIBUTING.md) · [部署与管理](app/README.md) · [数据标准](Skill/数据标准.md) · [开发约定](AGENTS.md)
 
-本机版本：运行 `python app/library.py --version`。版本带 `-dev` 表示还在开发验证。
+本机版本：运行 `python app/library.py --version`。Rust 0.2.0-dev.1 后端开发预览见 [Rust 后端](app/RUST.md)；当前默认启动仍使用 Python。版本带 `-dev` 表示还在开发验证。
 
 程序代码和自行编写的配套技术文档采用 [MIT License](LICENSE)。第三方依赖、素材及书稿不因本协议改变原有授权。
 
