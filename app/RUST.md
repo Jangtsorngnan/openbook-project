@@ -20,6 +20,7 @@ OBL_DATA="$(mktemp -d)" app/target/release/openbook-server serve --site-only --h
 
 - `--version` 显示 Rust 程序版本；`password` 配置独立数据目录的管理员账号。`import --path <书目录> --edition V1` 与 `batch --manifest <清单>` 默认为只预检；加 `--apply` 才导入未上架副本。旧交互式导入及贡献预检仍使用 Python。
 - 精确检索后端可用，现有书架及公共/私人标签界面保持不变。语义检索默认关闭；不下载模型、不发送书稿。预览未挂载上传、自动 Fork/PR、额外元数据修改入口。
+- 低配设备 / ARM64 Docker 部署与「离线预建分片（`index-vectors`）+ 只读语义查询（`--query-only-vector` / `OBL_LOCAL_MODEL=bge-small-zh`）」见 [DEPLOY_LOWSPEC.md](DEPLOY_LOWSPEC.md) 与 [Dockerfile.arm64](Dockerfile.arm64)。
 - 具体迁移和验证状态见 [TODO](../TODO.md) 与 [DONE](../DONE.md)。没有完成兼容性和同设备性能验收前，不直接将主服务切换为 Rust。
 
 ## 验证

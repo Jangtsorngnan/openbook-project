@@ -34,6 +34,95 @@ pub const DEFAULT_LOCAL_MODEL_FILE: &str = "onnx/model_qint8_avx512_vnni.onnx";
 pub const DEFAULT_LOCAL_TOKENIZER_FILE: &str = "onnx/tokenizer.json";
 pub const DEFAULT_LOCAL_DIMS: usize = 384;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolingKind {
+    Mean,
+    Cls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalModelPreset {
+    pub key: &'static str,
+    pub hf_repo: &'static str,
+    pub display_name: &'static str,
+    pub cache_dir_name: &'static str,
+    pub onnx_file: &'static str,
+    pub tokenizer_file: &'static str,
+    pub dims: usize,
+    pub pad_token_id: i64,
+    pub pooling: PoolingKind,
+    pub query_prefix: &'static str,
+    pub passage_prefix: &'static str,
+    pub min_score: f32,
+}
+
+impl LocalModelPreset {
+    pub const fn multilingual_e5_small() -> Self {
+        Self {
+            key: "multilingual-e5-small",
+            hf_repo: DEFAULT_LOCAL_MODEL_ID,
+            display_name: DEFAULT_LOCAL_MODEL_DISPLAY,
+            cache_dir_name: "intfloat-multilingual-e5-small-qint8",
+            onnx_file: DEFAULT_LOCAL_MODEL_FILE,
+            tokenizer_file: DEFAULT_LOCAL_TOKENIZER_FILE,
+            dims: DEFAULT_LOCAL_DIMS,
+            pad_token_id: 1, // XLM-RoBERTa <pad> id = 1
+            pooling: PoolingKind::Mean,
+            query_prefix: "query: ",
+            passage_prefix: "passage: ",
+            min_score: 0.72,
+        }
+    }
+
+    pub const fn bge_small_zh() -> Self {
+        Self {
+            key: "bge-small-zh",
+            hf_repo: "Xenova/bge-small-zh-v1.5",
+            display_name: "BAAI/bge-small-zh-v1.5 (qint8)",
+            cache_dir_name: "baai-bge-small-zh-v1-5-qint8",
+            onnx_file: "onnx/model_quantized.onnx",
+            tokenizer_file: "tokenizer.json",
+            dims: 512,
+            pad_token_id: 0, // BERT [PAD] id = 0
+            pooling: PoolingKind::Cls,
+            query_prefix: "为这个句子生成表示以用于检索相关文章：",
+            passage_prefix: "",
+            min_score: 0.45,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bge-small-zh" | "bge-small-zh-v1.5" | "baai/bge-small-zh-v1.5"
+            | "xenova/bge-small-zh-v1.5" => Self::bge_small_zh(),
+            _ => Self::multilingual_e5_small(),
+        }
+    }
+
+    pub fn from_env() -> Self {
+        env::var("OBL_LOCAL_MODEL")
+            .ok()
+            .map(|s| Self::parse(&s))
+            .unwrap_or_else(Self::multilingual_e5_small)
+    }
+
+    pub fn model_slug(&self) -> String {
+        slugify_model("local-onnx", self.cache_dir_name)
+    }
+}
+
+pub fn env_flag_true(name: &str) -> bool {
+    env::var(name)
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 #[cfg(feature = "semantic-local")]
 const MAX_TOKEN_LENGTH: usize = 384;
 #[cfg(feature = "semantic-local")]
@@ -140,6 +229,10 @@ pub struct LocalOnnxEmbedder {
     session: Mutex<Session>,
     needs_token_type_ids: bool,
     pad_token_id: i64,
+    pooling: PoolingKind,
+    query_prefix: &'static str,
+    passage_prefix: &'static str,
+    min_score: f32,
     pending_queries: AtomicUsize,
 }
 
@@ -186,7 +279,14 @@ fn download_file_atomic(url: &str, dest: &Path) -> Result<(), String> {
 #[cfg(feature = "semantic-local")]
 impl LocalOnnxEmbedder {
     pub fn load_or_download(cache_dir: &Path) -> Result<Self, String> {
-        let model_dir = cache_dir.join("intfloat-multilingual-e5-small-qint8");
+        Self::load_or_download_preset(cache_dir, LocalModelPreset::from_env())
+    }
+
+    pub fn load_or_download_preset(
+        cache_dir: &Path,
+        preset: LocalModelPreset,
+    ) -> Result<Self, String> {
+        let model_dir = cache_dir.join(preset.cache_dir_name);
         fs::create_dir_all(&model_dir)
             .map_err(|e| format!("无法创建模型目录 {}：{}", model_dir.display(), e))?;
 
@@ -207,22 +307,34 @@ impl LocalOnnxEmbedder {
         if !model_path.is_file() {
             let url = format!(
                 "{}/{}/resolve/main/{}",
-                hf_base, DEFAULT_LOCAL_MODEL_ID, DEFAULT_LOCAL_MODEL_FILE
+                hf_base, preset.hf_repo, preset.onnx_file
             );
             download_file_atomic(&url, &model_path)?;
         }
         if !tokenizer_path.is_file() {
             let url = format!(
                 "{}/{}/resolve/main/{}",
-                hf_base, DEFAULT_LOCAL_MODEL_ID, DEFAULT_LOCAL_TOKENIZER_FILE
+                hf_base, preset.hf_repo, preset.tokenizer_file
             );
             download_file_atomic(&url, &tokenizer_path)?;
         }
 
-        Self::from_files(&model_path, &tokenizer_path)
+        Self::from_files_with_preset(&model_path, &tokenizer_path, preset)
     }
 
     pub fn from_files(model_path: &Path, tokenizer_path: &Path) -> Result<Self, String> {
+        Self::from_files_with_preset(
+            model_path,
+            tokenizer_path,
+            LocalModelPreset::multilingual_e5_small(),
+        )
+    }
+
+    pub fn from_files_with_preset(
+        model_path: &Path,
+        tokenizer_path: &Path,
+        preset: LocalModelPreset,
+    ) -> Result<Self, String> {
         let tokenizer = tokenizers::from_file(tokenizer_path)
             .map_err(|e| format!("加载分词器失败（{}）：{}", tokenizer_path.display(), e))?;
 
@@ -251,9 +363,9 @@ impl LocalOnnxEmbedder {
 
         let info = EmbedderInfo {
             provider: "local-onnx".to_string(),
-            model: DEFAULT_LOCAL_MODEL_DISPLAY.to_string(),
-            model_slug: slugify_model("local-onnx", "intfloat-multilingual-e5-small-qint8"),
-            dimensions: DEFAULT_LOCAL_DIMS,
+            model: preset.display_name.to_string(),
+            model_slug: preset.model_slug(),
+            dimensions: preset.dims,
         };
 
         Ok(Self {
@@ -261,7 +373,11 @@ impl LocalOnnxEmbedder {
             tokenizer,
             session: Mutex::new(session),
             needs_token_type_ids,
-            pad_token_id: 1, // XLM-RoBERTa <pad> id = 1
+            pad_token_id: preset.pad_token_id,
+            pooling: preset.pooling,
+            query_prefix: preset.query_prefix,
+            passage_prefix: preset.passage_prefix,
+            min_score: preset.min_score,
             pending_queries: AtomicUsize::new(0),
         })
     }
@@ -332,26 +448,34 @@ impl LocalOnnxEmbedder {
             ));
         }
 
-        // Attention-mask weighted mean pooling followed by L2 normalization (official E5 recipe).
         let mut results = Vec::with_capacity(batch);
         for b in 0..batch {
-            let mut pooled = vec![0.0f32; hidden_dim];
-            let mut mask_sum = 0.0f32;
-            let mask_base = b * seq_len;
-            for t in 0..seq_len {
-                if attention_mask[mask_base + t] != 0 {
-                    mask_sum += 1.0;
-                    let h_offset = (b * out_seq + t) * hidden_dim;
-                    let token_vec = &hidden[h_offset..h_offset + hidden_dim];
-                    for (acc, &val) in pooled.iter_mut().zip(token_vec.iter()) {
-                        *acc += val;
-                    }
+            let mut pooled = match self.pooling {
+                PoolingKind::Cls => {
+                    let h_offset = (b * out_seq) * hidden_dim;
+                    hidden[h_offset..h_offset + hidden_dim].to_vec()
                 }
-            }
-            let denom = mask_sum.max(1e-9);
-            for acc in pooled.iter_mut() {
-                *acc /= denom;
-            }
+                PoolingKind::Mean => {
+                    let mut acc_vec = vec![0.0f32; hidden_dim];
+                    let mut mask_sum = 0.0f32;
+                    let mask_base = b * seq_len;
+                    for t in 0..seq_len {
+                        if attention_mask[mask_base + t] != 0 {
+                            mask_sum += 1.0;
+                            let h_offset = (b * out_seq + t) * hidden_dim;
+                            let token_vec = &hidden[h_offset..h_offset + hidden_dim];
+                            for (acc, &val) in acc_vec.iter_mut().zip(token_vec.iter()) {
+                                *acc += val;
+                            }
+                        }
+                    }
+                    let denom = mask_sum.max(1e-9);
+                    for acc in acc_vec.iter_mut() {
+                        *acc /= denom;
+                    }
+                    acc_vec
+                }
+            };
             l2_normalize(&mut pooled);
             results.push(pooled);
         }
@@ -380,25 +504,27 @@ impl Embedder for LocalOnnxEmbedder {
     }
 
     fn min_score(&self) -> f32 {
-        // E5 cosine scores cluster higher than OpenAI embeddings; 0.72 removes unrelated noise
-        // while reliably keeping cross-lingual Chinese/English semantic matches.
-        0.72
+        self.min_score
     }
 
     fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let prefixed: Vec<String> = texts
-            .iter()
-            .map(|t| {
-                if t.starts_with("passage: ") {
-                    t.clone()
-                } else {
-                    format!("passage: {}", t)
-                }
-            })
-            .collect();
+        let prefixed: Vec<String> = if self.passage_prefix.is_empty() {
+            texts.to_vec()
+        } else {
+            texts
+                .iter()
+                .map(|t| {
+                    if t.starts_with(self.passage_prefix) {
+                        t.clone()
+                    } else {
+                        format!("{}{}", self.passage_prefix, t)
+                    }
+                })
+                .collect()
+        };
 
         let encoded = self.encode_prefixed(prefixed)?;
 
@@ -427,10 +553,10 @@ impl Embedder for LocalOnnxEmbedder {
 
     fn embed_query(&self, query: &str) -> Result<Vec<f32>, String> {
         let _prio = QueryPriorityGuard::acquire(&self.pending_queries);
-        let prefixed = if query.starts_with("query: ") {
+        let prefixed = if self.query_prefix.is_empty() || query.starts_with(self.query_prefix) {
             query.to_string()
         } else {
-            format!("query: {}", query)
+            format!("{}{}", self.query_prefix, query)
         };
         let encoded = self.encode_prefixed(vec![prefixed])?;
         let refs: Vec<&[u32]> = encoded.iter().map(|v| v.as_slice()).collect();
@@ -663,6 +789,26 @@ impl BookShard {
         expected_sig: &str,
         bytes: &[u8],
     ) -> Result<Self, String> {
+        Self::parse_bytes(book_id, expected_model_slug, Some(expected_sig), bytes)
+    }
+
+    /// Parses a pre-built shard for read-only query mode, validating magic, version,
+    /// model slug, header JSON, and vector length while tolerating file mtime drift
+    /// after cross-device transfer.
+    pub fn from_bytes_readonly(
+        book_id: &str,
+        expected_model_slug: &str,
+        bytes: &[u8],
+    ) -> Result<Self, String> {
+        Self::parse_bytes(book_id, expected_model_slug, None, bytes)
+    }
+
+    fn parse_bytes(
+        book_id: &str,
+        expected_model_slug: &str,
+        expected_sig: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<Self, String> {
         if bytes.len() < 24 || &bytes[0..8] != SHARD_MAGIC {
             return Err("无效的向量分片魔数".to_string());
         }
@@ -677,8 +823,13 @@ impl BookShard {
         }
         let header: ShardHeader = serde_json::from_slice(&bytes[20..20 + header_len])
             .map_err(|_| "向量分片头部 JSON 无效".to_string())?;
-        if header.model_slug != expected_model_slug || header.content_sig != expected_sig {
-            return Err("向量分片签名或模型已变更".to_string());
+        if header.model_slug != expected_model_slug {
+            return Err("向量分片模型不匹配".to_string());
+        }
+        if let Some(sig) = expected_sig {
+            if header.content_sig != sig {
+                return Err("向量分片签名已变更".to_string());
+            }
         }
         let count_offset = 20 + header_len;
         let count = u32::from_le_bytes(bytes[count_offset..count_offset + 4].try_into().unwrap())
@@ -1088,6 +1239,7 @@ fn build_book_chunks_with_scope(folder: &Path, book: &BookSummary, allowed: Opti
 pub struct SearchIndexStatus {
     pub ready: bool,
     pub indexing: bool,
+    pub readonly: bool,
     pub provider: String,
     pub model: String,
     pub dimensions: usize,
@@ -1129,6 +1281,19 @@ pub struct VectorSearchResponse {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct OfflineIndexReport {
+    pub provider: String,
+    pub model: String,
+    pub model_slug: String,
+    pub dimensions: usize,
+    pub indexed_books: usize,
+    pub skipped_books: usize,
+    pub total_chunks: usize,
+    pub total_bytes: u64,
+    pub out_dir: PathBuf,
+}
+
 enum IndexJob {
     SyncAll(Vec<(PathBuf, BookSummary)>),
     IndexSingle(PathBuf, BookSummary),
@@ -1152,6 +1317,8 @@ pub struct VectorEngine {
     // injected test/application embedders manage their own scope.
     public_site_root: Option<PathBuf>,
     enabled: bool,
+    readonly: bool,
+    expected_model_slug: Option<String>,
     embedder: RwLock<EmbedderSlot>,
     embedder_init_lock: Mutex<()>,
     shards: RwLock<HashMap<String, Arc<BookShard>>>,
@@ -1187,13 +1354,191 @@ fn public_site_chapters(root: &Path, folder: &Path, book: &BookSummary) -> Optio
         .map(|item| item.id).collect())
 }
 
+pub fn compute_scoped_content_sig(
+    folder: &Path,
+    book: &BookSummary,
+    public_site_root: Option<&Path>,
+) -> Option<String> {
+    let base = compute_book_content_sig(folder, &book.edition, book.local);
+    if let Some(root) = public_site_root {
+        let mut ids: Vec<_> = public_site_chapters(root, folder, book)?.into_iter().collect();
+        ids.sort();
+        let mut digest = Sha256::new();
+        digest.update(base.as_bytes());
+        digest.update(book.title.as_bytes());
+        digest.update(b"\0");
+        digest.update(book.author.as_bytes());
+        digest.update(b"\0");
+        for tag in &book.public_tags {
+            digest.update(tag.as_bytes());
+            digest.update(b"\0");
+        }
+        for id in ids {
+            digest.update(b"\0");
+            digest.update(id.as_bytes());
+        }
+        Some(hex::encode(digest.finalize()))
+    } else {
+        Some(base)
+    }
+}
+
+/// Instantiates the configured embedder for explicit offline shard pre-building (`index-vectors`).
+pub fn create_offline_embedder(data_dir: &Path) -> Result<Arc<dyn Embedder>, String> {
+    let _ = data_dir;
+    let mode = env::var("OBL_SEMANTIC").unwrap_or_default();
+    if mode.trim().eq_ignore_ascii_case("cloud") {
+        #[cfg(feature = "semantic-cloud")]
+        {
+            let emb = OpenAiCompatEmbedder::from_env()
+                .ok_or_else(|| "已指定 OBL_SEMANTIC=cloud，但未配置 OBL_EMBEDDING_API_KEY".to_string())??;
+            return Ok(Arc::new(emb));
+        }
+        #[cfg(not(feature = "semantic-cloud"))]
+        {
+            return Err("当前二进制未启用 semantic-cloud 特性，请使用 --features semantic-cloud 重新编译".to_string());
+        }
+    }
+    #[cfg(feature = "semantic-local")]
+    {
+        let cache_dir = default_model_cache_dir(data_dir);
+        let emb = LocalOnnxEmbedder::load_or_download(&cache_dir)?;
+        Ok(Arc::new(emb))
+    }
+    #[cfg(not(feature = "semantic-local"))]
+    {
+        #[cfg(feature = "semantic-cloud")]
+        if let Some(res) = OpenAiCompatEmbedder::from_env() {
+            return Ok(Arc::new(res?));
+        }
+        Err("当前二进制默认关闭语义向量依赖（default = []）；离线预建请使用 cargo build --features semantic-local 重新编译".to_string())
+    }
+}
+
+/// Builds per-book `.bin` vector shards into `out_dir/<model_slug>/<book_id>.bin` for transfer
+/// to low-spec / ARM64 devices running with `--query-only-vector`.
+pub fn build_offline_shards(
+    out_dir: &Path,
+    embedder: Arc<dyn Embedder>,
+    books: &[(PathBuf, BookSummary)],
+    public_site_root: Option<&Path>,
+) -> Result<OfflineIndexReport, String> {
+    let info = embedder.info();
+    let slug_dir = out_dir.join(&info.model_slug);
+    fs::create_dir_all(&slug_dir)
+        .map_err(|e| format!("创建向量分片输出目录失败（{}）：{}", slug_dir.display(), e))?;
+
+    let mut indexed_books = 0usize;
+    let mut skipped_books = 0usize;
+    let mut total_chunks = 0usize;
+    let mut total_bytes = 0u64;
+    let mut dims = info.dimensions;
+
+    let mut ordered: Vec<(u64, &PathBuf, &BookSummary)> = books
+        .iter()
+        .map(|(f, b)| (estimate_book_bytes(f), f, b))
+        .collect();
+    ordered.sort_by_key(|(sz, _, _)| *sz);
+
+    for (_, folder, book) in ordered {
+        let site_root_for_book = if !book.local { public_site_root } else { None };
+        let permitted = match site_root_for_book {
+            Some(root) => match public_site_chapters(root, folder, book) {
+                Some(set) => Some(set),
+                None => continue,
+            },
+            None => None,
+        };
+        let Some(sig) = compute_scoped_content_sig(folder, book, site_root_for_book) else {
+            continue;
+        };
+        let spath = slug_dir.join(format!("{}.bin", book.id));
+        if spath.is_file() && !is_symlink(&spath) {
+            if let Ok(existing) = fs::read(&spath) {
+                if let Ok(shard) =
+                    BookShard::from_bytes(&book.id, &info.model_slug, &sig, &existing)
+                {
+                    skipped_books += 1;
+                    total_chunks += shard.chunks.len();
+                    total_bytes += existing.len() as u64;
+                    if dims == 0 {
+                        dims = shard.dims;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        let pairs = build_book_chunks_with_scope(folder, book, permitted.as_ref());
+        if pairs.is_empty() {
+            continue;
+        }
+        let (metas, texts): (Vec<ChunkMeta>, Vec<String>) = pairs.into_iter().unzip();
+        let mut flat_vecs: Vec<f32> = Vec::new();
+        let mut book_dims = 0usize;
+        for slice in texts.chunks(64) {
+            let batch_vecs = embedder.embed_passages(slice)?;
+            for v in batch_vecs {
+                if book_dims == 0 {
+                    book_dims = v.len();
+                } else if v.len() != book_dims {
+                    return Err("模型返回的向量维度前后不一致".to_string());
+                }
+                flat_vecs.extend_from_slice(&v);
+            }
+        }
+        if book_dims == 0 {
+            continue;
+        }
+        let shard = BookShard {
+            book_id: book.id.clone(),
+            content_sig: sig,
+            dims: book_dims,
+            chunks: metas,
+            vectors: flat_vecs,
+        };
+        let bytes = shard.to_bytes(&info.model, &info.model_slug)?;
+        atomic_write_bytes(&spath, &bytes)
+            .map_err(|e| format!("写入向量分片失败（{}）：{}", spath.display(), e))?;
+        indexed_books += 1;
+        total_chunks += shard.chunks.len();
+        total_bytes += bytes.len() as u64;
+        if dims == 0 {
+            dims = book_dims;
+        }
+    }
+
+    Ok(OfflineIndexReport {
+        provider: info.provider,
+        model: info.model,
+        model_slug: info.model_slug,
+        dimensions: dims,
+        indexed_books,
+        skipped_books,
+        total_chunks,
+        total_bytes,
+        out_dir: slug_dir,
+    })
+}
+
 impl VectorEngine {
     /// Explicit programmatic injection: caller is responsible for the scope and consent.
     pub fn with_embedder(data_dir: PathBuf, embedder: Arc<dyn Embedder>) -> Arc<Self> {
+        Self::with_embedder_options(data_dir, embedder, false)
+    }
+
+    /// Explicit programmatic injection with optional read-only query mode (no background indexing thread).
+    pub fn with_embedder_options(
+        data_dir: PathBuf,
+        embedder: Arc<dyn Embedder>,
+        readonly: bool,
+    ) -> Arc<Self> {
         let info = embedder.info();
+        let expected_model_slug = Some(info.model_slug.clone());
         let initial_status = SearchIndexStatus {
             ready: false,
             indexing: false,
+            readonly,
             provider: info.provider,
             model: info.model,
             dimensions: info.dimensions,
@@ -1206,6 +1551,8 @@ impl VectorEngine {
             vectors_root: data_dir.join("vectors"),
             public_site_root: None,
             enabled: true,
+            readonly,
+            expected_model_slug,
             embedder: RwLock::new(EmbedderSlot::Ready(embedder)),
             embedder_init_lock: Mutex::new(()),
             shards: RwLock::new(HashMap::new()),
@@ -1217,24 +1564,39 @@ impl VectorEngine {
             queue_cv: Condvar::new(),
             idle_cv: Condvar::new(),
         });
-        Self::spawn_worker(Arc::clone(&engine));
+        if !readonly {
+            Self::spawn_worker(Arc::clone(&engine));
+        }
         engine
     }
 
     pub fn from_env_lazy(data_dir: PathBuf) -> Arc<Self> {
+        Self::from_env_with_options(data_dir, false)
+    }
+
+    pub fn from_env_with_options(data_dir: PathBuf, readonly_flag: bool) -> Arc<Self> {
+        let readonly = readonly_flag || env_flag_true("OBL_VECTOR_READONLY");
         // Runtime opt-in is independent of compile features. An existing API key
         // must never silently activate indexing or transmit book text.
         type Factory = Box<dyn Fn() -> Result<Arc<dyn Embedder>, String> + Send + Sync>;
         #[allow(unused_mut)]
-        let mut config: Option<(String, String, usize, Factory)> = None;
+        let mut config: Option<(String, String, String, usize, Factory)> = None;
         let mode = env::var("OBL_SEMANTIC").unwrap_or_default();
         match mode.trim() {
             #[cfg(feature = "semantic-local")]
             "local" => {
                 let cache_dir = default_model_cache_dir(&data_dir);
+                let preset = LocalModelPreset::from_env();
                 config = Some((
-                    "local-onnx".into(), DEFAULT_LOCAL_MODEL_DISPLAY.into(), DEFAULT_LOCAL_DIMS,
-                    Box::new(move || Ok(Arc::new(LocalOnnxEmbedder::load_or_download(&cache_dir)?))),
+                    "local-onnx".into(),
+                    preset.display_name.into(),
+                    preset.model_slug(),
+                    preset.dims,
+                    Box::new(move || {
+                        Ok(Arc::new(LocalOnnxEmbedder::load_or_download_preset(
+                            &cache_dir, preset,
+                        )?))
+                    }),
                 ));
             }
             #[cfg(feature = "semantic-cloud")]
@@ -1242,8 +1604,9 @@ impl VectorEngine {
                 if env::var("OBL_EMBEDDING_API_KEY").ok().is_some_and(|v| !v.trim().is_empty()) {
                     let model = env::var("OBL_EMBEDDING_MODEL").ok().filter(|v| !v.trim().is_empty())
                         .unwrap_or_else(|| "text-embedding-3-small".into());
+                    let slug = slugify_model("openai-compat", &model);
                     config = Some((
-                        "openai-compat".into(), model, 0,
+                        "openai-compat".into(), model, slug, 0,
                         Box::new(move || {
                             let emb = OpenAiCompatEmbedder::from_env()
                                 .ok_or_else(|| "未配置云端 Embedding API key".to_string())??;
@@ -1255,23 +1618,26 @@ impl VectorEngine {
             _ => {}
         }
         let enabled = config.is_some();
-        let (provider, model, dimensions, slot) = match config {
-            Some((provider, model, dimensions, factory)) => (
-                provider, model, dimensions, EmbedderSlot::Lazy(factory)
+        let (provider, model, expected_model_slug, dimensions, slot) = match config {
+            Some((provider, model, slug, dimensions, factory)) => (
+                provider, model, Some(slug), dimensions, EmbedderSlot::Lazy(factory)
             ),
-            None => ("disabled".into(), String::new(), 0, EmbedderSlot::Disabled),
+            None => ("disabled".into(), String::new(), None, 0, EmbedderSlot::Disabled),
         };
         let engine = Arc::new(Self {
             // Never reuse shards made by older unrestricted builds.
             vectors_root: data_dir.join("vectors-public-v2"),
             public_site_root: Some(data_dir.join("books")),
             enabled,
+            readonly,
+            expected_model_slug,
             embedder: RwLock::new(slot),
             embedder_init_lock: Mutex::new(()),
             shards: RwLock::new(HashMap::new()),
             status: RwLock::new(SearchIndexStatus {
                 ready: false,
                 indexing: false,
+                readonly,
                 provider,
                 model,
                 dimensions,
@@ -1287,7 +1653,7 @@ impl VectorEngine {
             queue_cv: Condvar::new(),
             idle_cv: Condvar::new(),
         });
-        if enabled {
+        if enabled && !readonly {
             Self::spawn_worker(Arc::clone(&engine));
         }
         engine
@@ -1295,6 +1661,10 @@ impl VectorEngine {
 
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub fn is_readonly(&self) -> bool {
+        self.readonly
     }
 
     fn book_allowed(&self, folder: &Path, book: &BookSummary) -> bool {
@@ -1305,18 +1675,54 @@ impl VectorEngine {
 
     fn current_sig(&self, folder: &Path, book: &BookSummary) -> Option<String> {
         if !self.book_allowed(folder, book) { return None; }
-        let base = compute_book_content_sig(folder, &book.edition, book.local);
-        if let Some(root) = &self.public_site_root {
-            let mut ids: Vec<_> = public_site_chapters(root, folder, book)?.into_iter().collect();
-            ids.sort();
-            let mut digest = Sha256::new();
-            digest.update(base.as_bytes());
-            digest.update(book.title.as_bytes()); digest.update(b"\0");
-            digest.update(book.author.as_bytes()); digest.update(b"\0");
-            for tag in &book.public_tags { digest.update(tag.as_bytes()); digest.update(b"\0"); }
-            for id in ids { digest.update(b"\0"); digest.update(id.as_bytes()); }
-            Some(hex::encode(digest.finalize()))
-        } else { Some(base) }
+        compute_scoped_content_sig(folder, book, self.public_site_root.as_deref())
+    }
+
+    /// Loads pre-built `.bin` shards from disk without instantiating the embedder or running
+    /// any passage inference. Tolerates cross-device file `mtime` drift while still enforcing
+    /// live book visibility rules.
+    pub fn load_prebuilt_shards(&self, books: &[(PathBuf, BookSummary)]) -> usize {
+        if !self.enabled {
+            return 0;
+        }
+        let Some(model_slug) = self.expected_model_slug.as_deref() else {
+            return 0;
+        };
+        let allowed_books: Vec<&(PathBuf, BookSummary)> = books
+            .iter()
+            .filter(|(folder, book)| self.book_allowed(folder, book))
+            .collect();
+        let total = allowed_books.len();
+        let mut loaded = 0usize;
+
+        for (_, book) in &allowed_books {
+            let already = self
+                .shards
+                .read()
+                .ok()
+                .map(|g| g.contains_key(&book.id))
+                .unwrap_or(false);
+            if already {
+                loaded += 1;
+                continue;
+            }
+            let spath = self.shard_path(model_slug, &book.id);
+            if spath.is_file() && !is_symlink(&spath) {
+                if let Ok(bytes) = fs::read(&spath) {
+                    if let Ok(shard) =
+                        BookShard::from_bytes_readonly(&book.id, model_slug, &bytes)
+                    {
+                        if let Ok(mut g) = self.shards.write() {
+                            g.insert(book.id.clone(), Arc::new(shard));
+                        }
+                        loaded += 1;
+                    }
+                }
+            }
+        }
+
+        self.refresh_status_counts(Some(total), false);
+        loaded
     }
 
     fn ensure_embedder(&self) -> Result<Arc<dyn Embedder>, String> {
@@ -1395,6 +1801,10 @@ impl VectorEngine {
 
     pub fn trigger_sync_all(&self, books: Vec<(PathBuf, BookSummary)>) {
         if !self.enabled { return; }
+        if self.readonly {
+            self.load_prebuilt_shards(&books);
+            return;
+        }
         let books: Vec<_> = books.into_iter().filter(|(folder, book)| self.book_allowed(folder, book)).collect();
         if books.is_empty() { return; }
         if let Ok(mut st) = self.status.write() {
@@ -1412,6 +1822,9 @@ impl VectorEngine {
     pub fn trigger_index_book(&self, folder: PathBuf, book: BookSummary) {
         if !self.book_allowed(&folder, &book) {
             if let Ok(mut shards) = self.shards.write() { shards.remove(&book.id); }
+            return;
+        }
+        if self.readonly {
             return;
         }
         if let Ok(mut st) = self.status.write() {
@@ -1689,15 +2102,39 @@ impl VectorEngine {
             });
         }
 
+        if self.readonly && !eligible.is_empty() {
+            let owned_eligible: Vec<(PathBuf, BookSummary)> = eligible
+                .iter()
+                .map(|(f, b)| ((*f).clone(), (*b).clone()))
+                .collect();
+            self.load_prebuilt_shards(&owned_eligible);
+        }
+
         // Check how many eligible books currently have indexed shards.
         let ready_eligible_count = {
             let guard = self.shards.read().unwrap_or_else(|e| e.into_inner());
-            eligible.iter().filter(|(folder, b)| guard.get(&b.id).is_some_and(|shard|
-                self.current_sig(folder, b).is_some_and(|sig| sig == shard.content_sig))).count()
+            eligible
+                .iter()
+                .filter(|(folder, b)| {
+                    guard.get(&b.id).is_some_and(|shard| {
+                        self.readonly
+                            || self
+                                .current_sig(folder, b)
+                                .is_some_and(|sig| sig == shard.content_sig)
+                    })
+                })
+                .count()
         };
 
         if ready_eligible_count == 0 {
-            let msg = if status_now.indexing {
+            let msg = if self.readonly {
+                if eligible.is_empty() {
+                    "当前筛选条件下暂无可检索书籍".to_string()
+                } else {
+                    "只读语义模式未找到预建向量分片，请先用 index-vectors 预建并拷入分片目录"
+                        .to_string()
+                }
+            } else if status_now.indexing {
                 "向量索引构建中，请稍候".to_string()
             } else if let Some(err) = &status_now.last_error {
                 format!("向量索引暂不可用：{}", err)
@@ -1715,7 +2152,7 @@ impl VectorEngine {
                 total_books: 0,
                 total_hits: 0,
                 hits: Vec::new(),
-                index_status: status_now,
+                index_status: self.public_status(),
                 message: Some(msg),
             });
         }
@@ -1734,14 +2171,31 @@ impl VectorEngine {
                 let Some(shard) = guard.get(&book.id) else {
                     continue;
                 };
-                if self.current_sig(folder, book).is_none_or(|sig| sig != shard.content_sig)
-                    || shard.dims != q_vec.len() || shard.chunks.is_empty() {
+                let allowed_chapters = if self.readonly {
+                    self.public_site_root
+                        .as_ref()
+                        .and_then(|root| public_site_chapters(root, folder, book))
+                } else {
+                    None
+                };
+                if (!self.readonly
+                    && self
+                        .current_sig(folder, book)
+                        .is_none_or(|sig| sig != shard.content_sig))
+                    || shard.dims != q_vec.len()
+                    || shard.chunks.is_empty()
+                {
                     continue;
                 }
 
                 // Keep top MAX_HITS_PER_BOOK chunks for this book.
                 let mut per_book: Vec<(usize, f32)> = Vec::new();
                 for idx in 0..shard.chunks.len() {
+                    if let Some(ref permitted) = allowed_chapters {
+                        if !permitted.contains(&shard.chunks[idx].chapter_id) {
+                            continue;
+                        }
+                    }
                     let offset = idx * shard.dims;
                     let cvec = &shard.vectors[offset..offset + shard.dims];
                     let score = dot_product(&q_vec, cvec).clamp(0.0, 1.0);
@@ -1871,5 +2325,154 @@ mod privacy_tests {
         fs::write(folder.join("book.json"), serde_json::to_vec(&unpublished).unwrap()).unwrap();
         assert!(public_site_chapters(&books, &folder, &book).is_none());
         assert!(public_site_chapters(&tmp.path().join("different"), &folder, &book).is_none());
+    }
+    #[test]
+    fn local_model_presets_have_expected_config_and_isolated_slugs() {
+        let e5 = LocalModelPreset::parse("");
+        assert_eq!(e5.key, "multilingual-e5-small");
+        assert_eq!(e5.dims, 384);
+        assert_eq!(e5.pooling, PoolingKind::Mean);
+        assert_eq!(e5.query_prefix, "query: ");
+        assert_eq!(e5.passage_prefix, "passage: ");
+        assert_eq!(
+            e5.model_slug(),
+            slugify_model("local-onnx", "intfloat-multilingual-e5-small-qint8")
+        );
+
+        let bge = LocalModelPreset::parse("bge-small-zh");
+        assert_eq!(bge.key, "bge-small-zh");
+        assert_eq!(bge.dims, 512);
+        assert_eq!(bge.pooling, PoolingKind::Cls);
+        assert_eq!(bge.pad_token_id, 0);
+        assert!(!bge.query_prefix.is_empty());
+        assert!(bge.passage_prefix.is_empty());
+        assert_eq!(
+            bge.model_slug(),
+            slugify_model("local-onnx", "baai-bge-small-zh-v1-5-qint8")
+        );
+        assert_ne!(e5.model_slug(), bge.model_slug());
+
+        // Aliases resolve cleanly; unknown falls back to default E5 preset.
+        assert_eq!(LocalModelPreset::parse("BAAI/bge-small-zh-v1.5").key, "bge-small-zh");
+        assert_eq!(LocalModelPreset::parse("unknown-preset").key, "multilingual-e5-small");
+    }
+
+    #[test]
+    fn readonly_mode_loads_prebuilt_shards_tolerating_mtime_drift_without_embedding_passages() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingEmbedder {
+            passage_calls: AtomicUsize,
+            query_calls: AtomicUsize,
+        }
+        impl Embedder for CountingEmbedder {
+            fn info(&self) -> EmbedderInfo {
+                EmbedderInfo {
+                    provider: "test".into(),
+                    model: "counting-v1".into(),
+                    model_slug: slugify_model("test", "counting-v1"),
+                    dimensions: 4,
+                }
+            }
+            fn min_score(&self) -> f32 {
+                0.5
+            }
+            fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+                self.passage_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(texts
+                    .iter()
+                    .map(|t| {
+                        if t.contains("量子力学") {
+                            vec![1.0, 0.0, 0.0, 0.0]
+                        } else {
+                            vec![0.0, 1.0, 0.0, 0.0]
+                        }
+                    })
+                    .collect())
+            }
+            fn embed_query(&self, query: &str) -> Result<Vec<f32>, String> {
+                self.query_calls.fetch_add(1, Ordering::SeqCst);
+                if query.contains("量子") {
+                    Ok(vec![1.0, 0.0, 0.0, 0.0])
+                } else {
+                    Ok(vec![0.0, 1.0, 0.0, 0.0])
+                }
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let books_root = tmp.path().join("books");
+        let folder = books_root.join("physics-demo");
+        fs::create_dir_all(folder.join("数据/原文")).unwrap();
+        let metadata = serde_json::json!({
+            "id": "physics-demo",
+            "title": "量子导论",
+            "author": "测试作者",
+            "edition": "V1",
+            "public": true,
+            "start": "C1",
+            "color": 0,
+            "count": 1,
+            "toc": [{"id": "C1", "title": "第一章", "order": 1}],
+            "public_tags": ["物理"]
+        });
+        fs::write(folder.join("book.json"), serde_json::to_vec(&metadata).unwrap()).unwrap();
+        let ch_path = folder.join("数据/原文/C1.json");
+        fs::write(
+            &ch_path,
+            serde_json::to_vec(&serde_json::json!([
+                {"id": "B1", "kind": "paragraph", "text": "量子力学描述微观粒子的波粒二象性与叠加态。"}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let stored = crate::store::load_site_book_stored(&folder).unwrap();
+        let book = crate::store::site_summary_from_stored(&folder, &stored);
+
+        // 1. Pre-build offline shard into data_dir/vectors
+        let builder_emb = Arc::new(CountingEmbedder {
+            passage_calls: AtomicUsize::new(0),
+            query_calls: AtomicUsize::new(0),
+        });
+        let report = build_offline_shards(
+            &tmp.path().join("vectors"),
+            builder_emb.clone(),
+            &[(folder.clone(), book.clone())],
+            Some(&books_root),
+        )
+        .unwrap();
+        assert_eq!(report.indexed_books, 1);
+        assert!(report.total_chunks >= 2);
+        assert_eq!(builder_emb.passage_calls.load(Ordering::SeqCst), 1);
+
+        // 2. Simulate cross-device transfer changing chapter file mtime/size slightly
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut ch_bytes = fs::read(&ch_path).unwrap();
+        ch_bytes.push(b'\n');
+        fs::write(&ch_path, &ch_bytes).unwrap();
+
+        // 3. Load in read-only engine: zero passage embeddings, single query embedding works!
+        let ro_emb = Arc::new(CountingEmbedder {
+            passage_calls: AtomicUsize::new(0),
+            query_calls: AtomicUsize::new(0),
+        });
+        let ro_engine =
+            VectorEngine::with_embedder_options(tmp.path().to_path_buf(), ro_emb.clone(), true);
+        assert!(ro_engine.is_readonly());
+        assert!(ro_engine.status().readonly);
+
+        ro_engine.trigger_sync_all(vec![(folder.clone(), book.clone())]);
+        ro_engine.trigger_index_book(folder.clone(), book.clone());
+        assert_eq!(ro_emb.passage_calls.load(Ordering::SeqCst), 0);
+        assert!(ro_engine.status().ready);
+        assert!(!ro_engine.status().indexing);
+
+        let resp = ro_engine
+            .search(&[(folder.clone(), book.clone())], "量子叠加态", &[], None, None)
+            .unwrap();
+        assert_eq!(resp.matched_book_ids, vec!["physics-demo".to_string()]);
+        assert_eq!(ro_emb.passage_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ro_emb.query_calls.load(Ordering::SeqCst), 1);
     }
 }

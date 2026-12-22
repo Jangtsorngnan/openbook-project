@@ -41,6 +41,9 @@ enum Commands {
         /// 启动后自动打开浏览器书架
         #[arg(long)]
         open: bool,
+        /// 只读语义向量模式：仅加载预建 .bin 分片响应查询，不启动后台建索引线程
+        #[arg(long)]
+        query_only_vector: bool,
     },
     /// 设置或更新管理员密码（写入 data/account.json）
     Password,
@@ -48,7 +51,21 @@ enum Commands {
     Import(cli::ImportArgs),
     /// 按清单逐本预检；加 --apply 才导入站内未公开副本
     Batch(cli::BatchArgs),
-}
+    /// 离线批量预建语义向量分片（供低配/ARM64 设备 --query-only-vector 复用）
+    IndexVectors {
+        /// 指定待索引的本地工作区书库目录
+        #[arg(long)]
+        library_dir: Option<PathBuf>,
+        /// 指定数据目录（默认读取 OBL_DATA 或 <app>/data）
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// 向量分片输出根目录（默认 <data-dir>/vectors-public-v2）
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// 同时索引站内已公开副本（<data-dir>/books）
+        #[arg(long)]
+        include_site: bool,
+    },}
 
 fn resolve_app_root() -> PathBuf {
     if let Ok(cwd) = env::current_dir() {
@@ -189,6 +206,90 @@ fn run_password_cmd(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn collect_public_site_books(books_dir: &Path) -> Vec<(PathBuf, openbook_server::store::BookSummary)> {
+    let mut items = Vec::new();
+    let Ok(entries) = fs::read_dir(books_dir) else {
+        return items;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && !openbook_server::store::is_symlink(p)
+                && p.file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|n| !n.starts_with('.'))
+                    .unwrap_or(false)
+        })
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        if let Ok(stored) = openbook_server::store::load_site_book_stored(&dir) {
+            if stored.public {
+                let sum = openbook_server::store::site_summary_from_stored(&dir, &stored);
+                items.push((dir, sum));
+            }
+        }
+    }
+    items
+}
+
+fn run_index_vectors_cmd(
+    app_root: &Path,
+    default_data_dir: &Path,
+    library_dir: Option<PathBuf>,
+    data_dir_override: Option<PathBuf>,
+    out_dir_override: Option<PathBuf>,
+    include_site: bool,
+) -> Result<(), String> {
+    let data_dir = data_dir_override.unwrap_or_else(|| default_data_dir.to_path_buf());
+    let books_dir = data_dir.join("books");
+    let out_dir = out_dir_override.unwrap_or_else(|| data_dir.join("vectors-public-v2"));
+
+    let mut targets: Vec<(PathBuf, openbook_server::store::BookSummary)> = Vec::new();
+    if let Some(lib_dir) = library_dir {
+        if !lib_dir.is_dir() {
+            return Err(format!("指定的 --library-dir 不是有效目录：{}", lib_dir.display()));
+        }
+        let canon = fs::canonicalize(&lib_dir).unwrap_or(lib_dir);
+        for folder in openbook_server::store::direct_folders(&canon, app_root) {
+            if let Ok(Some(sum)) = openbook_server::store::local_summary(&folder, None, false) {
+                targets.push((folder, sum));
+            }
+        }
+        if include_site {
+            targets.extend(collect_public_site_books(&books_dir));
+        }
+    } else {
+        targets.extend(collect_public_site_books(&books_dir));
+    }
+
+    if targets.is_empty() {
+        return Err(format!(
+            "未找到可索引书籍（请检查 {} 中的已公开站内副本，或通过 --library-dir 指定书库目录）",
+            books_dir.display()
+        ));
+    }
+
+    let embedder = openbook_server::vector::create_offline_embedder(&data_dir)?;
+    let site_root = books_dir.is_dir().then_some(books_dir.as_path());
+    let report =
+        openbook_server::vector::build_offline_shards(&out_dir, embedder, &targets, site_root)?;
+
+    println!(
+        "向量预建完成：模型={} ({}, {}d) | 新建={} 本 | 复用={} 本 | 语义块={} | 大小={:.2} MB | 输出={}",
+        report.model,
+        report.model_slug,
+        report.dimensions,
+        report.indexed_books,
+        report.skipped_books,
+        report.total_chunks,
+        report.total_bytes as f64 / (1024.0 * 1024.0),
+        report.out_dir.display()
+    );
+    Ok(())
+}
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -225,9 +326,28 @@ async fn main() {
         site_only: false,
         library_dir: None,
         open: false,
+        query_only_vector: false,
     });
 
     match cmd {
+        Commands::IndexVectors {
+            library_dir,
+            data_dir: cli_data_dir,
+            out_dir,
+            include_site,
+        } => {
+            if let Err(err) = run_index_vectors_cmd(
+                &app_root,
+                &data_dir,
+                library_dir,
+                cli_data_dir,
+                out_dir,
+                include_site,
+            ) {
+                eprintln!("{}", err);
+                std::process::exit(1);
+            }
+        }
         Commands::Import(args) => match cli::import(&data_dir, args) {
             Ok(failed) => if failed { std::process::exit(2); },
             Err(e) => { eprintln!("{}", e); std::process::exit(1); }
@@ -248,6 +368,7 @@ async fn main() {
             site_only,
             library_dir,
             open,
+            query_only_vector,
         } => {
             if !web_dir.join("index.html").is_file() || !web_dir.join("offline-worker.js").is_file() {
                 eprintln!("未找到现有前端资源，请通过 --web-dir 或 OBL_WEB_DIR 指定 web 目录");
@@ -328,6 +449,8 @@ async fn main() {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_UPSTREAM_REPO.to_string());
 
+            let vector_readonly = query_only_vector
+                || openbook_server::vector::env_flag_true("OBL_VECTOR_READONLY");
             let state = AppState::from_config(AppConfig {
                 app_root: app_root.clone(),
                 web_dir,
@@ -338,6 +461,7 @@ async fn main() {
                 upstream_repo,
                 command_runner: None,
                 embedder: None,
+                vector_readonly,
             });
             // Indexing is lazy: never warm private books or download models at service startup.
             let router = build_router(state);
@@ -360,6 +484,9 @@ async fn main() {
                 println!("本机工作区书库：{}", ws.display());
             } else if site_only {
                 println!("运行模式：仅站内副本（--site-only）");
+            }
+            if vector_readonly {
+                println!("向量模式：只读查询（--query-only-vector），不启动后台建索引线程");
             }
             if open {
                 open_browser(&url);

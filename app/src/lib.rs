@@ -40,6 +40,7 @@ pub struct AppConfig {
     pub upstream_repo: String,
     pub command_runner: Option<Arc<dyn CommandRunner>>,
     pub embedder: Option<Arc<dyn Embedder>>,
+    pub vector_readonly: bool,
 }
 
 pub struct AppState {
@@ -71,8 +72,10 @@ impl AppState {
             .command_runner
             .unwrap_or_else(|| Arc::new(RealCommandRunner));
         let vector_engine = match cfg.embedder {
-            Some(emb) => VectorEngine::with_embedder(cfg.data_dir.clone(), emb),
-            None => VectorEngine::from_env_lazy(cfg.data_dir.clone()),
+            Some(emb) => {
+                VectorEngine::with_embedder_options(cfg.data_dir.clone(), emb, cfg.vector_readonly)
+            }
+            None => VectorEngine::from_env_with_options(cfg.data_dir.clone(), cfg.vector_readonly),
         };
         Arc::new(Self {
             app_root: cfg.app_root,
