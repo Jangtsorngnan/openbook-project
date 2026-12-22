@@ -651,8 +651,134 @@ const Reader=(() => {
       toast('已更新站内译文');
     }catch(err){toast(err.message,true)}finally{$('#publishEdit').disabled=false}
   }
+  function requestChapter(book,code){
+    const edition=book.local?'?edition='+encodeURIComponent(book.edition):'';
+    return api('book/'+book.id+'/chapter/'+code+edition);
+  }
+
+  const findDialog=$('#book-search');
+  const findText=$('#find-text');
+  const findResults=$('#find-results');
+  const findCount=$('#find-count');
+  let findRun=0, findTimer, findOwner, searchJump;
+  const chapterCache=new Map();
+
+  function showHit(id,source){
+    if(view==='pure' && state.primary!==(source?'en':'zh'))pickLanguage(source?'en':'zh');
+    if(view==='desk' && blockEl(id)){
+      setBlockDisplay(id,source?'source':'current');
+      setFocus(id,{instant:true,wsScroll:true});
+    }
+    const row=entry(id);
+    if(!row)return;
+    row.scrollIntoView({block:'center'});
+    selectPair(row);
+    row.animate?.([{backgroundColor:'#f6e3a8'},{backgroundColor:'transparent'}],{duration:1600});
+  }
+
+  function resultButton(ch,b,text,match,source){
+    const button=document.createElement('button');
+    const label=document.createElement('small');
+    label.textContent=ch.title+' · '+(source?'原文':'译文');
+    const mark=document.createElement('mark');
+    mark.textContent=match[0];
+    const start=match.index,end=start+match[0].length;
+    button.append(label,(start>32?'…':'')+text.slice(Math.max(0,start-32),start),mark,
+      text.slice(end,end+54)+(text.length>end+54?'…':''));
+    button.onclick=()=>{
+      findDialog.close();
+      if(ch.code===state.current.code){showHit(b.id,source);return}
+      const hash=url(state.book.id,ch.code)+'/'+encodeURIComponent(b.id);
+      searchJump={hash,source};
+      location.hash=hash;
+    };
+    return button;
+  }
+
+  async function searchBook(run,query){
+    const pattern=new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\s+/g,'\\s+'),'iu');
+    const hits=[];
+    let failed=0, shown=0;
+    const more=document.createElement('button');
+    more.textContent='显示更多';
+    function nextPage(end=shown+40){
+      more.remove();
+      for(const hit of hits.slice(shown,end)){
+        findResults.append(resultButton(...hit));
+        shown++;
+      }
+      if(shown<hits.length)findResults.append(more);
+    }
+    more.onclick=()=>nextPage();
+    const chapters=[state.current,...state.chapters.filter(ch=>ch!==state.current)];
+    for(const [i,ch] of chapters.entries()){
+      if(run!==findRun||!findDialog.open)return;
+      const key=ch.code;
+      if(!ch.blocks.length&&!chapterCache.has(key)){
+        chapterCache.set(key,requestChapter(state.book,key));
+      }
+      let rows;
+      try{rows=ch.blocks.length?ch.blocks:await chapterCache.get(key)}
+      catch{
+        if(run!==findRun)return;
+        chapterCache.delete(key);
+        failed++;
+        rows=[];
+      }
+      if(run!==findRun||!findDialog.open)return;
+      for(const b of rows){
+        for(const source of [false,true]){
+          const text=source?b.text:(asReader()?b.translated:ch.workMap?.[b.id]??b.translated);
+          if(typeof text!=='string'||!text)continue;
+          const match=pattern.exec(text);
+          if(match)hits.push([ch,b,text,match,source]);
+        }
+      }
+      if(shown<40)nextPage(40);
+      else if(hits.length>shown)findResults.append(more);
+      const progress=i+1<chapters.length?' · '+(i+1)+' / '+chapters.length+' 章':'';
+      findCount.textContent=hits.length+' 条结果'+progress+(failed?' · '+failed+' 章未加载':'');
+    }
+  }
+
+  function scheduleFind(){
+    clearTimeout(findTimer);
+    const run=++findRun;
+    const query=findText.value.trim();
+    findResults.replaceChildren();
+    findCount.textContent='';
+    if(query)findTimer=setTimeout(()=>searchBook(run,query),250);
+  }
+  function openFind(){
+    if(!active||!state.current||document.querySelector('dialog[open]'))return;
+    if(findOwner!==state.book.path){
+      findText.value='';
+      findOwner=state.book.path;
+    }
+    findDialog.showModal();
+    findText.select();
+    scheduleFind();
+  }
+  findText.oninput=scheduleFind;
+  findDialog.onclose=()=>{
+    findRun++;
+    clearTimeout(findTimer);
+    chapterCache.clear();
+    findResults.replaceChildren();
+  };
+  $('#find-book').onclick=openFind;
+  document.addEventListener('keydown',e=>{
+    if(!active||!(e.ctrlKey||e.metaKey)||e.key.toLowerCase()!=='f'||e.altKey||e.shiftKey)return;
+    if(findDialog.open){e.preventDefault();findText.select();return}
+    if(document.querySelector('dialog[open]'))return;
+    e.preventDefault();
+    openFind();
+  });
+
   async function loadReader(book,code,jump,started){
     const token=++navigation;
+    const hit=searchJump?.hash===location.hash?searchJump:null;
+    searchJump=null;
     saveReadingPosition();
     if(!await leaveDraft()){
       if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
@@ -663,7 +789,7 @@ const Reader=(() => {
     if(!target)throw new Error('章节不存在');
     const cache=new Map();
     const fetchChapter=async cid=>{
-      const rows=await api('book/'+book.id+'/chapter/'+cid+(book.local?'?edition='+encodeURIComponent(book.edition):''));
+      const rows=await requestChapter(book,cid);
       cache.set(cid,rows);
     };
     await fetchChapter(code);
@@ -717,6 +843,9 @@ const Reader=(() => {
       if(restore){const el=entry(jump);if(el){el.scrollIntoView({block:'center'});selectPair(el)}}
       else restoreReadingPosition();
       readingPositionReady=true;
+    });
+    if(hit&&restore)requestAnimationFrame(()=>{
+      if(token===navigation&&state.current?.code===code)showHit(jump,hit.source);
     });
     requestAnimationFrame(()=>{$('#toc-list .active')?.scrollIntoView({block:'nearest'})});
     return true;

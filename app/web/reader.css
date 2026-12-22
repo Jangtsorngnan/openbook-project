@@ -569,3 +569,17 @@ body[data-view=pure] #selection-tools{display:inline-flex}
 
 #desk-display-settings{display:grid;gap:14px}
 #desk-display-settings[hidden]{display:none}
+
+#find-book{display:grid;place-items:center;color:var(--green);padding:5px}
+#book-search{width:min(580px,94vw);padding:16px;max-height:80dvh}
+#book-search[open]{display:flex;flex-direction:column;gap:10px}
+.find-input{display:flex;gap:6px;align-items:center}
+.find-input input{min-width:0;font-size:16px}
+.find-input button{font-size:21px;line-height:1}
+#find-count,#find-results small{display:block;color:var(--muted);font:12px/1.6 system-ui}
+#find-count:empty,#find-results:empty{display:none}
+#find-results{overflow:auto;overscroll-behavior:contain}
+#find-results button{display:block;width:100%;padding:12px 8px;text-align:left;white-space:normal;overflow-wrap:anywhere;font:16px/1.7 var(--serif);border-top:1px solid var(--line)}
+#find-results mark{background:#f9e6ad;color:inherit}
+@media(max-width:480px){.boardHead{gap:3px;padding-inline:6px}#find-book{padding:4px}#btn-toc{padding:4px}}
+@media(max-width:390px){#btn-library.logo svg{width:20px}#find-book svg{width:16px}}
