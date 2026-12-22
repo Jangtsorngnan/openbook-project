@@ -89,7 +89,7 @@ jobs:
           flutter build ios --release --no-codesign --build-name "$build_name" --build-number "$build_number"
           app=build/ios/iphoneos/Runner.app
           test -f "$app/Runner"
-          lipo -verify_arch arm64 "$app/Runner"
+          lipo "$app/Runner" -verify_arch arm64
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$build_name"
           test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build_number"
       - name: Package unsigned IPA artifact
