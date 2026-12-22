@@ -33,3 +33,26 @@ test('literal bilingual search, pagination, edition, chapter jump and cache',asy
   items[2].onclick();
   assert.equal(ctx.location.hash,'#/read/demo/C002/P0');
 });
+
+test('workbench search includes saved drafts and selected target in unloaded chapters only where relevant',async()=>{
+  const src=web('reader.js'),nodes={};
+  const $=id=>nodes[id]??={open:true,append(){},remove(){}};
+  const current={code:'C001',blocks:[{id:'P1',translated:'published A'}],workMap:{P1:'live edit'}};
+  let reading=false;
+  const ctx={$,asReader:()=>reading,drafts:[
+    {chapter:'C001',id:'P1',text:'superseded edit'},
+    {chapter:'C002',id:'P1',text:'saved edit'},
+    {chapter:'C002',id:'P2',text:''}],
+    state:{current,chapters:[current,{code:'C002',blocks:[],workMap:{}}],book:{id:'demo',local:true,edition:'V1'},target:'V2'},
+    document:{createElement:()=>({append(){},remove(){}}),addEventListener(){}},
+    api:async()=>[{id:'P1',translated:'published B',versions:{V2:'target B'}},
+      {id:'P2',translated:'cleared line'},{id:'P3',translated:'published C',versions:{V2:'target C'}},
+      {id:'P4',text:'source line',translated:'fallback line'}]};
+  vm.runInNewContext(src.slice(src.indexOf('  function requestChapter'),src.indexOf('  async function loadReader')),ctx);
+  const count=async (query,n)=>{await ctx.searchBook(0,query);assert.equal($('#find-count').textContent,n+' 条结果',query)};
+  for(const word of ['live edit','saved edit','target C','source line','fallback line']) await count(word,1);
+  for(const word of ['superseded edit','cleared line','published B','target B','published C']) await count(word,0);
+  reading=true;
+  for(const word of ['published A','published B','cleared line','published C']) await count(word,1);
+  for(const word of ['live edit','saved edit','target C']) await count(word,0);
+});

@@ -5,7 +5,7 @@
 const NS = 'openbook-offline-v1:', INDEX = NS + 'index';
 const BOOKS_KEY = '/__openbook_offline/books', SHELL_KEY = '/__openbook_offline/shell';
 const AGE = 7 * 86400 * 1000, MAX_BOOKS = 8;
-const allowedShell = /^\/web\/(?:index\.html|icon\.svg|(?:app|reader|offline-client|contribution-review)\.js|(?:reader|style|offline|contribution-review)\.css)(?:\?v=[\w.-]+)?$/;
+const allowedShell = /^\/web\/(?:index\.html|icon\.svg|(?:app|reader|word|offline-client|contribution-review)\.js|(?:reader|style|offline|contribution-review)\.css)(?:\?v=[\w.-]+)?$/;
 const bookId = /^[a-z0-9-]{1,64}$/;
 const sha = /^[a-f0-9]{64}$/;
 const maxBytes = 160 * 1024 * 1024;
@@ -96,11 +96,14 @@ async function copyShell() {
   const html = await page.clone().text();
   const old = await getIndex(SHELL_KEY, null);
   const previous = await getFrom(old, '/');
-  if (previous && await previous.text() === html) return;
-  const paths = [...new Set([...html.matchAll(/\b(?:src|href)=["'](\/web\/[^"'<>]+)["']/g)]
+  const paths = [...new Set([...html.matchAll(/\b(?:src|href|data-offline-module)=["'](\/web\/[^"'<>]+)["']/g)]
     .map(match => match[1]).filter(path => allowedShell.test(path)))];
   if (!paths.some(path => path.startsWith('/web/app.js')) ||
       !paths.some(path => path.startsWith('/web/reader.js'))) throw Error('读书页不完整');
+  if (previous && await previous.text() === html) {
+    const stored = new Set((await (await caches.open(old)).keys()).map(request => request.url));
+    if (paths.every(path => stored.has(url(path)))) return;
+  }
   const name = NS + 'shell:' + crypto.randomUUID();
   const next = await caches.open(name);
   try {
@@ -129,7 +132,7 @@ async function download(id, refreshOnly) {
     return { saved: false };
   }
   if (old?.revision === next.revision) {
-    if (!refreshOnly) await copyShell();
+    await copyShell();
     // Renew only on authoritative public confirmation.
     await putIndex(BOOKS_KEY, records.map(record => record === old ? { ...old, until: Date.now() + AGE } : record));
     return { saved: true, unchanged: true };
@@ -159,7 +162,7 @@ async function download(id, refreshOnly) {
     }
     if (confirmed.revision !== next.revision) throw Error('书籍正在更新，请稍后重试');
     // Keep the previous shell fully usable on a failed book update.
-    if (!refreshOnly || !await getIndex(SHELL_KEY, null)) await copyShell();
+    await copyShell();
     await putIndex(BOOKS_KEY, [...records.filter(item => item.book.id !== id), {
       book: next.book, revision: next.revision, files: next.files, cache: name, until: Date.now() + AGE
     }]);
@@ -204,7 +207,7 @@ async function fallback(path, key) {
     }
     const books = (await booksIndex()).filter(usable);
     if (path === '/api/books') return new Response(JSON.stringify({
-      admin: false, books: books.map(record => record.book), offline: true
+      admin: false, books: books.map(record => record.book), offline: true, direct_view: false
     }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
     const book = books.find(record => record.book.id === key);
     if (!book || !Object.hasOwn(book.files, path)) return;
@@ -217,7 +220,10 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const dest = new URL(e.request.url);
   if (dest.origin !== self.location.origin) return;
-  const path = dest.pathname + dest.search;
+  // A mode link opens the same reader shell; never strip parameters from API/asset requests.
+  const modeLink = e.request.mode === 'navigate' && dest.pathname === '/' &&
+    dest.searchParams.size === 1 && ['pure', 'parallel', 'desk'].includes(dest.searchParams.get('mode'));
+  const path = modeLink ? '/' : dest.pathname + dest.search;
   const book = dest.pathname.match(/^\/api\/book\/([a-z0-9-]{1,64})(?:\/|$)/);
   if (path !== '/' && path !== '/api/books' && !allowedShell.test(path) && (!book || dest.search)) return;
   e.respondWith(fetch(e.request).catch(async error => {

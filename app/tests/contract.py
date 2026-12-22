@@ -20,7 +20,7 @@ import time
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
-PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB9kAAAAASUVORK5CYII=")
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNkaGBgYGBgYmBgYGBgAAAGKgCE5tEtPAAAAABJRU5ErkJggg==")
 IMAGE = hashlib.sha256(PNG).hexdigest()[:32] + ".png"
 SECRET = "synthetic-private-value"
 PASSWORD = "synthetic-admin-pass-1"
@@ -118,6 +118,7 @@ def expect_secret_free(value):
 
 
 def site_shelf(value):
+    assert value["direct_view"] is False
     expect_secret_free(value)
     assert value["admin"] is False
     assert len(value["books"]) == 1
@@ -142,6 +143,7 @@ def site_chapter(value):
 
 
 def direct_shelf(value):
+    assert value["direct_view"] is True
     expect_secret_free(value)
     assert value["admin"] is False
     assert len(value["books"]) == 1
@@ -229,7 +231,7 @@ def unused_port():
 
 
 @contextmanager
-def server(root, data, binary, direct=None, site_only_flag=True):
+def server(root, data, binary, direct=None, site_only_flag=True, workspace=None):
     port = unused_port()
     env = {k: v for k,v in os.environ.items() if not k.startswith("OBL_")}
     env["OBL_DATA"] = str(data)
@@ -237,7 +239,9 @@ def server(root, data, binary, direct=None, site_only_flag=True):
     if direct:
         env["OBL_BOOKS_DIR"] = str(direct)
     command = [str(binary), "serve", "--host", "127.0.0.1", "--port", str(port)]
-    if not direct and site_only_flag:
+    if workspace:
+        command += ["--library-dir", str(workspace)]
+    elif not direct and site_only_flag:
         command += ["--site-only"]
     name = "rust" + ("-direct" if direct else "-site") + ".log"
     with (root / name).open("w+") as log:

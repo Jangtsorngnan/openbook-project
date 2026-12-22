@@ -369,6 +369,7 @@ pub async fn get_books(
                 StatusCode::OK,
                 Json(json!({
                     "admin": admin,
+                    "direct_view": state.direct,
                     "books": books
                 })),
             )

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from zipfile import ZipFile
 from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright
@@ -28,13 +29,20 @@ def fault_proxy(port, data):
         def log_message(self, *_):
             pass
         def forward(self):
+            if self.path.startswith("/web/"):
+                with (data/"asset-requests.txt").open("a") as out:
+                    out.write(self.path+"\n")
+                if self.path.startswith("/web/word.js") and (data/"fail-export-module").exists():
+                    self.send_response(503); self.send_header("Content-Length","0"); self.end_headers()
+                    return
             if self.path.startswith("/api/book/test/chapter/"):
                 with (data/"requests.txt").open("a") as out:
                     out.write(self.path.rsplit("/",1)[-1]+"\n")
                 if self.path.endswith("/C002") and (data/"interrupt").exists():
                     self.send_response(503); self.send_header("Content-Length","0"); self.end_headers()
                     return
-            conn=HTTPConnection("127.0.0.1",port,timeout=10)
+            upstream = data / "switch-to-port"
+            conn=HTTPConnection("127.0.0.1",int(upstream.read_text()) if upstream.exists() else port,timeout=10)
             try:
                 length=int(self.headers.get("Content-Length",0))
                 body=self.rfile.read(length) if length else None
@@ -59,6 +67,150 @@ def fault_proxy(port, data):
 
 
 class OfflineBrowser(unittest.TestCase):
+    def assert_export(self, page, bilingual):
+        page.get_by_role("button", name="更多", exact=True).click()
+        page.get_by_role("button", name="导出 Word", exact=True).click()
+        label = "双语对照" if bilingual else "中文译本"
+        with page.expect_download(timeout=15000) as result:
+            page.get_by_role("button", name=label, exact=True).click()
+        download = result.value
+        self.assertEqual(download.suggested_filename, f"离线测试书_{label}_V1.docx")
+        with ZipFile(download.path()) as package:
+            self.assertIsNone(package.testzip())
+            doc = package.read("word/document.xml").decode()
+            for chapter in ("C001", "C002", "C003"):
+                self.assertIn(chapter + " 原始译文", doc)
+            self.assertEqual("Read this paragraph" in doc, bilingual)
+            self.assertIn("word/media/1.png", package.namelist())
+
+    def test_direct_reader_does_not_offer_unsupported_offline_save(self):
+        from contract import account_fixture, direct_fixture, PASSWORD, server
+        binary = Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as tmp, sync_playwright() as automation:
+            root = Path(tmp)
+            books, book_id, _ = direct_fixture(root)
+            account_fixture(root)
+            with server(root, root, binary, direct=books) as port:
+                origin = f"http://127.0.0.1:{port}"
+                browser = automation.chromium.launch(executable_path=os.getenv("OPENBOOK_CHROMIUM"),
+                                                     args=["--no-sandbox"])
+                page = browser.new_page()
+                page.goto(origin)
+                page.locator("#grid .card").wait_for()
+                self.assertEqual(page.request.get(origin+"/api/offline/book/"+book_id).status, 404)
+                self.assertEqual(page.get_by_role("button", name="双语书 · 保存离线").count(), 0)
+                self.assertTrue(page.request.get(origin+"/api/books").json()["direct_view"])
+                self.assertEqual(page.request.post(origin+"/api/login", headers={"X-OBL":"1"},
+                                                   data={"password": PASSWORD}).status, 200)
+                page.reload()
+                page.locator("#grid .card").wait_for()
+                self.assertEqual(page.locator("#grid .publish").count(), 0)
+                page.locator("#grid .card a").click()
+                page.locator("#content p").first.wait_for()
+                page.locator('button[data-view="desk"]').click()
+                page.get_by_role("button", name="更多", exact=True).click()
+                for selector in ("#publishEdit", "#reviewContribution"):
+                    self.assertFalse(page.locator(selector).is_visible())
+                self.assertTrue(page.locator("#exportWord").is_visible())
+                browser.close()
+
+    def test_switch_to_direct_preserves_drafts_not_old_site_shelf(self):
+        from browser_parity import create_offline_fixture
+        from contract import direct_fixture, server
+        binary = Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as tmp, sync_playwright() as automation:
+            root = Path(tmp)
+            site = root / "site"
+            create_offline_fixture(site)
+            books, _, _ = direct_fixture(root)
+            with server(root, site, binary) as site_port, server(root, root, binary, direct=books) as direct_port, \
+                    fault_proxy(site_port, root) as origin:
+                browser = automation.chromium.launch(executable_path=os.getenv("OPENBOOK_CHROMIUM"),
+                                                     args=["--no-sandbox"])
+                context = browser.new_context()
+                page = context.new_page()
+                page.goto(origin)
+                page.get_by_role("button",name="离线测试书 · 保存离线").click()
+                page.get_by_text("已离线保存",exact=True).wait_for()
+                draft = 'obl.edits.1.["test","V1"]'
+                page.evaluate("k=>localStorage.setItem(k,'test draft')",draft)
+                (root / "switch-to-port").write_text(str(direct_port))
+                page.reload()
+                page.get_by_role("heading",name="双语书").wait_for()
+                self.assertEqual(page.evaluate("()=>OpenBookOffline.send('list')"), [])
+                context.set_offline(True)
+                page.reload()
+                page.locator("#empty").wait_for()
+                self.assertEqual(page.locator("#grid .card").count(), 0)
+                self.assertEqual(page.evaluate("k=>localStorage.getItem(k)",draft),"test draft")
+                browser.close()
+
+    def test_offline_word_and_shell_upgrade(self):
+        from browser_parity import create_offline_fixture
+        from contract import server
+        binary = Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as tmp, sync_playwright() as automation:
+            root = Path(tmp)
+            create_offline_fixture(root)
+            with server(root, root, binary) as port, fault_proxy(port, root) as origin:
+                browser = automation.chromium.launch(executable_path=os.getenv("OPENBOOK_CHROMIUM"),
+                                                     args=["--no-sandbox"])
+                context = browser.new_context(viewport={"width": 420, "height": 780})
+                page = context.new_page()
+                page.goto(origin)
+                page.get_by_role("button", name="离线测试书 · 保存离线").click()
+                page.get_by_text("已离线保存", exact=True).wait_for()
+                context.set_offline(True)
+                page.goto(origin + "/#/read/test/C001")
+                page.locator("#content p").first.wait_for()
+                page.select_option("#compact", "desk")
+                self.assert_export(page, True)
+
+                # Model a previously saved reader shell missing its lazy Word writer.
+                # An interrupted repair must keep that shell readable.
+                writer = page.locator("#exportWord").get_attribute("data-offline-module")
+                self.assertTrue(page.evaluate("""async path => {
+                    const shell = (await caches.keys()).find(n => n.includes(':shell:'));
+                    return (await caches.open(shell)).delete(path);
+                }""", writer))
+                context.set_offline(False)
+                failed = root / "fail-export-module"
+                failed.touch()
+                error = page.evaluate("""() => OpenBookOffline.send('refresh',{id:'test'})
+                                    .then(() => '', e => e.message)""")
+                self.assertIn("无法完整保存", error)
+                context.set_offline(True)
+                page.reload()
+                page.locator("#content p").first.wait_for()
+                self.assertIn("原始译文", page.locator("#content").inner_text())
+
+                # Same book revision: upgrade without removing/resaving the book.
+                context.set_offline(False)
+                failed.unlink()
+                refresh = "() => OpenBookOffline.send('refresh',{id:'test'})"
+                self.assertTrue(page.evaluate(refresh)["unchanged"])
+                assets = root / "asset-requests.txt"
+                assets.write_text("")
+                self.assertTrue(page.evaluate(refresh)["unchanged"])
+                self.assertEqual(assets.read_text(), "")  # healthy shell: no JS/CSS redownloads
+
+                # A new desktop tab cannot reuse the mobile page's JS module instance.
+                page.close()
+                page = context.new_page()
+                page.set_viewport_size({"width": 1280, "height": 800})
+                context.set_offline(True)
+                page.goto(origin + "/#/read/test/C002")
+                page.locator("#content p").first.wait_for()
+                page.locator('button[data-view="desk"]').click()
+                self.assert_export(page, False)
+                # Mode links are supported reader entry points, including cold navigation offline.
+                for mode, chapter in (("pure", "C001"), ("desk", "C003"), ("parallel", "C002")):
+                    page.goto(f"{origin}/?mode={mode}#/read/test/{chapter}")
+                    page.locator("#content p").first.wait_for()
+                    self.assertEqual(page.locator("body").get_attribute("data-view"), mode)
+                    self.assertIn(chapter, page.locator("#content").inner_text())
+                browser.close()
+
     def test_offline_reader_and_atomic_refresh(self):
         from browser_parity import create_offline_fixture
         from contract import server

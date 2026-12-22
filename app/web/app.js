@@ -6,7 +6,7 @@ function el(tag,text,cls){
   if(cls)node.className=cls;
   return node;
 }
-let admin=false, library=[],ticket=0,timer,shelfOffline=false,renderedHash=null;
+let admin=false, library=[],ticket=0,timer,shelfOffline=false,directView=false,renderedHash=null;
 let savedBooks=new Set();
 const offlineRefreshing=new Map();
 const offlinePending=new Set();
@@ -167,7 +167,7 @@ function drawShelf(){
       meta.append(select);
     }else meta.append(el('span',b.edition));
     a.append(cover,el('h3',b.title));card.append(a,meta);
-    if(!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
+    if(!directView&&!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
       const controls=el('div',null,'offline-controls');
       const saved=savedBooks.has(b.id), pending=offlinePending.has(b.id);
       const btn=el('button',pending?'保存中…':saved?'移除离线副本':'保存离线','offline-book');
@@ -187,7 +187,7 @@ function drawShelf(){
       if(saved)controls.append(el('small','已离线保存'));
       card.append(controls);
     }
-    if(admin&&!b.local){
+    if(admin&&!directView&&!b.local){
       const btn=el('button',b.public?'下架':'上架','publish'+(b.public?'':' draft'));
       btn.onclick=async()=>{
         if(!confirm((b.public?'下架':'向所有访客开放')+'《'+b.title+'》的原文和 '+b.edition+' 译文？'))return;
@@ -210,9 +210,11 @@ async function route(){
     const state=await api('books');
     if(current!==ticket)return;
     admin=state.admin;library=state.books;shelfOffline=state.offline===true;
+    directView=state.direct_view===true;
     $('#account').hidden=shelfOffline;
-    if(OpenBookOffline.available){
-      const ids=library.filter(book=>!book.local&&book.public===true).map(book=>book.id);
+    if(OpenBookOffline.available&&(!directView||navigator.serviceWorker.controller)){
+      // A changed deployment must not offer a previous site’s cached shelf as direct books.
+      const ids=directView?[]:library.filter(book=>!book.local&&book.public===true).map(book=>book.id);
       OpenBookOffline.send(shelfOffline?'list':'reconcile',{ids}).then(found=>{
         if(current!==ticket)return;
         savedBooks=new Set(found);
@@ -236,7 +238,7 @@ async function route(){
     if(current!==ticket||requestedHash!==location.hash)return;
     renderedHash=requestedHash;
     rememberPref('obl.chapter.'+id,cid);
-    if(!shelfOffline&&OpenBookOffline.available&&!active.local&&active.public===true&&!(Date.now()-(offlineRefreshing.get(id)||0)<600000)){
+    if(!directView&&!shelfOffline&&OpenBookOffline.available&&!active.local&&active.public===true&&!(Date.now()-(offlineRefreshing.get(id)||0)<600000)){
       offlineRefreshing.set(id,Date.now());
       OpenBookOffline.send('refresh',{id}).then(result=>{
         if(result.saved)savedBooks.add(id);else savedBooks.delete(id);

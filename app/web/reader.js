@@ -131,8 +131,8 @@ const Reader=(() => {
     t = String(t || '').trim();
     return PART_CN[t.toUpperCase()] || t;
   }
-  function deriveTitle(ch) {
-    const txt = id => (ch.workMap[id] ?? ch.baseMap[id] ?? '').trim();
+  function deriveTitle(ch, published=false) {
+    const txt = id => ((published?ch.baseMap[id]:ch.workMap[id]??ch.baseMap[id]) ?? '').trim();
     const hs = ch.blocks.filter(b => b.kind === 'heading');
     const [marker, part, chapter] = hs;
     if (chapter && ROMAN_RE.test(String(marker.text || '').trim()) &&
@@ -269,6 +269,7 @@ const Reader=(() => {
     for (const ch of state.chapters) {
       buildChapterMaps(ch);
       ch.title = ch.blocks.length ? deriveTitle(ch) : ch.originalTitle;
+      ch.readTitle = ch.blocks.length ? deriveTitle(ch,true) : ch.originalTitle;
     }
     state.displayOverrides.clear();
     state.focusId = null;
@@ -320,6 +321,7 @@ const Reader=(() => {
     document.body.classList.remove('drawer');
     document.body.classList.toggle('toc-collapsed',asReader()||innerWidth<1110||readJSON(KEY.tocCollapsed,false));
     applyReadStyle();
+    if($('#preferences').open)syncPreferenceControls();
     layoutReaderCenter();
   }
   function applyReadStyle(){
@@ -372,9 +374,10 @@ const Reader=(() => {
       if(focus&&pairMode())selectPair(entry(focus));
     }
   }
-  function pickLanguage(mode){
+  function pickLanguage(mode,remember=true){
     if(asReader()){
-      state.readerLanguage=state.primary=mode;
+      state.primary=mode;
+      if(remember){state.readerLanguage=mode;setPref('obl.readerLanguage',mode)}
       clearSentenceHighlights();renderTopbar();anchored(()=>renderReading(state.current));
     }else{state.editorLanguage=mode;setPrimary(mode)}
   }
@@ -438,7 +441,7 @@ const Reader=(() => {
     state.wsRows.clear();wsList.replaceChildren();
     for (const {block: b, structural, subtitle} of chapterItems(ch)) {
       if (structural) {
-        f.appendChild(groupLabel(ch, b, subtitle));
+        f.appendChild(readGroupLabel(b, subtitle, state.primary==='en'));
         continue;
       }
       if(b.kind==='figure'){f.appendChild(makeFigure(b));continue}
@@ -471,14 +474,17 @@ const Reader=(() => {
     $('#shackle').setAttribute('d',locked?'M8 10V6a4 4 0 0 1 8 0v4M12 14v3':'M8 10V6a4 4 0 0 1 8 0M12 14v3');
   }
   function protectedText(){return small.matches&&locked}
+  function syncPreferenceControls(){
+    const reading=asReader();
+    $('#read-display-settings').hidden=!reading;
+    $('#desk-display-settings').hidden=reading;
+    if(!reading)fillDeskDisplaySettings();
+  }
   function bindModes(){
     for(const b of document.querySelectorAll('.layouts button'))b.onclick=()=>changeView(b.dataset.view);
     $('#compact').onchange=e=>changeView(e.target.value);
     $('#size').onclick=()=>{
-      const reading=asReader();
-      $('#read-display-settings').hidden=!reading;
-      $('#desk-display-settings').hidden=reading;
-      if (!reading) fillDeskDisplaySettings();
+      syncPreferenceControls();
       $('#preferences').showModal();
     };
     $('#desk-display-settings').addEventListener('change',saveDeskDisplaySettings);
@@ -502,7 +508,7 @@ const Reader=(() => {
     importDraft.id='reviewContribution';
     $('#menu').append(importDraft);
     importDraft.onclick=()=>{
-      if(!admin||state.book?.local||!state.current||$('#reader').inert||typeof ContributionReview==='undefined')return;
+      if(!admin||directView||state.book?.local||!state.current||$('#reader').inert||typeof ContributionReview==='undefined')return;
       const book=state.book,edition=state.base,chapter=state.current.code;
       ContributionReview.open({book:book.id,edition,chapter,request:api,
         isCurrent:()=>active&&admin&&state.book===book&&state.base===edition&&state.current?.code===chapter});
@@ -512,8 +518,8 @@ const Reader=(() => {
       const id=state.focusId,ch=state.current;
       const figure=state.blockById.get(id)?.kind==='figure';
       $('#restoreParagraph').hidden=figure||protectedText()||!id||!ch||ch.baseMap[id]==null||ch.baseMap[id]===ch.workMap[id];
-      $('#publishEdit').hidden=figure||state.book.local||!admin;
-      importDraft.hidden=!admin||state.book.local||!ch||typeof ContributionReview==='undefined';
+      $('#publishEdit').hidden=figure||directView||state.book.local||!admin;
+      importDraft.hidden=!admin||directView||state.book.local||!ch||typeof ContributionReview==='undefined';
     };
     document.addEventListener('pointerdown',e=>{if(!e.target.closest('#more,#menu'))$('#menu').hidden=true});
     document.addEventListener('keydown',e=>{
@@ -616,7 +622,7 @@ const Reader=(() => {
       await flushAll();
       if(state.chapters.some(c=>c.error||c.dirty))throw Error('请先处理未保存的修改');
       check();
-      const {makeWord}=await import('./word.js?v=1');
+      const {makeWord}=await import($('#exportWord').dataset.offlineModule);
       const edits=new Map(readDrafts().map(d=>[JSON.stringify([d.chapter,d.id]),d]));
       const images=new Map((await figureDraftsFor(series)).map(d=>[JSON.stringify([d.chapter,d.id,d.original]),d.file]));
       const chapters=[];
@@ -700,7 +706,7 @@ const Reader=(() => {
     finally{button.disabled=false}
   }
   async function publishEdit(){
-    if(!admin||protectedText()||!state.current||state.book.local)return;
+    if(!admin||directView||protectedText()||!state.current||state.book.local)return;
     await flushAll();
     const ch=state.current,id=state.focusId,series=draftKey(),published=state.base;
     const d=drafts.find(x=>x.chapter===ch.code&&x.id===id);
@@ -734,7 +740,7 @@ const Reader=(() => {
   const chapterCache=new Map();
 
   function showHit(id,source){
-    if(view==='pure' && state.primary!==(source?'en':'zh'))pickLanguage(source?'en':'zh');
+    if(view==='pure' && state.primary!==(source?'en':'zh'))pickLanguage(source?'en':'zh',false);
     if(view==='desk' && blockEl(id)){
       setBlockDisplay(id,source?'source':'current');
       setFocus(id,{instant:true,wsScroll:true});
@@ -746,10 +752,11 @@ const Reader=(() => {
     row.animate?.([{backgroundColor:'#f6e3a8'},{backgroundColor:'transparent'}],{duration:1600});
   }
 
+  function visibleTitle(ch){return (asReader()?ch.readTitle:ch.title)||ch.originalTitle||ch.code}
   function resultButton(ch,b,text,match,source){
     const button=document.createElement('button');
     const label=document.createElement('small');
-    label.textContent=ch.title+' · '+(source?'原文':'译文');
+    label.textContent=visibleTitle(ch)+' · '+(source?'原文':'译文');
     const mark=document.createElement('mark');
     mark.textContent=match[0];
     const start=match.index,end=start+match[0].length;
@@ -768,6 +775,11 @@ const Reader=(() => {
   async function searchBook(run,query){
     const pattern=new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\s+/g,'\\s+'),'iu');
     const hits=[];
+    const desk=!asReader(), edits=new Map();
+    if(desk)for(const d of drafts){
+      if(!edits.has(d.chapter))edits.set(d.chapter,new Map());
+      edits.get(d.chapter).set(d.id,d.text);
+    }
     let failed=0, shown=0;
     const more=document.createElement('button');
     more.textContent='显示更多';
@@ -796,9 +808,11 @@ const Reader=(() => {
         rows=[];
       }
       if(run!==findRun||!findDialog.open)return;
+      const chapterEdits=edits.get(key);
       for(const b of rows){
+        const translation=desk?(ch.workMap?.[b.id]??chapterEdits?.get(b.id)??b.versions?.[state.target]??b.translated):b.translated;
         for(const source of [false,true]){
-          const text=source?b.text:(asReader()?b.translated:ch.workMap?.[b.id]??b.translated);
+          const text=source?b.text:translation;
           if(typeof text!=='string'||!text)continue;
           const match=pattern.exec(text);
           if(match)hits.push([ch,b,text,match,source]);
@@ -894,7 +908,7 @@ const Reader=(() => {
     state.focusRec=readJSON(KEY.focus(state.book.path),null);
     const settings=readSettings()||{};
     state.editorLanguage=settings.primary==='en'?'en':'zh';
-    state.readerLanguage=state.readerLanguage||'zh';
+    state.readerLanguage=pref('obl.readerLanguage')==='en'?'en':'zh';
     const fromURL=new URLSearchParams(location.search).get('mode');
     view=views.includes(fromURL)?fromURL:preferred();
     locked=pref('obl.lock')==='on';renderLock();
@@ -967,7 +981,7 @@ const Reader=(() => {
       btn.type = 'button';
       btn.className = 'toc-item' + (state.current === ch ? ' active' : '');
       const no = /^C(\d+)$/i.test(ch.code) ? String(+ch.code.slice(1)) : ch.code;
-      btn.innerHTML = `<span class="n">${esc(no)}</span><span class="t">${esc(ch.title || ch.code)}</span>`;
+      btn.innerHTML = `<span class="n">${esc(no)}</span><span class="t">${esc(visibleTitle(ch))}</span>`;
       btn.addEventListener('click', () => openChapter(ch.code));
       li.appendChild(btn);
       ul.appendChild(li);
@@ -1408,7 +1422,7 @@ const Reader=(() => {
       b.type = 'button';
       b.className = dir;
       if (t) {
-        b.textContent = (dir === 'prev' ? '← 上一章　' : '下一章　') + (t.title || t.code);
+        b.textContent = (dir === 'prev' ? '← 上一章　' : '下一章　') + visibleTitle(t);
         b.addEventListener('click', () => openChapter(t.code));
       } else {
         b.textContent = dir === 'prev' ? '已是第一章' : '已是最后一章';

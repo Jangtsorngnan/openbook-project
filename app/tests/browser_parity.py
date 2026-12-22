@@ -59,6 +59,47 @@ def navigation(binary, automation, root):
     print('PASS stale navigation and unsaved draft isolation on Rust')
 
 
+def draft_search(binary, automation, root):
+    data = root/'draft_search'
+    create_book(data, 'test', '搜索测试书', long=True)
+    create_book(data, 'other', '另一册', long=True)
+    with server(root, data, binary) as port:
+        origin = f'http://127.0.0.1:{port}'
+        browser = automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'), args=['--no-sandbox'])
+        try:
+            page = browser.new_page(service_workers='block', viewport={'width':1280, 'height':800})
+            page.goto(origin+'/?mode=desk#/read/test/C002')
+            edit = page.locator('#content .blk[contenteditable=true]').first
+            edit.fill('这是第二章的个人修改')
+            page.locator('#chapter-nav .prev').click()
+            expect(page).to_have_url(origin+'/?mode=desk#/read/test/C001')
+            page.locator('#find-book').click()
+            page.locator('#find-text').fill('第二章的个人修改')
+            expect(page.locator('#find-count')).to_have_text('1 条结果')
+            page.locator('#find-results button').first.click()
+            expect(page.locator('#content .blk[contenteditable=true]').first).to_have_text('这是第二章的个人修改')
+            for mode in ('pure', 'parallel'):
+                page.locator(f'button[data-view="{mode}"]').click()
+                page.locator('#find-book').click()
+                page.locator('#find-text').fill('第二章的个人修改')
+                expect(page.locator('#find-count')).to_have_text('0 条结果')
+                page.locator('#book-search [data-close]').click()
+
+            # Separate book, same chapter and paragraph IDs: returning to desk must not leak the prior draft.
+            page.locator('#btn-library').click()
+            page.locator('#search').fill('另一册')
+            expect(page.locator('#grid .card')).to_have_count(1)
+            page.locator('#grid .card a').click()
+            expect(page).to_have_title('另一册 · OpenBook Project')
+            page.locator('button[data-view="desk"]').click()
+            page.locator('#find-book').click()
+            page.locator('#find-text').fill('第二章的个人修改')
+            expect(page.locator('#find-count')).to_have_text('0 条结果')
+        finally:
+            browser.close()
+    print('PASS workbench search finds saved drafts across chapters; reading modes use published text')
+
+
 def offline(binary, automation, root):
     data = root/'offline'
     create_offline_fixture(data)
@@ -108,4 +149,5 @@ if __name__=='__main__':
     parser.add_argument('--rust-bin',type=Path,required=True); args=parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='openbook-browser-rust-') as tmp,sync_playwright() as automation:
         root=Path(tmp); binary=args.rust_bin.resolve()
-        navigation(binary,automation,root); offline(binary,automation,root)
+        navigation(binary,automation,root); draft_search(binary,automation,root); offline(binary,automation,root)
+        original_test('reader-preferences-browser').exercise(binary,automation,root)
