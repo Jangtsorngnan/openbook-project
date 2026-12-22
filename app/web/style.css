@@ -77,6 +77,8 @@ output{min-width:50px;text-align:center;font-size:15px}
 @media(max-width:740px){
   #shelf .titlebar{align-items:stretch;flex-direction:column;gap:14px}
   #shelf .search{width:100%;font-size:16px}
+}
+
 /* Software E-Ink Mode (High-Contrast Monochrome, Zero Animation/Shadow) */
 .bar-actions{display:flex;align-items:center;gap:10px}
 .eink-btn{font-size:12.5px;color:#4f5d55;background:#f1f4ee;border:1px solid #d5ddd4;padding:5px 11px;border-radius:7px;white-space:nowrap}
@@ -124,11 +126,6 @@ html.eink-mode #account,
 html.eink-mode .eink-btn,
 html.eink-mode .offline-book,
 html.eink-mode .publish,
-html.eink-mode #subject-filter select,
-html.eink-mode #extra-filters select,
-html.eink-mode .subject-tags li,
-html.eink-mode .personal-tags input,
-html.eink-mode .personal-tags button,
 html.eink-mode dialog,
 html.eink-mode dialog input,
 html.eink-mode dialog textarea{
