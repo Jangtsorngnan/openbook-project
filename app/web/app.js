@@ -129,8 +129,12 @@ function bookRank(book,query){
 function drawShelf(){
   const hasLocal=library.some(b=>b.local),hasSite=library.some(b=>!b.local);
   if(!hasLocal)shelf='site';else if(!hasSite)shelf='local';
-  $('#shelves').hidden=!(hasLocal&&hasSite);
-  for(const btn of $('#shelves').children)btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
+  $('#shelves').hidden=!hasLocal&&!hasSite;
+  for(const btn of $('#shelves').children){
+    btn.hidden=btn.dataset.shelf==='local'?!hasLocal:!hasSite;
+    btn.disabled=!(hasLocal&&hasSite);
+    btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
+  }
   const books=library.filter(book=>!!book.local===(shelf==='local'));
   const query=normalizeTerm($('#search').value),grid=$('#grid');
   grid.replaceChildren();
