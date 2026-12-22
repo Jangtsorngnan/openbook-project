@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=15"><link rel="stylesheet" href="/web/reader.css?v=15"><script defer src="/web/reader.js?v=19"></script>
-<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=18"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=15"><link rel="stylesheet" href="/web/reader.css?v=15"><link rel="stylesheet" href="/web/ai.css?v=1"><script defer src="/web/reader.js?v=20"></script>
+<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=19"></script><script defer src="/web/ai.js?v=1"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
 <nav id="shelves" aria-label="书架来源" hidden><button data-shelf="site">公共</button><button data-shelf="local">私人</button></nav>
-<div class="bar-actions"><a class="issue-link" href="https://github.com/Jangtsorngnan/openbook-project/issues" target="_blank" rel="noopener noreferrer" aria-label="GitHub Issues" title="反馈问题 · GitHub Issues"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6" stroke-linecap="round"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg><span>Issue</span></a><button id="account">管理员登录</button></div>
+<div class="bar-actions"><button type="button" id="aiToggleShelf" class="ai-trigger-btn" aria-controls="aiDrawer" aria-expanded="false">AI 伴读</button><a class="issue-link" href="https://github.com/Jangtsorngnan/openbook-project/issues" target="_blank" rel="noopener noreferrer" aria-label="GitHub Issues" title="反馈问题 · GitHub Issues"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6" stroke-linecap="round"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg><span>Issue</span></a><button id="account">管理员登录</button></div>
 </div></header>
 <main id="shelf">
 <div class="titlebar"><div><span class="small">OPEN BOOK LIBRARY</span><h1>书架<span id="amount"></span></h1></div>
@@ -31,10 +31,12 @@
     <button type="button" id="selection-tools" class="copy-open" aria-controls="copy-menu" aria-expanded="false" aria-label="复制方式" title="复制方式" hidden>
       <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a1 1 0 0 1 1 1v1"/></svg>
     </button>
+    <button type="button" id="selection-ask-ai" class="tb-ai-ask" title="针对选文向 AI 伴读提问" hidden>问 AI</button>
     <button id="size" title="全局阅读设置" aria-label="全局阅读设置">Aa</button>
     <button id="lock" aria-label="锁定编辑"><svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-linecap="round" stroke-width="1.7"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path id="shackle" d="M8 10V6a4 4 0 0 1 8 0M12 14v3"/></svg></button>
     <button type="button" id="branch-chip"  class="branch-chip" title="本书版本设置">版本</button>
     <button type="button" id="btn-save" class="btn-save" title="保存到现本（Ctrl+S）">保存</button>
+    <button type="button" id="aiToggleReader" class="tb-ai-btn" aria-controls="aiDrawer" aria-expanded="false" title="打开 AI 伴读与深度研究">AI 伴读</button>
   </div>
   <button type="button" id="more" aria-label="更多" title="更多">···</button>
   <div id="menu" hidden>
@@ -66,6 +68,7 @@
         <button type="button" class="blk-copy-title copy-open" aria-label="更多复制方式" title="更多复制方式" aria-expanded="false" aria-controls="copy-menu">复制<svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <button type="button" class="blk-copy-btn" data-copy="para" title="复制整段原文和译文" aria-label="复制双语整段">段</button>
         <button type="button" class="blk-copy-btn" data-copy="selection" title="只复制选中的文字" aria-label="复制选文" disabled>选</button>
+        <button type="button" id="blk-ask-ai" class="blk-ai-btn" title="将当前段落或选文发给 AI 伴读" aria-label="问 AI">问AI</button>
       </div>
       <div id="blk-quick" hidden></div>
     </div>
@@ -208,6 +211,190 @@
 </div>
 </form></dialog>
 </div>
+<!-- Collapsible Right-Side Editorial AI Companion & NotebookLM Deep Research Drawer -->
+<aside id="aiDrawer" class="ai-drawer" aria-label="AI 伴读与深度研究" hidden>
+  <header class="ai-head">
+    <div class="ai-head-title">
+      <span class="ai-kicker">BYOK COMPANION</span>
+      <h2>AI 伴读</h2>
+    </div>
+    <button type="button" id="aiClose" class="ai-icon-btn" aria-label="收起 AI 伴读" title="收起（Esc）">×</button>
+  </header>
+  <nav class="ai-tabs" role="tablist" aria-label="AI 功能切换">
+    <button type="button" role="tab" class="ai-tab active" data-ai-tab="chat" aria-selected="true">伴读对话</button>
+    <button type="button" role="tab" class="ai-tab" data-ai-tab="research" aria-selected="false">深度研究</button>
+    <button type="button" role="tab" class="ai-tab" data-ai-tab="settings" aria-selected="false">API 设置</button>
+  </nav>
+
+  <div id="aiConfigWarn" class="ai-banner warn" hidden>
+    <span>尚未配置 API Key，请先在「API 设置」填写你的 OpenAI 兼容接口（仅保存在本机浏览器）。</span>
+    <button type="button" id="aiJumpSettings" class="ai-inline-link">去设置</button>
+  </div>
+
+  <!-- Tab 1: Companion Chat -->
+  <section id="aiTabChat" class="ai-panel" role="tabpanel">
+    <div id="aiContextStrip" class="ai-context-strip" hidden></div>
+    <div class="ai-attach-bar">
+      <label class="ai-attach-btn" title="上传 .docx / .pdf / .txt / .md 参考文档，仅在当前会话内存中提取文本">
+        <input id="aiFileInput" type="file" accept=".docx,.pdf,.txt,.md,.markdown" multiple hidden>
+        <span>+ 参考附件</span>
+      </label>
+      <span id="aiAttachStatus" class="ai-attach-hint">支持 .docx / .pdf / .txt / .md</span>
+      <button type="button" id="aiClearChat" class="ai-text-btn" title="清空当前对话记录">清空</button>
+    </div>
+    <div id="aiAttachChips" class="ai-attach-chips" hidden></div>
+    <div id="aiMessages" class="ai-messages" aria-live="polite">
+      <div class="ai-empty-state">
+        <p class="ai-empty-title">可随时围绕当前阅读章节、整座书库或参考文档提问。</p>
+        <p class="ai-empty-sub">支持跨书检索引证、双语译文评析，并可直接导出 .md / .docx / .pdf 笔记。</p>
+      </div>
+    </div>
+    <form id="aiChatForm" class="ai-composer">
+      <textarea id="aiPrompt" rows="2" placeholder="输入问题（Enter 发送，Shift+Enter 换行）…"></textarea>
+      <div class="ai-composer-foot">
+        <span id="aiModelCaption" class="ai-caption"></span>
+        <button type="submit" id="aiSendBtn" class="ai-submit-btn">发送</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Tab 2: NotebookLM Deep Research -->
+  <section id="aiTabResearch" class="ai-panel" role="tabpanel" hidden>
+    <div class="dr-scroll">
+      <div class="dr-field">
+        <label class="dr-label" for="drTopic">研究主题</label>
+        <textarea id="drTopic" rows="2" placeholder="例如：梳理所选著作中关于核心概念的历史演进与跨书分歧…"></textarea>
+      </div>
+      <div class="dr-templates" role="group" aria-label="研究模板">
+        <button type="button" class="dr-tpl active" data-tpl="concept_trace" aria-pressed="true">概念溯源</button>
+        <button type="button" class="dr-tpl" data-tpl="book_outline" aria-pressed="false">全书脉络</button>
+        <button type="button" class="dr-tpl" data-tpl="cross_book_compare" aria-pressed="false">跨书对比</button>
+        <button type="button" class="dr-tpl" data-tpl="translation_review" aria-pressed="false">译文与术语评析</button>
+      </div>
+
+      <details class="dr-sources" open>
+        <summary class="dr-sources-head">
+          <span>研究信源</span>
+          <span id="drSourceSummary" class="dr-source-count"></span>
+        </summary>
+        <div class="dr-source-actions">
+          <button type="button" id="drPickCurrent" class="ai-text-btn">仅当前书</button>
+          <button type="button" id="drPickAll" class="ai-text-btn">全选书架</button>
+          <button type="button" id="drPickNone" class="ai-text-btn">清空</button>
+          <label class="ai-text-btn dr-upload-inline">
+            <input id="drFileInput" type="file" accept=".docx,.pdf,.txt,.md,.markdown" multiple hidden>
+            <span>+ 参考文档</span>
+          </label>
+        </div>
+        <div id="drBookList" class="dr-book-list"></div>
+        <div id="drAttachChips" class="ai-attach-chips" hidden></div>
+        <label class="dr-web-toggle">
+          <input type="checkbox" id="drUseWeb">
+          <span id="drWebLabel">结合联网搜索补充背景（需在 API 设置开启原生联网或填写搜索 Key）</span>
+        </label>
+      </details>
+
+      <div class="dr-run-bar">
+        <button type="button" id="drRunBtn" class="ai-submit-btn">开始深度研究</button>
+        <span id="drRunHint" class="ai-caption">4 阶段流水线：拆解 → 检索 → 缺口补检 → 综合成文</span>
+      </div>
+
+      <div id="drError" class="ai-banner err" hidden></div>
+      <section id="drTimeline" class="dr-timeline" hidden></section>
+      <article id="drReportCard" class="dr-report-card" hidden>
+        <div class="dr-report-head">
+          <div>
+            <span class="ai-kicker">RESEARCH REPORT</span>
+            <h3 id="drReportTitle">深度研究报告</h3>
+          </div>
+          <div class="dr-export-group">
+            <button type="button" class="ai-export-btn" data-dr-export="md">MD</button>
+            <button type="button" class="ai-export-btn" data-dr-export="docx">DOCX</button>
+            <button type="button" class="ai-export-btn" data-dr-export="pdf">PDF</button>
+          </div>
+        </div>
+        <div id="drStatsRow" class="dr-stats-row"></div>
+        <div id="drReportBody" class="ai-md-body"></div>
+        <div id="drCitationsWrap" class="dr-citations" hidden>
+          <h4>引用来源清单</h4>
+          <ol id="drCitationsList"></ol>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- Tab 3: BYOK API Settings -->
+  <section id="aiTabSettings" class="ai-panel" role="tabpanel" hidden>
+    <form id="aiSettingsForm" class="ai-settings-form">
+      <p class="ai-privacy-note">API Key 仅保存在当前浏览器 localStorage 中，由你的浏览器随请求临时转发，服务器绝不落盘、绝不记录日志。</p>
+      <label class="ai-field">
+        <span>服务商预设</span>
+        <select id="aiPreset">
+          <option value="deepseek">DeepSeek</option>
+          <option value="openai">OpenAI</option>
+          <option value="qwen">通义千问 (DashScope / Qwen)</option>
+          <option value="kimi">Kimi (Moonshot)</option>
+          <option value="siliconflow">硅基流动 (SiliconFlow)</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="zhipu">智谱 GLM (BigModel)</option>
+          <option value="custom">自定义 OpenAI 兼容接口</option>
+        </select>
+      </label>
+      <label class="ai-field">
+        <span>Base URL（需 HTTPS）</span>
+        <input id="aiBaseUrl" type="url" required placeholder="https://api.deepseek.com/v1" autocomplete="off">
+      </label>
+      <label class="ai-field">
+        <span>模型名称 (Model)</span>
+        <input id="aiModel" type="text" required placeholder="deepseek-chat" autocomplete="off">
+      </label>
+      <label class="ai-field">
+        <span>API Key</span>
+        <div class="ai-secret-row">
+          <input id="aiApiKey" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false">
+          <button type="button" id="aiToggleKey" class="ai-text-btn">显示</button>
+        </div>
+      </label>
+      <label class="ai-field">
+        <span>模型原生联网模式</span>
+        <select id="aiNativeSearch">
+          <option value="none">关闭（默认，仅查书库与附件）</option>
+          <option value="qwen">通义千问 enable_search</option>
+          <option value="kimi">Kimi 内置 $web_search</option>
+          <option value="openrouter">OpenRouter plugins: web</option>
+          <option value="zhipu">智谱 GLM web_search</option>
+          <option value="custom">自定义 JSON 扩展体</option>
+        </select>
+      </label>
+      <label id="aiExtraBodyWrap" class="ai-field" hidden>
+        <span>自定义请求扩展 JSON（安全白名单合并）</span>
+        <textarea id="aiExtraBody" rows="3" placeholder='{"enable_search": true}' spellcheck="false"></textarea>
+      </label>
+
+      <div class="ai-divider"><span>可选：独立搜索服务（不填 Key 则不联网）</span></div>
+      <div class="ai-field-grid">
+        <label class="ai-field">
+          <span>搜索引擎</span>
+          <select id="aiSearchProvider">
+            <option value="tavily">Tavily</option>
+            <option value="brave">Brave Search</option>
+            <option value="serper">Serper (Google)</option>
+          </select>
+        </label>
+        <label class="ai-field">
+          <span>Search API Key（可选）</span>
+          <input id="aiSearchKey" type="password" placeholder="留空表示不启用" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+
+      <div id="aiSettingsStatus" class="ai-settings-status" hidden></div>
+      <div class="ai-settings-actions">
+        <button type="button" id="aiTestBtn" class="ai-ghost-btn">测试连接</button>
+        <button type="submit" id="aiSaveBtn" class="ai-submit-btn">保存设置</button>
+      </div>
+    </form>
+  </section>
+</aside>
 <dialog id="word-dialog" aria-label="导出 Word">
   <div class="dlgTitle"><b>导出 Word</b><button type="button" data-close aria-label="关闭">×</button></div>
   <div class="options"><button id="word-translation">中文译本</button><button id="word-parallel">双语对照</button></div>

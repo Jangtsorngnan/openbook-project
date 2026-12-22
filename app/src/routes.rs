@@ -857,3 +857,270 @@ pub async fn get_search(
         Err(_) => api_error_response(ApiError::internal("搜索服务执行失败")),
     }
 }
+
+// ---------- BYOK AI Companion & NotebookLM Deep Research Routes ----------
+
+fn rate_limit_client_ip(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
+    if is_loopback_ip(peer.ip()) {
+        if let Some(ip) = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+        {
+            return ip;
+        }
+        if let Some(ip) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+        {
+            return ip;
+        }
+    }
+    peer.ip()
+}
+
+pub async fn post_ai_test(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<crate::ai::AiTestRequest>,
+) -> Response {
+    let ip = rate_limit_client_ip(peer, &headers);
+    if let Err(e) = state
+        .ai_rate_limiter
+        .check_and_record(crate::ai::AiRateBucket::TestConn, ip)
+    {
+        return api_error_response(e);
+    }
+    match crate::ai::test_llm_connection(&req.llm).await {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(e) => api_error_response(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AiExtractQuery {
+    pub filename: Option<String>,
+}
+
+pub async fn post_ai_extract_file(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<AiExtractQuery>,
+    body: axum::body::Bytes,
+) -> Response {
+    let ip = rate_limit_client_ip(peer, &headers);
+    if let Err(e) = state
+        .ai_rate_limiter
+        .check_and_record(crate::ai::AiRateBucket::DocIo, ip)
+    {
+        return api_error_response(e);
+    }
+
+    let raw_name = query
+        .filename
+        .or_else(|| {
+            headers
+                .get("x-file-name")
+                .or_else(|| headers.get("x-upload-filename"))
+                .and_then(|v| v.to_str().ok())
+                .map(|s| {
+                    percent_encoding::percent_decode_str(s)
+                        .decode_utf8_lossy()
+                        .into_owned()
+                })
+        })
+        .unwrap_or_default();
+    if raw_name.trim().is_empty() {
+        return api_error_response(ApiError::bad_request(
+            "缺少文件名参数（filename 或 X-File-Name）",
+        ));
+    }
+
+    let res = tokio::task::spawn_blocking(move || {
+        crate::doc_io::extract_document_bytes(&raw_name, &body)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(doc)) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(Err(e)) => api_error_response(e),
+        Err(_) => api_error_response(ApiError::internal("文档解析执行失败")),
+    }
+}
+
+pub async fn post_ai_export(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<crate::ai::AiExportRequest>,
+) -> Response {
+    let ip = rate_limit_client_ip(peer, &headers);
+    if let Err(e) = state
+        .ai_rate_limiter
+        .check_and_record(crate::ai::AiRateBucket::DocIo, ip)
+    {
+        return api_error_response(e);
+    }
+    if req.markdown_content.trim().is_empty() {
+        return api_error_response(ApiError::bad_request("导出内容不能为空"));
+    }
+
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let (bytes, mime, ext) =
+            crate::doc_io::generate_file_bytes(&req.format, &req.title, &req.markdown_content)?;
+        let safe_name = crate::doc_io::sanitize_download_filename(&req.filename, ext);
+        st.ai_files
+            .insert(safe_name, ext.to_string(), mime, bytes)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(meta)) => (StatusCode::OK, Json(meta)).into_response(),
+        Ok(Err(e)) => api_error_response(e),
+        Err(_) => api_error_response(ApiError::internal("导出文档生成失败")),
+    }
+}
+
+pub async fn get_ai_download(
+    State(state): State<Arc<AppState>>,
+    AxumPath(token): AxumPath<String>,
+) -> Response {
+    let Some(file) = state.ai_files.get(&token) else {
+        return api_error_response(ApiError::not_found("导出文件不存在或已超过 15 分钟有效期"));
+    };
+    let encoded_name = percent_encoding::utf8_percent_encode(
+        &file.filename,
+        percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string();
+    let ascii_fallback: String = file
+        .filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let disp = format!(
+        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+        ascii_fallback, encoded_name
+    );
+
+    let mut resp = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, HeaderValue::from_static(file.mime))],
+        file.bytes,
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&disp) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
+    }
+    resp
+}
+
+pub async fn post_ai_chat(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<crate::ai::AiChatRequest>,
+) -> Response {
+    let ip = rate_limit_client_ip(peer, &headers);
+    if let Err(e) = state
+        .ai_rate_limiter
+        .check_and_record(crate::ai::AiRateBucket::Chat, ip)
+    {
+        return api_error_response(e);
+    }
+
+    let st_vis = state.clone();
+    let hdr_vis = headers.clone();
+    let visible = match tokio::task::spawn_blocking(move || {
+        let (_, candidates) = collect_visible_books(&st_vis, peer, &hdr_vis);
+        candidates
+    })
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => return api_error_response(ApiError::internal("获取可见书目失败")),
+    };
+
+    match crate::ai::run_ai_chat(state, visible, req).await {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(e) => api_error_response(e),
+    }
+}
+
+pub async fn post_ai_deep_research(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<crate::ai::DeepResearchRequest>,
+) -> Response {
+    let ip = rate_limit_client_ip(peer, &headers);
+    if let Err(e) = state
+        .ai_rate_limiter
+        .check_and_record(crate::ai::AiRateBucket::DeepResearch, ip)
+    {
+        return api_error_response(e);
+    }
+
+    let wants_sse = req.stream
+        || headers
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|a| a.contains("text/event-stream"));
+
+    let st_vis = state.clone();
+    let hdr_vis = headers.clone();
+    let visible = match tokio::task::spawn_blocking(move || {
+        let (_, candidates) = collect_visible_books(&st_vis, peer, &hdr_vis);
+        candidates
+    })
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => return api_error_response(ApiError::internal("获取可见书目失败")),
+    };
+
+    if !wants_sse {
+        return match crate::ai::run_deep_research(state, visible, req, None).await {
+            Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+            Err(e) => api_error_response(e),
+        };
+    }
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<crate::ai::DeepResearchEvent>();
+    let st_run = state.clone();
+    tokio::spawn(async move {
+        let _ = crate::ai::run_deep_research(st_run, visible, req, Some(tx)).await;
+    });
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        let ev = rx.recv().await?;
+        let event_name = match &ev {
+            crate::ai::DeepResearchEvent::Stage { .. } => "stage",
+            crate::ai::DeepResearchEvent::Complete(_) => "complete",
+            crate::ai::DeepResearchEvent::Error { .. } => "error",
+        };
+        let payload = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+        let sse_ev = axum::response::sse::Event::default()
+            .event(event_name)
+            .data(payload);
+        Some((Ok::<_, std::convert::Infallible>(sse_ev), rx))
+    });
+
+    let mut resp = axum::response::sse::Sse::new(stream)
+        .keep_alive(axum::response::sse::KeepAlive::default())
+        .into_response();
+    resp.headers_mut()
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
+    resp
+}

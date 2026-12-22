@@ -1,7 +1,9 @@
-pub mod contributions;
+pub mod ai;
 pub mod auth;
 pub mod catalog;
 pub mod chapter;
+pub mod contributions;
+pub mod doc_io;
 pub mod routes;
 pub mod store;
 pub mod vector;
@@ -27,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 pub const DEFAULT_BODY_LIMIT: usize = 512 * 1024;
+pub const AI_JSON_BODY_LIMIT: usize = 2 * 1024 * 1024;
 pub const DEFAULT_CSP: &str = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
 
 pub struct AppConfig {
@@ -52,6 +55,8 @@ pub struct AppState {
     pub image_registry: ImageRegistry,
     pub vector_engine: Arc<VectorEngine>,
     pub exact_search: Arc<ExactSearchEngine>,
+    pub ai_files: Arc<doc_io::GeneratedFileStore>,
+    pub ai_rate_limiter: Arc<ai::AiRateLimiter>,
     pub write_lock: Mutex<()>,
 }
 
@@ -76,6 +81,8 @@ impl AppState {
             image_registry: RwLock::new(HashMap::new()),
             vector_engine,
             exact_search: Arc::new(ExactSearchEngine::new()),
+            ai_files: Arc::new(doc_io::GeneratedFileStore::default()),
+            ai_rate_limiter: Arc::new(ai::AiRateLimiter::default()),
             write_lock: Mutex::new(()),
         })
     }
@@ -163,7 +170,14 @@ async fn security_guard(req: Request, next: Next) -> Response {
             }
         }
 
-        let limit = DEFAULT_BODY_LIMIT;
+        let path = req.uri().path();
+        let limit = if path == "/api/ai/extract-file" || path == "/api/ai/extract" {
+            doc_io::MAX_AI_EXTRACT_BYTES
+        } else if path.starts_with("/api/ai/") {
+            AI_JSON_BODY_LIMIT
+        } else {
+            DEFAULT_BODY_LIMIT
+        };
 
         if let Some(cl) = req
             .headers()
@@ -243,6 +257,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/offline/book/{key}", get(routes::get_offline_book))
         .route("/api/search", get(routes::get_search))
         .route("/api/search/status", get(routes::get_search_status))
+        .route("/api/ai/test", post(routes::post_ai_test))
+        .route("/api/ai/extract-file", post(routes::post_ai_extract_file))
+        .route("/api/ai/extract", post(routes::post_ai_extract_file))
+        .route("/api/ai/chat", post(routes::post_ai_chat))
+        .route("/api/ai/deep-research", post(routes::post_ai_deep_research))
+        .route("/api/ai/export", post(routes::post_ai_export))
+        .route("/api/ai/download/{token}", get(routes::get_ai_download))
         .layer(middleware::from_fn(security_guard))
         .layer(DefaultBodyLimit::disable())
         .with_state(state)
