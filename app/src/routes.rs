@@ -778,6 +778,7 @@ pub async fn get_search_status(State(state): State<Arc<AppState>>) -> Response {
         "enabled": state.vector_engine.enabled(),
         "ready": status.ready,
         "indexing": status.indexing,
+        "readonly": status.readonly,
     }))).into_response()
 }
 

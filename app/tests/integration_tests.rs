@@ -145,6 +145,7 @@ impl TestEnv {
             },
             direct: false,
             embedder,
+            vector_readonly: false,
         })
     }
 
@@ -1170,4 +1171,99 @@ fn test_real_local_onnx_multilingual_semantic_retrieval() {
     let s3: Vec<f32> = p_vecs.iter().map(|v| dot_product(&q3, v)).collect();
     println!("Q3 (ZH -> EN Central Bank) scores: {:?}", s3);
     assert!(s3[2] > s3[0] && s3[2] > s3[1] && s3[2] > s3[3], "Q3 scores: {:?}", s3);
+}
+
+#[tokio::test]
+async fn test_query_only_vector_mode_and_status_readonly_flag() {
+    let env = TestEnv::new();
+    let src_dir = env._tmp.path().join("ro-pub-src");
+    fs::create_dir_all(src_dir.join("数据").join("原文")).unwrap();
+    fs::create_dir_all(src_dir.join("数据").join("V1")).unwrap();
+    atomic_write_json(
+        &src_dir.join("数据").join("原文").join("C001.json"),
+        &json!([
+            {"id": "C001-B0001", "kind": "heading", "level": 1, "text": "Philosophy"},
+            {"id": "C001-B0002", "kind": "paragraph", "text": "Dialectical movement of spirit."}
+        ]),
+    )
+    .unwrap();
+    atomic_write_json(
+        &src_dir.join("数据").join("V1").join("C001.json"),
+        &json!({
+            "C001-B0001": "哲学导论",
+            "C001-B0002": "辩证运动与精神现象学的展开。"
+        }),
+    )
+    .unwrap();
+    import_site_book(
+        &src_dir,
+        &env.books_dir,
+        &env.data_dir,
+        "ro-site-book",
+        "只读分片哲学书",
+        "作者甲",
+        "V1",
+        "C001",
+        0,
+        true,
+    )
+    .unwrap();
+    fs::remove_dir_all(&src_dir).unwrap();
+
+    // Step 1: Build shard normally using MockConceptEmbedder("ro-v1")
+    let mock_build = MockConceptEmbedder::new("ro-v1");
+    let st_build = env.state_with_embedder(true, Some(mock_build.clone()));
+    let books = st_build.all_indexable_books();
+    st_build.vector_engine.trigger_sync_all(books.clone());
+    st_build.vector_engine.wait_idle();
+    assert_eq!(mock_build.calls(), 1);
+
+    let router_rw = build_router(st_build);
+    let (code, _, st_json) =
+        send_json(&router_rw, Method::GET, "/api/search/status", loopback(), None, None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(st_json["readonly"], false);
+
+    // Step 2: Simulate transfer mtime drift on the imported chapter file
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let ch_file = env.books_dir.join("ro-site-book").join("数据").join("V1").join("C001.json");
+    let mut raw = fs::read(&ch_file).unwrap();
+    raw.push(b'\n');
+    fs::write(&ch_file, &raw).unwrap();
+
+    // Step 3: Start read-only AppState and verify /api/search/status + semantic query with 0 passage embeds
+    let mock_ro = MockConceptEmbedder::new("ro-v1");
+    let st_ro = AppState::from_config(AppConfig {
+        app_root: env._tmp.path().to_path_buf(),
+        web_dir: env.web_dir.clone(),
+        data_dir: env.data_dir.clone(),
+        books_dir: env.books_dir.clone(),
+        workspace: None,
+        direct: false,
+        embedder: Some(mock_ro.clone()),
+        vector_readonly: true,
+    });
+    let router_ro = build_router(st_ro.clone());
+
+    let (code, _, sem) = send_json(
+        &router_ro,
+        Method::GET,
+        "/api/search?mode=semantic&q=concept_alpha_philosophy",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(sem["mode"], "semantic");
+    assert_eq!(sem["matched_book_ids"], json!(["ro-site-book"]));
+    assert_eq!(mock_ro.calls(), 0, "readonly mode must never embed passages");
+
+    let (code, _, ro_status) =
+        send_json(&router_ro, Method::GET, "/api/search/status", loopback(), None, None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(ro_status["enabled"], true);
+    assert_eq!(ro_status["ready"], true);
+    assert_eq!(ro_status["indexing"], false);
+    assert_eq!(ro_status["readonly"], true);
 }
