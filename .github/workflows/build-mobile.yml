@@ -67,7 +67,8 @@ jobs:
     # Main changes to mobile code or this workflow also produce an iPhone test package.
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     needs: analyze-and-test
-    runs-on: macos-latest
+    # Use the standard Intel pool; Xcode cross-compiles the arm64 iPhone target.
+    runs-on: macos-26-intel
     defaults:
       run:
         working-directory: mobile
