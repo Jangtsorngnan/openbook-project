@@ -526,6 +526,9 @@ const Reader=(() => {
       const id=state.focusId;
       if(id&&!protectedText()&&confirm('用底本替换本段的个人修改？'))restoreBase(id);
     };
+    $('#exportWord').onclick=()=>$('#word-dialog').showModal();
+    $('#word-translation').onclick=()=>exportWord(false);
+    $('#word-parallel').onclick=()=>exportWord(true);
     $('#exportDraft').onclick=exportDrafts;
     $('#publishEdit').onclick=publishEdit;
     small.addEventListener('change',async()=>{
@@ -587,6 +590,72 @@ const Reader=(() => {
     if(problem){toast(problem.error,true);return false}
     persistFocusNow();return true;
   }
+  async function wordImage(blob){
+    const bitmap=await createImageBitmap(blob);
+    try{
+      const {width,height}=bitmap;
+      let ext=blob.type==='image/jpeg'?'jpg':'png';
+      if(!['image/png','image/jpeg'].includes(blob.type)){
+        const canvas=document.createElement('canvas');
+        canvas.width=width;canvas.height=height;
+        canvas.getContext('2d').drawImage(bitmap,0,0);
+        blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      }
+      return {width,height,ext,bytes:new Uint8Array(await blob.arrayBuffer())};
+    }finally{bitmap.close()}
+  }
+
+  async function exportWord(bilingual){
+    const dialog=$('#word-dialog'),progress=$('#word-progress'),book=state.book,series=draftKey();
+    const buttons=[$('#word-translation'),$('#word-parallel')];
+    const check=()=>{
+      if(!dialog.open||book!==state.book||series!==draftKey())throw Error('已取消');
+    };
+    buttons.forEach(b=>b.disabled=true);
+    try{
+      await flushAll();
+      if(state.chapters.some(c=>c.error||c.dirty))throw Error('请先处理未保存的修改');
+      check();
+      const {makeWord}=await import('./word.js?v=1');
+      const edits=new Map(readDrafts().map(d=>[JSON.stringify([d.chapter,d.id]),d]));
+      const images=new Map((await figureDraftsFor(series)).map(d=>[JSON.stringify([d.chapter,d.id,d.original]),d.file]));
+      const chapters=[];
+      for(const ch of state.chapters){
+        check();
+        progress.textContent=(chapters.length+1)+' / '+state.chapters.length;
+        const rows=ch.blocks.length?ch.blocks:await requestChapter(book,ch.code);
+        const blocks=rows.map(b=>{
+          const d=edits.get(JSON.stringify([ch.code,b.id]));
+          const saved=b.versions?.[state.target]??b.translated??'';
+          if(d&&d.previous!==undefined&&d.previous!==saved&&d.text!==saved)throw Error('底本有变化，请核对 '+b.id);
+          return {...b,translated:ch.workMap?.[b.id]??d?.text??saved};
+        });
+        chapters.push({code:ch.code,blocks});
+      }
+      check();
+      progress.textContent='排版中…';
+      const image=async(ch,b)=>{
+        check();
+        let blob=images.get(JSON.stringify([ch.code,b.id,b.image||'']));
+        if(!blob){
+          if(!b.image)throw Error('缺少插图 '+b.id);
+          const resp=await fetch('/api/book/'+book.id+'/image/'+encodeURIComponent(b.image));
+          if(!resp.ok)throw Error('无法读取插图 '+b.id);
+          blob=await resp.blob();
+        }
+        return wordImage(blob);
+      };
+      const {blob,missing}=await makeWord({title:book.name,author:book.author,chapters,bilingual,image});
+      check();
+      if(missing&&!confirm(missing+' 处缺译，将保留原文。继续导出？'))return;
+      const a=document.createElement('a');
+      a.download=book.name+'_'+(bilingual?'双语对照':'中文译本')+'_'+book.edition+(missing?'_部分未译':'')+'.docx';
+      a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      dialog.close();
+    }catch(err){if(dialog.open){dialog.close();toast(err.message||'无法导出 Word',true)}}
+    finally{buttons.forEach(b=>b.disabled=false);progress.textContent=''}
+  }
+
   async function exportDrafts(){
     if(!state.book)return;
     const series=draftKey(),book=state.book,target=state.target,button=$('#exportDraft');
@@ -801,7 +870,7 @@ const Reader=(() => {
     }
     for(const c of notes){if(!started())return false;await fetchChapter(c)}
     if(token!==navigation||!started())return false;
-    state.book={name:book.title,id:book.id,local:book.local,edition:book.edition,path:book.id+'@'+book.edition};
+    state.book={name:book.title,author:book.author,id:book.id,local:book.local,edition:book.edition,path:book.id+'@'+book.edition};
     state.current=null;state.focusId=activeRead=null;state.blockById=new Map();state.blockChapter=new Map();
     state.versions=book.local?book.editions:[book.edition];
     state.raw={versions:Object.fromEntries(state.versions.map(v=>[v,Object.create(null)])),images:new Map()};

@@ -302,14 +302,16 @@ def add_dynamic_toc(doc, toc_entries, depth=1):
     h._p.addnext(sdt)
 
 
-def render_end_credits(doc, translation_model="Gemini 2.5 Flash", polish_model=None):
+def render_end_credits(doc, translation_model=None, polish_model=None):
     """在全书最后一页右下角输出浅灰色规范模型署名。"""
+    if not translation_model and not polish_model:
+        return
     mp1 = doc.add_paragraph()
     mp1.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     mp1.paragraph_format.space_before = Pt(36)
     mp1.paragraph_format.space_after = Pt(2)
     mp1.paragraph_format.line_spacing = 1.15
-    set_run(mp1.add_run(f"翻译模型：{translation_model}"), font_cn="宋体", font_en="Cambria", size=9, color=GRAY_COLOR)
+    set_run(mp1.add_run(f"翻译模型：{translation_model}" if translation_model else ""), font_cn="宋体", font_en="Cambria", size=9, color=GRAY_COLOR)
 
     if polish_model:
         mp2 = doc.add_paragraph()

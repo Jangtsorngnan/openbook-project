@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=14"><link rel="stylesheet" href="/web/reader.css?v=11"><script defer src="/web/reader.js?v=15"></script>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=14"><link rel="stylesheet" href="/web/reader.css?v=11"><script defer src="/web/reader.js?v=16"></script>
 <script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=15"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
@@ -39,6 +39,7 @@
   <button type="button" id="more" aria-label="更多" title="更多">···</button>
   <div id="menu" hidden>
     <button type="button" id="restoreParagraph" hidden>恢复本段底本</button>
+    <button id="exportWord">导出 Word</button>
     <button id="exportDraft">导出修改</button>
     <button id="publishEdit" hidden>更新站内译文</button>
   </div>
@@ -207,6 +208,11 @@
 </div>
 </form></dialog>
 </div>
+<dialog id="word-dialog" aria-label="导出 Word">
+  <div class="dlgTitle"><b>导出 Word</b><button type="button" data-close aria-label="关闭">×</button></div>
+  <div class="options"><button id="word-translation">中文译本</button><button id="word-parallel">双语对照</button></div>
+  <output id="word-progress" aria-live="polite"></output>
+</dialog>
 <dialog id="book-search" aria-label="书内搜索">
 <div class="find-input"><input type="search" id="find-text" placeholder="搜索本书原文和译文" aria-label="搜索本书原文和译文" autocomplete="off" autofocus><button type="button" aria-label="关闭" data-close>×</button></div>
 <small id="find-count" role="status"></small>
