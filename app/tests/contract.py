@@ -1,7 +1,7 @@
 """Independent HTTP parity tests using synthetic data only (Python is the oracle).
 
 Run from the project root:
-    python app/tests/contract.py --python-only
+    python app/tests/contract.py --python-only --python-oracle /path/to/c04dfa3/app
     python app/tests/contract.py --rust-bin app/target/debug/openbook-server
     python app/tests/contract.py --rust-bin ... --direct
 """
@@ -232,7 +232,7 @@ def unused_port():
 
 
 @contextmanager
-def server(root, data, binary=None, direct=None, site_only_flag=True):
+def server(root, data, binary=None, direct=None, site_only_flag=True, python_oracle=None):
     port = unused_port()
     env = {k: v for k,v in os.environ.items() if not k.startswith("OBL_")}
     env["OBL_DATA"] = str(data)
@@ -244,11 +244,13 @@ def server(root, data, binary=None, direct=None, site_only_flag=True):
         if not direct and site_only_flag:
             command += ["--site-only"]
     else:
+        if not python_oracle or not (python_oracle / "app.py").is_file():
+            raise ValueError("Python oracle requires explicit historical app directory")
         command = [sys.executable, "-B", "-m", "uvicorn", "app:app",
                    "--host", "127.0.0.1", "--port", str(port), "--no-access-log"]
     name = ("rust" if binary else "python") + ("-direct" if direct else "-site") + ".log"
     with (root / name).open("w+") as log:
-        proc = subprocess.Popen(command, cwd=ROOT / "app", env=env,
+        proc = subprocess.Popen(command, cwd=ROOT / "app" if binary else python_oracle, env=env,
                                 stdout=log, stderr=subprocess.STDOUT)
         try:
             for _ in range(100):
@@ -314,6 +316,7 @@ def snapshot(path):
             ("file", hashlib.sha256(obj.read_bytes()).hexdigest()) if obj.is_file() else
             ("dir", "")
         for obj in path.rglob("*")
+        if obj.relative_to(path).as_posix() != ".openbook-server.lock"
     }
 
 
@@ -429,6 +432,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rust-bin", type=Path)
     parser.add_argument("--python-only", action="store_true")
+    parser.add_argument("--python-oracle", type=Path,
+                        help="external historical checkout app/, pinned at c04dfa3")
     parser.add_argument("--direct", action="store_true")
     parser.add_argument("--without-site-only-flag", action="store_true",
                         help="for servers that infer site mode from OBL_DATA")
@@ -439,7 +444,10 @@ def main():
     args = parser.parse_args()
     if bool(args.rust_bin) == args.python_only:
         parser.error("choose --python-only or --rust-bin")
+    if args.python_only and not args.python_oracle:
+        parser.error("--python-only requires --python-oracle")
     binary = args.rust_bin.resolve() if args.rust_bin else None
+    oracle = args.python_oracle.resolve() if args.python_oracle else None
     with tempfile.TemporaryDirectory(prefix="openbook-contract-") as tmp:
         root = Path(tmp)
         dataset = site_fixture(root)
@@ -450,11 +458,13 @@ def main():
             book_root, key, image_name = direct_fixture(root)
             configurations.append((dataset, book_root, direct_cases(key, image_name)))
         for data, direct, cases in configurations:
-            print("Python oracle:", "direct" if direct else "site")
-            with server(root, data, direct=direct) as port:
-                expected = execute(port, cases)
-                if args.auth_offline and not direct:
-                    check_auth_offline(port)
+            expected = None
+            if oracle:
+                print("Python oracle:", "direct" if direct else "site")
+                with server(root, data, direct=direct, python_oracle=oracle) as port:
+                    expected = execute(port, cases)
+                    if args.auth_offline and not direct:
+                        check_auth_offline(port)
             if binary:
                 print("Rust:", "direct" if direct else "site")
                 before = snapshot(data)
@@ -468,8 +478,9 @@ def main():
                     if args.auth_offline and not direct:
                         check_auth_offline(port)
                     rust_security(port, data, direct, args.read_only)
-                for case in cases:
-                    assert expected[case.name] == actual[case.name], f"{case.name}: parity mismatch"
+                if expected is not None:
+                    for case in cases:
+                        assert expected[case.name] == actual[case.name], f"{case.name}: parity mismatch"
     print("Contract checks completed.")
 
 

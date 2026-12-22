@@ -17,7 +17,7 @@ const VERSION_STR: &str = concat!("OpenBook Project ", env!("CARGO_PKG_VERSION")
 #[derive(Parser)]
 #[command(name = "openbook-server", version = VERSION_STR, about = "OpenBook Project Rust Backend")]
 struct Cli {
-    /// Path to the existing Python frontend assets (no duplicate web tree required).
+    /// Path to the existing frontend assets.
     #[arg(long, global = true)]
     web_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -46,6 +46,10 @@ enum Commands {
     Password,
     /// 预检单本书籍；加 --apply 才导入站内未公开副本
     Import(cli::ImportArgs),
+    /// 交互式预检及确认导入
+    ImportInteractive,
+    /// 预检贡献包，不写入书库
+    Preflight { bundle: PathBuf, #[arg(long)] data: Option<PathBuf> },
     /// 按清单逐本预检；加 --apply 才导入站内未公开副本
     Batch(cli::BatchArgs),
 }
@@ -145,7 +149,22 @@ fn already_running(host: &str, port: u16) -> bool {
     let mut buf = vec![0u8; 4096];
     let n = stream.read(&mut buf).unwrap_or(0);
     let head = String::from_utf8_lossy(&buf[..n]);
-    head.contains("<title>OpenBook Project</title>") || head.contains("<title>开放书库</title>")
+    let headers = head.split("\r\n\r\n").next().unwrap_or("");
+    let version = format!("x-openbook-version: {}", env!("CARGO_PKG_VERSION"));
+    headers.lines().any(|line| line.eq_ignore_ascii_case("x-openbook-backend: rust"))
+        && headers.lines().any(|line| line.eq_ignore_ascii_case(&version))
+}
+
+fn lock_site_data(data_dir: &Path) -> Result<fs::File, String> {
+    fs::create_dir_all(data_dir).map_err(|e| format!("无法创建数据目录：{e}"))?;
+    let path = data_dir.join(".openbook-server.lock");
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("拒绝符号链接服务锁".into());
+    }
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(path).map_err(|e| format!("无法打开数据目录锁：{e}"))?;
+    file.try_lock().map_err(|e| format!("同一数据目录可能已有 OpenBook 服务运行；请先关闭旧服务：{e}"))?;
+    Ok(file)
 }
 
 fn open_browser(url: &str) {
@@ -228,6 +247,14 @@ async fn main() {
     });
 
     match cmd {
+        Commands::ImportInteractive => match cli::import_interactive(&data_dir) {
+            Ok(failed) => if failed { std::process::exit(2); },
+            Err(e) => { eprintln!("{}", e); std::process::exit(1); }
+        },
+        Commands::Preflight { bundle, data } => match openbook_server::contributions::run(data.as_deref().unwrap_or(&data_dir), &bundle) {
+            Ok((report, code)) => { println!("{}", serde_json::to_string_pretty(&report).expect("serialize report")); std::process::exit(i32::from(code)); },
+            Err(e) => { eprintln!("{}", e); std::process::exit(1); }
+        },
         Commands::Import(args) => match cli::import(&data_dir, args) {
             Ok(failed) => if failed { std::process::exit(2); },
             Err(e) => { eprintln!("{}", e); std::process::exit(1); }
@@ -283,6 +310,39 @@ async fn main() {
                 None
             };
 
+            let display_host = if host == "::" || host == "::1" {
+                "[::1]"
+            } else {
+                "127.0.0.1"
+            };
+            let url = format!("http://{}:{}/", display_host, port);
+            if open && is_loopback_host(&host) && already_running(&host, port) {
+                println!("当前版本的 Rust 开放书库已在运行，正在打开书架。");
+                open_browser(&url);
+                return;
+            }
+
+            let bind_str = if host.contains(':') && !host.starts_with('[') {
+                format!("[{}]:{}", host, port)
+            } else {
+                format!("{}:{}", host, port)
+            };
+            let listener = match tokio::net::TcpListener::bind(&bind_str).await {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("无法监听 {}：{}。若旧 Python 或旧 Rust 仍在运行，请先停止旧服务。", bind_str, e);
+                    std::process::exit(1);
+                }
+            };
+
+            // Bind before any data operation, so an occupied old Python port never seeds or writes data.
+            let _data_lock = if direct { None } else {
+                match lock_site_data(&data_dir) {
+                    Ok(lock) => Some(lock),
+                    Err(e) => { eprintln!("{}", e); std::process::exit(1); }
+                }
+            };
+
             // Auto-import demo/ as public site book `sample` on first startup
             if !direct {
                 let has_site_book = fs::read_dir(&books_dir)
@@ -311,18 +371,6 @@ async fn main() {
                 }
             }
 
-            let display_host = if host == "::" || host == "::1" {
-                "[::1]"
-            } else {
-                "127.0.0.1"
-            };
-            let url = format!("http://{}:{}/", display_host, port);
-            if open && already_running(&host, port) {
-                println!("开放书库已在运行，正在打开书架。");
-                open_browser(&url);
-                return;
-            }
-
             let upstream_repo = env::var("OBL_UPSTREAM_LIBRARY_REPO")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
@@ -341,19 +389,6 @@ async fn main() {
             });
             // Indexing is lazy: never warm private books or download models at service startup.
             let router = build_router(state);
-
-            let bind_str = if host.contains(':') && !host.starts_with('[') {
-                format!("[{}]:{}", host, port)
-            } else {
-                format!("{}:{}", host, port)
-            };
-            let listener = match tokio::net::TcpListener::bind(&bind_str).await {
-                Ok(l) => l,
-                Err(e) => {
-                    eprintln!("无法监听 {}：{}", bind_str, e);
-                    std::process::exit(1);
-                }
-            };
 
             println!("OpenBook Rust 服务已启动：{}", url);
             if let Some(ws) = &workspace {

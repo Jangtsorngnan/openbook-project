@@ -1,3 +1,4 @@
+pub mod contributions;
 pub mod auth;
 pub mod catalog;
 pub mod chapter;
@@ -210,6 +211,8 @@ async fn security_guard(req: Request, next: Next) -> Response {
 fn with_security_headers(mut resp: Response) -> Response {
     let headers = resp.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert("x-openbook-backend", HeaderValue::from_static("rust"));
+    headers.insert("x-openbook-version", HeaderValue::from_static(env!("CARGO_PKG_VERSION")));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

@@ -8,7 +8,7 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, BTreeSet}, fs, io::Read, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::{self, Read, Write}, path::{Path, PathBuf}};
 
 #[derive(Args, Debug)]
 pub struct ImportArgs {
@@ -323,6 +323,63 @@ pub fn batch(data:&Path,args:BatchArgs)->Result<bool>{
     }
     println!("{}",serde_json::to_string_pretty(&json!({"mode":if args.apply{"apply"}else{"preview"},"items":reports})).map_err(path_error)?);
     Ok(failed)
+}
+
+// The old double-click importer now uses a native Rust prompt. Shell input
+// never becomes a command; paths and metadata remain literal data.
+fn prompt(label: &str) -> Result<String> {
+    print!("{}", label);
+    io::stdout().flush().map_err(path_error)?;
+    let mut input=String::new();
+    if io::stdin().read_line(&mut input).map_err(path_error)? == 0 {
+        return Err("输入已结束，未导入任何书籍".into());
+    }
+    Ok(input.trim().to_owned())
+}
+
+pub fn import_interactive(data: &Path) -> Result<bool> {
+    ensure_site_mode()?;
+    let raw=prompt("书籍文件夹路径：")?;
+    let raw=raw.strip_prefix('"').and_then(|s|s.strip_suffix('"')).unwrap_or(&raw);
+    if raw.is_empty(){return Err("请填写书籍文件夹路径".into());}
+    let source=expand(Path::new(raw)).canonicalize().map_err(path_error)?;
+    let mut versions=Vec::new();
+    for item in fs::read_dir(source.join("数据")).map_err(path_error)? {
+        let item=item.map_err(path_error)?;
+        let name=item.file_name().to_string_lossy().into_owned();
+        if item.file_type().map_err(path_error)?.is_dir() && re_chapter_id().is_match(&name)
+            && !RESERVED_DATA_DIRS.contains(&name.as_str())
+            && chapter_names(&item.path()).is_ok_and(|names|!names.is_empty()) {
+            versions.push(name);
+        }
+    }
+    versions.sort();
+    if versions.is_empty(){return Err("找不到有效译本".into());}
+    println!("译本：{}",versions.join(" / "));
+    let edition=prompt("只导入一个版本，请输入版本名：")?;
+    if !versions.contains(&edition){return Err("版本无效".into());}
+    let info=project_info(&source);
+    let title=info.get("title").and_then(Value::as_str).filter(|s|!s.is_empty())
+        .unwrap_or_else(||source.file_name().and_then(|s|s.to_str()).unwrap_or("未命名"));
+    let author=info.get("author").and_then(Value::as_str).unwrap_or("");
+    let entered_title=prompt(&format!("正标题 [{}]：",title))?;
+    let entered_author=prompt(&format!("作者 [{}]：",author))?;
+    let mut job=make_job(Entry{book_id:"manual".into(),path:source.to_string_lossy().into_owned(),
+        edition,title:Some(if entered_title.is_empty(){title.to_owned()}else{entered_title}),
+        author:Some(if entered_author.is_empty(){author.to_owned()}else{entered_author}),
+        start:None,chapters:vec![]},Path::new(""),0)?;
+    let mut bytes=[0u8;8];rand::rngs::OsRng.fill_bytes(&mut bytes);
+    job.key=hex::encode(bytes);job.work_id=None;
+    let preview=run_job(data,&job,false)?;
+    println!("{}",serde_json::to_string_pretty(&preview).map_err(path_error)?);
+    if !prompt("确认导入未上架副本？输入 y 确认，其余取消：")?.eq_ignore_ascii_case("y") {
+        println!("已取消，书库未改动。");
+        return Ok(false);
+    }
+    let report=run_job(data,&job,true)?;
+    println!("{}",serde_json::to_string_pretty(&report).map_err(path_error)?);
+    println!("已导入独立副本。登录管理员后可以上架。");
+    Ok(false)
 }
 
 #[cfg(test)]
