@@ -9,6 +9,8 @@
   · <a href="TODO.md">进度</a>
 </p>
 
+[预览版 0.2.0-dev.4](https://github.com/Jangtsorngnan/openbook-project/tree/v0.2.0-dev.4) · 工作台「··· → 导出 Word」可保存译本或双语对照。
+
 ## 界面预览
 
 <p align="center"><img src="docs/screenshots/bookshelf.png" width="840" alt="开放书库书架，展示四本书的封面、书名与版次"></p>
