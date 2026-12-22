@@ -569,3 +569,57 @@ body[data-view=pure] #selection-tools{display:inline-flex}
 
 #desk-display-settings{display:grid;gap:14px}
 #desk-display-settings[hidden]{display:none}
+
+/* Software E-Ink Mode in Reader + Tap Pagination Bar */
+#einkBar{
+  position:fixed; left:0; right:0; bottom:0; height:44px; z-index:65;
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:0 16px; background:#ffffff; color:#000000;
+  border-top:1.5px solid #000000; font-family:var(--ui); font-size:13px;
+}
+#einkBar button{
+  border:1px solid #000000; background:#ffffff; color:#000000;
+  padding:4px 12px; border-radius:4px; font-size:12.5px; cursor:pointer;
+}
+#einkBar button:hover:not(:disabled){background:#000000; color:#ffffff}
+#einkBar button:disabled{opacity:.35; cursor:default}
+.eink-bar-center{display:flex; align-items:center; gap:10px; min-width:0}
+#einkPageInfo{font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap}
+.eink-tap-hint{font-size:11.5px; color:#222222; white-space:nowrap}
+@media(max-width:640px){.eink-tap-hint{display:none}}
+
+html.eink-mode body.reading,
+html.eink-mode #reader-wrap,
+html.eink-mode #page,
+html.eink-mode #toc,
+html.eink-mode #panel{
+  background:#ffffff !important;
+  background-image:none !important;
+  color:#000000 !important;
+}
+html.eink-mode #page{border:1px solid #000000 !important; border-radius:0 !important}
+html.eink-mode #toc{border-right:1px solid #000000 !important}
+html.eink-mode #panel{border-left:1px solid #000000 !important}
+html.eink-mode .toc-item.active{background:#000000 !important; color:#ffffff !important}
+html.eink-mode .toc-item.active .n{color:#ffffff !important}
+html.eink-mode .blk,
+html.eink-mode .blk.quote,
+html.eink-mode .blk.note,
+html.eink-mode .blk.src-view,
+html.eink-mode .page-book,
+html.eink-mode .blk-figure figcaption{
+  color:#000000 !important;
+}
+html.eink-mode .blk.src-view,
+html.eink-mode .blk.alt-view,
+html.eink-mode .blk.focus{
+  background:#ffffff !important;
+}
+html.eink-mode .blk.focus{outline:1px solid #000000 !important}
+html.eink-mode .blk.focus::after{background:#000000 !important}
+html.eink-mode.eink-paginated #shell{bottom:44px !important}
+html.eink-mode.eink-paginated #reader-wrap{
+  scroll-behavior:auto !important;
+  padding-bottom:28px !important;
+  cursor:pointer;
+}

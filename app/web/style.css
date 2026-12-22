@@ -82,3 +82,83 @@ output{min-width:50px;text-align:center;font-size:15px}
 #extra-filters summary{cursor:pointer}
 #extra-filters label{display:inline-flex;align-items:center;gap:.35rem;margin:.35rem .8rem 0 0}
 #extra-filters select{max-width:min(65vw,18rem)}
+
+/* Software E-Ink Mode (High-Contrast Monochrome, Zero Animation/Shadow) */
+.bar-actions{display:flex;align-items:center;gap:10px}
+.eink-btn{font-size:12.5px;color:#4f5d55;background:#f1f4ee;border:1px solid #d5ddd4;padding:5px 11px;border-radius:7px;white-space:nowrap}
+.eink-btn:hover:not(:disabled){background:#e4ece4;color:var(--green)}
+.eink-btn[aria-pressed=true]{background:#111;color:#fff;border-color:#111;font-weight:600}
+
+html.eink-mode, html.eink-mode body{
+  --paper:#ffffff; --bg:#ffffff; --paper-2:#ffffff;
+  --ink:#000000; --ink-soft:#000000; --muted:#222222;
+  --green:#000000; --blue:#000000; --line:#000000; --line-strong:#000000;
+  --accent:#000000; --accent-soft:#efefef; --sel:#dddddd;
+  background:#ffffff !important; color:#000000 !important;
+}
+html.eink-mode *, html.eink-mode *::before, html.eink-mode *::after{
+  transition:none !important;
+  animation:none !important;
+  box-shadow:none !important;
+  text-shadow:none !important;
+  backdrop-filter:none !important;
+  -webkit-backdrop-filter:none !important;
+}
+html.eink-mode header,
+html.eink-mode #shelfBar,
+html.eink-mode #topbar{
+  background:#ffffff !important;
+  border-bottom:1px solid #000000 !important;
+}
+html.eink-mode #shelves,
+html.eink-mode .layouts,
+html.eink-mode .mode-switch,
+html.eink-mode .options{
+  background:#ffffff !important;
+  border:1px solid #000000 !important;
+}
+html.eink-mode #shelves [aria-pressed=true],
+html.eink-mode .layouts [aria-pressed=true],
+html.eink-mode .mode-switch .on,
+html.eink-mode .ok,
+html.eink-mode .eink-btn[aria-pressed=true]{
+  background:#000000 !important;
+  color:#ffffff !important;
+  border-color:#000000 !important;
+}
+html.eink-mode #account,
+html.eink-mode .eink-btn,
+html.eink-mode .offline-book,
+html.eink-mode .publish,
+html.eink-mode #subject-filter select,
+html.eink-mode #extra-filters select,
+html.eink-mode .subject-tags li,
+html.eink-mode .personal-tags input,
+html.eink-mode .personal-tags button,
+html.eink-mode dialog,
+html.eink-mode dialog input,
+html.eink-mode dialog textarea{
+  background:#ffffff !important;
+  color:#000000 !important;
+  border:1px solid #000000 !important;
+}
+html.eink-mode .search{border-bottom:1.5px solid #000000 !important; color:#000000 !important}
+html.eink-mode .cover{
+  background:#ffffff !important;
+  color:#000000 !important;
+  border:1.5px solid #000000 !important;
+  border-radius:2px !important;
+}
+html.eink-mode .cover::before{display:none !important}
+html.eink-mode .cover svg{stroke:#000000 !important; opacity:.22 !important}
+html.eink-mode .cover img,
+html.eink-mode .blk-figure img,
+html.eink-mode .blk-figure canvas{
+  filter:grayscale(100%) contrast(135%) !important;
+}
+html.eink-mode .card a:hover .cover{transform:none !important}
+html.eink-mode #notice{
+  background:#000000 !important;
+  color:#ffffff !important;
+  border:1px solid #000000 !important;
+}

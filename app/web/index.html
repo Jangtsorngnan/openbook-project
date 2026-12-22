@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=11"><link rel="stylesheet" href="/web/reader.css?v=10"><script defer src="/web/reader.js?v=14"></script>
-<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=12"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=12"><link rel="stylesheet" href="/web/reader.css?v=11"><script defer src="/web/reader.js?v=15"></script>
+<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=13"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
 <nav id="shelves" aria-label="书架来源" hidden><button data-shelf="local">本机</button><button data-shelf="site">站内</button></nav>
-<button id="account">管理员登录</button>
+<div class="bar-actions"><button type="button" id="einkToggleShelf" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">墨水屏</button><button id="account">管理员登录</button></div>
 </div></header>
 <main id="shelf">
 <div class="titlebar"><div><span class="small">OPEN BOOK LIBRARY</span><h1>书架<span id="amount"></span></h1></div>
@@ -32,6 +32,7 @@
     <button type="button" id="selection-tools" class="copy-open" aria-controls="copy-menu" aria-expanded="false" aria-label="复制方式" title="复制方式" hidden>
       <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a1 1 0 0 1 1 1v1"/></svg>
     </button>
+    <button type="button" id="einkToggleReader" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">墨水屏</button>
     <button id="size" title="全局阅读设置" aria-label="全局阅读设置">Aa</button>
     <button id="lock" aria-label="锁定编辑"><svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-linecap="round" stroke-width="1.7"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path id="shackle" d="M8 10V6a4 4 0 0 1 8 0M12 14v3"/></svg></button>
     <button type="button" id="branch-chip"  class="branch-chip" title="本书版本设置">版本</button>
@@ -83,6 +84,15 @@
     </div>
     <div id="ws-list" class="ws-list"></div>
   </aside>
+</div>
+<div id="einkBar" role="region" aria-label="墨水屏翻页控制" hidden>
+  <button type="button" id="einkPrev">← 上一页</button>
+  <div class="eink-bar-center">
+    <span id="einkPageInfo">第 1 / 1 页</span>
+    <span class="eink-tap-hint">点击左右半区翻页</span>
+    <button type="button" id="einkScrollToggle" title="切换分页翻页或连续滚动">连续滚动</button>
+  </div>
+  <button type="button" id="einkNext">下一页 →</button>
 </div>
 
 <div id="copy-menu" role="group" aria-label="复制方式" hidden>
