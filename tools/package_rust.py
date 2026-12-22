@@ -25,6 +25,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = (
     "LICENSE",
+    "LICENSE-MIT",
     "README.md",
     "启动.bat",
     "app/run.cmd",

@@ -76,7 +76,7 @@ const privateKey=book=>'obl.privateTags.'+JSON.stringify([!!book.local,book.id])
 function privateTags(book){
   try{
     const tags=JSON.parse(pref(privateKey(book))||'[]');
-    return Array.isArray(tags)?tags.filter(tag=>typeof tag==='string').slice(0,100):[];
+    return Array.isArray(tags)?tags.filter(tag=>typeof tag==='string').slice(0,12):[];
   }catch{return []}
 }
 const relatedTerms = [

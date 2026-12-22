@@ -40,7 +40,7 @@ Windows 从 [Actions](https://github.com/Jangtsorngnan/openbook-project/actions)
 
 本机版本：运行 `app\run.cmd --version`（Linux 用 `app/target/release/openbook-server --version`）。安装包与源码构建见 [安装说明](app/RELEASE.md)。版本带 `-dev` 表示还在开发验证。
 
-程序代码和自行编写的配套技术文档采用 [MIT License](LICENSE)。第三方依赖、素材及书稿不因本协议改变原有授权。
+项目自有代码和技术文档采用 [MITNC-1.0](LICENSE)，排除 Anthropic 及协议指定的关联方和系统。此前按 [MIT](LICENSE-MIT) 发布的版本与贡献保留原授权。书稿、素材和第三方代码各遵原许可。
 
 ---
 

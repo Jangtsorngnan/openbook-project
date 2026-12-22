@@ -8,7 +8,7 @@ from pathlib import Path
 from book_layout import ROOT as WORKSPACE, SKILL
 
 TEMPLATE = SKILL / "示例"
-DIRECTORIES = ("清洗", "数据/原文", "数据/V1", "交付")
+DIRECTORIES = ("清洗", "数据/原文", "数据/V1", "数据/资源/原文/图片", "交付")
 PROGRESS_NAMES = ("数据/进度.md","进度.md", "项目进度.md", "工作进度.md", "润色交接.md")
 
 
@@ -35,7 +35,7 @@ def initialize(project, title, source=None):
             raise ValueError(f"{name} 指向别处，请直接使用该书实际目录")
         directory.mkdir(parents=True, exist_ok=True)
     new_file(project/"数据/术语库.json","[]\n")
-    new_file(project/"数据/项目.json", json.dumps({"schema":2,"title":title,"source_language":"auto","target_language":"zh","skip":[]},ensure_ascii=False,indent=2)+"\n")
+    new_file(project/"数据/项目.json", json.dumps({"schema":2,"title":title,"author":"","public_tags":[],"source_language":"auto","target_language":"zh","skip":[]},ensure_ascii=False,indent=2)+"\n")
     if not source:
         candidates = [f for folder in (project, project/"清洗", project/"数据/源文件")
                       for f in folder.glob("*") if f.is_file() and f.suffix.lower() in (".epub",".pdf",".docx",".txt")]
