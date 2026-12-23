@@ -1,0 +1,340 @@
+use super::*;
+use crate::{AppConfig, build_router};
+use axum::Router;
+use axum::extract::{OriginalUri, State};
+use axum::http::StatusCode;
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct Remote {
+    paths: Mutex<Vec<String>>,
+    content: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl Remote {
+    fn publish(&self, source: &str, text: &str, broken: bool) {
+        let mut files = self.content.lock().unwrap();
+        let mut books = Vec::new();
+        for id in ["shared", "other"] {
+            let book = "同名书".to_string() + if id == "other" { "二" } else { "" };
+            let mut specs = Vec::new();
+            let mut size = 0;
+            let original =
+                serde_json::to_vec(&json!([{"id":"p01","kind":"paragraph","text":"Original"}]))
+                    .unwrap();
+            let translation = serde_json::to_vec(&json!({"p01":text})).unwrap();
+            let project = serde_json::to_vec(&json!({"title":book,"author":"Author","edition":"V1","source_language":"en","target_language":"zh"})).unwrap();
+            for (path, bytes) in [
+                ("数据/原文/C001.json", original),
+                ("数据/V1/C001.json", translation),
+                ("数据/项目.json", project),
+            ] {
+                size += bytes.len();
+                specs.push(json!({"path":path,"bytes":bytes.len(),"sha256":digest(&bytes)}));
+                let key = format!("/{source}/{book}/{path}");
+                files.insert(
+                    key,
+                    if broken && path.contains("/V1/") {
+                        vec![b'x'; bytes.len()]
+                    } else {
+                        bytes
+                    },
+                );
+            }
+            let manifest = serde_json::to_vec(&json!({"schema":1,"id":id,"bytes":size,"edition":"V1","chapters":["C001"],"files":specs})).unwrap();
+            files.insert(format!("/{source}/{book}/manifest.json"), manifest.clone());
+            books.push(json!({"id":id,"path":book,"title":book,"author":"Author","source_language":"en",
+                "target_language":"zh","bytes":size,"locator":{"kind":"repo-relative","manifest":format!("{book}/manifest.json"),
+                    "sha256":digest(&manifest)}}));
+        }
+        files.insert(
+            format!("/{source}/catalog.json"),
+            serde_json::to_vec(&json!({"schema":1,"books":books})).unwrap(),
+        );
+    }
+
+    fn seen(&self) -> Vec<String> {
+        std::mem::take(&mut *self.paths.lock().unwrap())
+    }
+}
+
+async fn fixture_file(
+    State(remote): State<Arc<Remote>>,
+    OriginalUri(uri): OriginalUri,
+) -> Response {
+    let path = percent_encoding::percent_decode_str(uri.path())
+        .decode_utf8_lossy()
+        .into_owned();
+    remote.paths.lock().unwrap().push(path.clone());
+    match remote.content.lock().unwrap().get(&path) {
+        Some(data) => data.clone().into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn start(router: Router) -> (reqwest::Url, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (base, task)
+}
+
+struct Api {
+    base: reqwest::Url,
+    client: reqwest::Client,
+}
+
+impl Api {
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Value,
+        expected: StatusCode,
+    ) -> Value {
+        let response = self
+            .client
+            .request(method, self.base.join(path).unwrap())
+            .header("X-OBL", "1")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let value: Value = response.json().await.unwrap();
+        assert_eq!(status, expected, "{path}: {value}");
+        value
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        self.request(reqwest::Method::GET, path, Value::Null, StatusCode::OK)
+            .await
+    }
+
+    async fn post(&self, path: &str, body: Value, status: StatusCode) -> Value {
+        self.request(reqwest::Method::POST, path, body, status)
+            .await
+    }
+
+    async fn delete(&self, path: &str) {
+        self.request(reqwest::Method::DELETE, path, Value::Null, StatusCode::OK)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn catalog_copy_lifecycle_through_reader_routes() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = Arc::new(Remote::default());
+    remote.publish("A", "甲", false);
+    remote.publish("B", "乙", false);
+    let (fixture, server) = start(
+        Router::new()
+            .fallback(fixture_file)
+            .with_state(remote.clone()),
+    )
+    .await;
+    let mut state = AppState::from_config(AppConfig {
+        app_root: root.path().into(),
+        web_dir: root.path().into(),
+        data_dir: root.path().join("data"),
+        books_dir: root.path().join("site"),
+        workspace: None,
+        direct: false,
+        embedder: None,
+        vector_readonly: true,
+    });
+    let mut library = Library::new(&state.data_dir);
+    library.fixture = Some(fixture);
+    Arc::get_mut(&mut state).unwrap().library = Some(library);
+    let (base, app) = start(build_router(state.clone())).await;
+    let api = Api {
+        base,
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+    };
+    assert_eq!(api.get("/api/books").await["library_downloads"], true);
+
+    let mut sources = Vec::new();
+    let mut ids = Vec::new();
+    for (name, kind) in [("A", "community"), ("B", "custom")] {
+        let source = api.post("/api/libraries", json!({"name":name,"url":format!("https://library.example/{name}/catalog.json"),"kind":kind}), StatusCode::OK).await;
+        let prefix = format!("/api/libraries/{}", source["id"].as_str().unwrap());
+        api.post(&format!("{prefix}/catalog"), Value::Null, StatusCode::OK)
+            .await;
+        let result = api.get(&format!("{prefix}/catalog")).await;
+        assert_eq!(result["total"], 2);
+        assert_eq!(remote.seen(), [format!("/{name}/catalog.json")]);
+        let revision = &result["books"][0]["revision"];
+        let downloaded = api
+            .post(
+                &format!("{prefix}/books/shared"),
+                json!({"revision":revision}),
+                StatusCode::OK,
+            )
+            .await;
+        assert_eq!(remote.seen().len(), 4);
+        ids.push(downloaded["id"].as_str().unwrap().to_owned());
+        sources.push(prefix);
+    }
+    assert_ne!(ids[0], ids[1]);
+    let paths: Vec<_> = ids
+        .iter()
+        .map(|id| format!("/api/book/{id}/chapter/C001?edition=V1"))
+        .collect();
+    assert!(api.get(&paths[0]).await.to_string().contains('甲'));
+    assert!(api.get(&paths[1]).await.to_string().contains('乙'));
+    assert_eq!(
+        api.get("/api/books").await["books"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(remote.seen().is_empty());
+
+    remote.publish("A", "新版", true);
+    let prefix = &sources[0];
+    api.post(&format!("{prefix}/catalog"), Value::Null, StatusCode::OK)
+        .await;
+    let book = &api.get(&format!("{prefix}/catalog")).await["books"][0];
+    assert_eq!(book["update"], true);
+    remote.seen();
+    api.post(
+        &format!("{prefix}/books/shared"),
+        json!({"revision":book["revision"]}),
+        StatusCode::BAD_GATEWAY,
+    )
+    .await;
+    assert!(api.get(&paths[0]).await.to_string().contains('甲'));
+    assert!(api.get(&paths[1]).await.to_string().contains('乙'));
+    assert_eq!(
+        remote.seen(),
+        ["/A/同名书/manifest.json", "/A/同名书/数据/V1/C001.json"]
+    );
+
+    remote.publish("A", "新版", false);
+    let downloaded = api
+        .post(
+            &format!("{prefix}/books/shared"),
+            json!({"revision":book["revision"]}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(downloaded["id"], ids[0]);
+    assert!(api.get(&paths[0]).await.to_string().contains("新版"));
+    assert_eq!(
+        remote.seen(),
+        ["/A/同名书/manifest.json", "/A/同名书/数据/V1/C001.json"]
+    );
+    api.delete(&format!("{prefix}/catalog")).await;
+    api.delete(prefix).await;
+    assert!(api.get(&paths[0]).await.to_string().contains("新版"));
+    server.abort();
+    let remove_path = format!("/api/libraries/copies/{}", ids[0]);
+    let library = state.library.as_ref().unwrap();
+    let registry = library.registry().unwrap();
+    let snapshot = library.snapshot(&registry.copies[&ids[0]]).unwrap();
+    let edit = snapshot.join("book/数据/个人校订.txt");
+    fs::write(&edit, "keep").unwrap();
+    api.request(
+        reqwest::Method::DELETE,
+        &remove_path,
+        Value::Null,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(fs::read_to_string(&edit).unwrap(), "keep");
+    assert!(api.get(&paths[0]).await.to_string().contains("新版"));
+    fs::remove_file(edit).unwrap();
+    api.delete(&remove_path).await;
+    assert!(!snapshot.exists());
+    api.request(
+        reqwest::Method::GET,
+        &paths[0],
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert!(api.get(&paths[1]).await.to_string().contains('乙'));
+    app.abort();
+}
+
+#[test]
+fn rejects_invalid_catalog_locations() {
+    let unsafe_locations = [
+        "https://user:secret@example.com/catalog.json",
+        "https://example.com/catalog.json?token=example",
+        "http://example.com/catalog.json",
+    ];
+    for address in unsafe_locations {
+        assert!(catalog_url(address).is_err());
+    }
+    let fixture = |path: &str, locator: &str| {
+        serde_json::to_vec(&json!({"schema":1,"books":[{
+            "id":"sample","path":path,"title":"Sample","bytes":1,
+            "locator":{"kind":"repo-relative","manifest":locator,"sha256":"a".repeat(64)}
+        }]}))
+        .unwrap()
+    };
+    for (path, locator) in [
+        ("../outside", "../outside/manifest.json"),
+        ("book", "https://example.org/book/manifest.json"),
+        ("book", "book/%2e%2e/manifest.json"),
+        ("book\\outside", "book\\outside/manifest.json"),
+    ] {
+        assert!(parse_catalog(&fixture(path, locator)).is_err());
+    }
+}
+
+#[tokio::test]
+async fn rejects_nonlocal_download_access() {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = AppState::from_config(AppConfig {
+        app_root: root.path().into(),
+        web_dir: root.path().into(),
+        data_dir: root.path().into(),
+        books_dir: root.path().join("site"),
+        workspace: None,
+        direct: false,
+        embedder: None,
+        vector_readonly: true,
+    });
+    Arc::get_mut(&mut state).unwrap().library = Some(Library::new(root.path()));
+    let (base, app) = start(build_router(state)).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let target = base.join("/api/libraries").unwrap();
+    for (header, value) in [
+        ("Host", "public.example"),
+        ("X-Forwarded-For", "203.0.113.10"),
+        ("Sec-Fetch-Site", "cross-site"),
+    ] {
+        assert_eq!(
+            client
+                .get(target.clone())
+                .header(header, value)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        client
+            .post(target)
+            .json(&json!({"name":"Book","url":"https://library.example/catalog.json"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    app.abort();
+}

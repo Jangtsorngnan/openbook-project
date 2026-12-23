@@ -263,7 +263,7 @@ pub async fn validate_and_resolve_external_url(
     Ok((parsed, host, addrs))
 }
 
-async fn build_ssrf_safe_client(
+pub(crate) async fn build_ssrf_safe_client(
     raw_url: &str,
     allow_local: bool,
     timeout: Duration,

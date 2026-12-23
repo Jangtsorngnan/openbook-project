@@ -5,7 +5,7 @@
 const NS = 'openbook-offline-v1:', INDEX = NS + 'index';
 const BOOKS_KEY = '/__openbook_offline/books', SHELL_KEY = '/__openbook_offline/shell';
 const AGE = 7 * 86400 * 1000, MAX_BOOKS = 8;
-const allowedShell = /^\/web\/(?:index\.html|icon\.svg|(?:app|reader|word|ai|offline-client|contribution-review)\.js|(?:reader|style|ai|offline|contribution-review)\.css)(?:\?v=[\w.-]+)?$/;
+const allowedShell = /^\/web\/(?:index\.html|icon\.svg|(?:app|reader|word|ai|offline-client|library-sources|contribution-review)\.js|(?:reader|style|ai|offline|contribution-review)\.css)(?:\?v=[\w.-]+)?$/;
 const bookId = /^[a-z0-9-]{1,64}$/;
 const sha = /^[a-f0-9]{64}$/;
 const maxBytes = 160 * 1024 * 1024;

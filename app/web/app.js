@@ -75,7 +75,16 @@ function art(index){
   }
   return svg;
 }
-let shelf='local';
+let shelf='local', libraryDownloadEnabled=false;
+let favorites={};
+try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
+function isFavorite(id){return Object.hasOwn(favorites,id)}
+function toggleFavorite(book){
+  if(isFavorite(book.id))delete favorites[book.id];
+  else favorites[book.id]={id:book.id,title:book.title,author:book.author};
+  rememberPref('obl.favorites',JSON.stringify(favorites));
+  drawShelf();
+}
 function editionOf(book){
   const saved=pref('obl.edition.'+book.id);
   return (book.local||directView)&&book.editions?.includes(saved)?saved:book.edition;
@@ -99,7 +108,7 @@ const relatedTerms = [
   ['语法','文法'],
 ];
 function matchesBook(book,query,selected='all'){
-  const fieldsByType={title:[book.title],author:[book.author],source:[book.public_source],tags:[...(book.public_tags||[]),...privateTags(book)]};
+  const fieldsByType={title:[book.title],author:[book.author],source:[book.library_source,book.public_source],tags:[...(book.public_tags||[]),...privateTags(book)]};
   const fields=(fieldsByType[selected]||Object.values(fieldsByType).flat()).map(normalizeTerm);
   const contains=word=>fields.some(field=>field.includes(word));
   return query.split(/[\s,，、]+/).every(word=>{
@@ -155,14 +164,15 @@ function syncLanguageFilter(books){
 }
 function drawShelf(){
   const hasLocal=library.some(b=>b.local),hasSite=library.some(b=>!b.local);
-  if(!hasLocal)shelf='site';else if(!hasSite)shelf='local';
+  if(shelf==='local'&&!hasLocal)shelf='site';else if(shelf==='site'&&!hasSite&&hasLocal)shelf='local';
   $('#shelves').hidden=!hasLocal&&!hasSite;
   for(const btn of $('#shelves').children){
-    btn.hidden=btn.dataset.shelf==='local'?!hasLocal:!hasSite;
-    btn.disabled=!(hasLocal&&hasSite);
+    btn.hidden=btn.dataset.shelf==='local'?!hasLocal:btn.dataset.shelf==='site'?!hasSite:false;
     btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
   }
-  const available=library.filter(book=>!!book.local===(shelf==='local'));
+  const available=shelf==='favorites'?
+    Object.values(favorites).map(book=>library.find(item=>item.id===book.id)||{...book,unavailable:true}):
+    library.filter(book=>!!book.local===(shelf==='local'));
   const language=syncLanguageFilter(available);
   const books=available.filter(book=>BookLanguages.matches(book,language));
   const query=normalizeTerm($('#search').value),grid=$('#grid');
@@ -178,7 +188,7 @@ function drawShelf(){
   }
   for(const b of results){
     const card=el('section',null,'card'),a=el('a'),cover=el('div',null,'cover cloth'+b.color);
-    a.href=url(b.id,pref('obl.chapter.'+b.id)||b.start);
+    if(!b.unavailable)a.href=url(b.id,pref('obl.chapter.'+b.id)||b.start);
     const fallback=()=>{
       const title=el('strong',b.title);
       const length=[...b.title].reduce((n,c)=>n+(/[^\x00-\xff]/.test(c)?1:.56),0);
@@ -213,6 +223,23 @@ function drawShelf(){
       meta.append(langs);
     }
     a.append(cover,el('h3',b.title));card.append(a,meta);
+    const controls=el('div',null,'favorite-controls');
+    const favorite=el('button',isFavorite(b.id)?'★':'☆','favorite-book');
+    favorite.type='button';
+    favorite.setAttribute('aria-label',b.title+' · '+(isFavorite(b.id)?'取消收藏':'收藏'));
+    favorite.setAttribute('aria-pressed',String(isFavorite(b.id)));
+    favorite.title=isFavorite(b.id)?'取消收藏':'收藏';
+    favorite.onclick=()=>toggleFavorite(b);
+    controls.append(favorite);
+    if(b.library_source)controls.append(el('small',b.library_source));
+    if(b.unavailable)controls.append(el('small','副本暂不可用'));
+    if(libraryDownloadEnabled&&/^r[a-f0-9]{64}$/.test(b.id)){
+      const source=el('button','下载副本','offline-book');
+      source.type='button';
+      source.onclick=()=>openLibrarySources(true);
+      controls.append(source);
+    }
+    card.append(controls);
     if(!directView&&!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
       const controls=el('div',null,'offline-controls');
       const saved=savedBooks.has(b.id), pending=offlinePending.has(b.id);
@@ -257,6 +284,8 @@ async function route(){
     if(current!==ticket)return;
     admin=state.admin;library=state.books;shelfOffline=state.offline===true;
     directView=state.direct_view===true;
+    libraryDownloadEnabled=state.library_downloads===true;
+    $('#sourcesButton').hidden=!libraryDownloadEnabled;
     $('#account').hidden=shelfOffline;
     if(OpenBookOffline.available&&(!directView||navigator.serviceWorker.controller)){
       // A changed deployment must not offer a previous site’s cached shelf as direct books.
