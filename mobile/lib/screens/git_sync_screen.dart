@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/reader_models.dart';
+import '../services/catalog_service.dart';
 import '../services/git_sync_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -28,6 +29,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   bool _obscureToken = true;
   String? _serverTestResult;
   bool _testingServer = false;
+  bool _catalogBusy = false;
 
   @override
   void initState() {
@@ -137,6 +139,38 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     }
     await widget.controller.saveRepo(source);
     _showToast('已保存书库源「${source.name}」');
+  }
+
+  Future<void> _browse() async {
+    final source = _buildSourceFromForm();
+    if (source.url.isEmpty) { _showToast('请先填写书库地址'); return; }
+    final controller = widget.controller;
+    setState(() => _catalogBusy = true);
+    try {
+      await controller.saveRepo(source);
+      _editingRepoId = source.id;
+      final books = await const CatalogService().load(source);
+      if (!mounted) return;
+      if (books.isEmpty) { _showToast('这个目录暂时没有书'); return; }
+      final choice = await showModalBottomSheet<CatalogBook>(
+        context: context,
+        builder: (sheet) => SafeArea(child: Column(mainAxisSize:MainAxisSize.min, children:[
+          ListTile(title: Text(source.name),subtitle:const Text('选择一本下载到本地')),
+          Flexible(child: ListView.builder(shrinkWrap:true,itemCount:books.length,itemBuilder:(ctx,i) {
+            final book=books[i];
+            final installed = controller.books.any((b)=> b.id == book.localId);
+            return ListTile(title: Text(book.title),subtitle:book.languages.isEmpty?null:Text(book.languages),
+              trailing: Icon(installed ? Icons.refresh : Icons.download_outlined),
+              onTap:()=>Navigator.pop(sheet,book));
+          })),
+        ])),
+      );
+      if (choice == null || !mounted) return;
+      await const CatalogService().install(choice,booksDir:controller.storage.booksDir);
+      await controller.reloadBooks();
+      if (mounted) _showToast('《${choice.title}》已可离线阅读');
+    } catch (e) { if (mounted) _showToast(e.toString()); }
+    finally { if (mounted) setState(()=>_catalogBusy = false); }
   }
 
   Future<void> _syncNow() async {
@@ -342,7 +376,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                       controller: _urlController,
                       onChanged: (_) => setState(() {}),
                       decoration: const InputDecoration(
-                        labelText: 'Git 仓库地址（支持 GitHub / Gitee / GitLab / ZIP）',
+                        labelText: '书库地址（Git 仓库、catalog.json 或 ZIP）',
                         hintText: GitRepoSource.defaultRepoUrl,
                       ),
                     ),
@@ -418,10 +452,10 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                           flex: 2,
                           child: FilledButton.icon(
                             key: const Key('sync_now_button'),
-                            onPressed: ctrl.isSyncing ? null : _syncNow,
+                            onPressed: ctrl.isSyncing || _catalogBusy ? null : _browse,
                             icon: const Icon(Icons.sync, size: 18),
                             label: Text(
-                              ctrl.isSyncing ? '正在拉取同步…' : '立即拉取 Git 书库',
+                              _catalogBusy ? '正在读取…' : '浏览书库目录',
                             ),
                           ),
                         ),
@@ -472,15 +506,10 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 10),
-                    Text(
-                      '安全机制：纯 Dart HTTPS 归档拉取（iOS 与 Android 均无需系统 git），解压前严格拦截 zip-slip 路径穿越，按书原子替换且保留阅读进度。',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.45,
-                        color: palette.inkSecondary,
-                      ),
-                    ),
+                    Align(alignment:Alignment.centerRight,child:TextButton(
+                      onPressed: ctrl.isSyncing || _catalogBusy ? null : _syncNow,
+                      child: const Text('旧版书库：整仓 ZIP 同步'),
+                    )),
                   ],
                 ),
               ),

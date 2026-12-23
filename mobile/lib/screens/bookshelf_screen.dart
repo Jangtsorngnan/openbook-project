@@ -1,4 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+
+import '../services/catalog_service.dart';
 
 import '../models/ai_config.dart';
 import '../models/book_models.dart';
@@ -105,6 +109,27 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
+            if (book.catalogSource != null)
+              ListTile(
+                leading: const Icon(Icons.download_done_outlined),
+                title: const Text('移除下载'),
+                subtitle: Text('来源：${book.catalogSource}'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  final ok = await showDialog<bool>(context:context,builder:(dialog)=>AlertDialog(
+                    title:Text('移除《${book.title}》的离线副本？'),content:const Text('保留阅读进度。有本地修改时不会删除。'),
+                    actions:[TextButton(onPressed:()=>Navigator.pop(dialog,false),child:const Text('取消')),
+                      TextButton(onPressed:()=>Navigator.pop(dialog,true),child:const Text('移除'))],
+                  ));
+                  if(ok != true || !mounted) return;
+                  try {
+                    await const CatalogService().remove(Directory(book.dirPath),booksDir:widget.controller.storage.booksDir);
+                    await widget.controller.reloadBooks();
+                  } catch(e) {
+                    if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));
+                  }
+                },
+              ),
             if (widget.controller.aiConfig.enabled)
               ListTile(
                 leading: Icon(
@@ -1016,7 +1041,7 @@ class _BookCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    book.author.isNotEmpty ? book.author : '佚名',
+                    [book.author.isNotEmpty ? book.author : '佚名', ?book.catalogSource].join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: textStyle,

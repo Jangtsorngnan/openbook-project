@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/book_models.dart';
 import '../models/reader_models.dart';
+import '../services/catalog_service.dart';
 import 'openbook_parser.dart';
 
 /// 管理 OpenBook 本地文档目录：内置示例书展开、书目扫描、元数据原子写回、设置与阅读进度持久化。
@@ -85,13 +86,15 @@ class LocalStorage {
   Future<List<BookSummary>> listBooks() async {
     await ensureDirectories();
     final books = <BookSummary>[];
-    for (final entity in booksDir.listSync(followLinks: false)) {
-      if (entity is! Directory) continue;
-      final name = p.basename(entity.path);
-      if (name.startsWith('.')) continue;
-      final summary = parser.parseBookSummary(entity);
-      if (summary != null) {
-        books.add(summary);
+    final managed = CatalogService.copies(booksDir);
+    await CatalogService.recover(booksDir);
+    for (final root in [booksDir, managed]) {
+      if (!await root.exists()) continue;
+      for (final entity in root.listSync(followLinks: false)) {
+        if (entity is! Directory || p.basename(entity.path).startsWith('.')) continue;
+        final source = root == managed ? CatalogService.receipt(entity)?['sourceName'] as String? : null;
+        final summary = parser.parseBookSummary(entity, catalogSource: source);
+        if (summary != null) books.add(summary);
       }
     }
     books.sort((a, b) => a.title.compareTo(b.title));
