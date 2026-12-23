@@ -32,6 +32,7 @@ class AppController extends ChangeNotifier {
   AppSettings _settings = const AppSettings();
   AiConfig _aiConfig = const AiConfig();
   Map<String, ReadingProgress> _progressMap = <String, ReadingProgress>{};
+  Map<String, String> _favorites = {};
   List<GitRepoSource> _repos = <GitRepoSource>[];
   String _activeRepoId = '';
 
@@ -56,6 +57,24 @@ class AppController extends ChangeNotifier {
   AiConfig get aiConfig => _aiConfig;
   Map<String, ReadingProgress> get progressMap => _progressMap;
   List<GitRepoSource> get repos => _repos;
+  Map<String, String> get favorites => Map.unmodifiable(_favorites);
+  bool isFavorite(String id) => _favorites.containsKey(id);
+
+  Future<void> toggleFavorite(String id, String title) async {
+    final previous = _favorites;
+    final next = Map<String, String>.of(previous);
+    if (next.remove(id) == null) next[id] = title;
+    _favorites = next;
+    try {
+      await storage.saveFavorites(next);
+    } catch (_) {
+      if (identical(_favorites, next)) _favorites = previous;
+      rethrow;
+    } finally {
+      notifyListeners();
+    }
+  }
+
   Set<String> get selectedTags => Set<String>.unmodifiable(_selectedTags);
   String? get selectedLanguage => _selectedLanguage;
   List<String> get availableLanguages =>
@@ -103,6 +122,7 @@ class AppController extends ChangeNotifier {
     _settings = await storage.loadSettings();
     _aiConfig = await aiConfigStorage.load();
     _progressMap = await storage.loadAllProgress();
+    _favorites = storage.loadFavorites();
     _repos = await storage.loadRepos();
     _activeRepoId = _repos.firstOrNull?.id ?? '';
     _books = await storage.listBooks();
@@ -171,6 +191,7 @@ class AppController extends ChangeNotifier {
   }) async {
     final updated = await storage.updateBookMetadata(
       bookDirPath: book.dirPath,
+      downloadedBook: book.catalogSource == null ? null : book,
       author: author,
       isbn: isbn,
       tags: tags,
