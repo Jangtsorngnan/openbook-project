@@ -233,7 +233,7 @@ class OpenBookParser {
     return null;
   }
 
-  BookSummary? parseBookSummary(Directory bookDir) {
+  BookSummary? parseBookSummary(Directory bookDir, {String? catalogSource}) {
     if (!isValidBookDir(bookDir)) return null;
 
     final id = p.basename(bookDir.path);
@@ -272,6 +272,7 @@ class OpenBookParser {
       chapterIds: chapterIds,
       tags: meta.tags,
       coverPath: findCoverPath(bookDir),
+      catalogSource: catalogSource,
       sourceLanguage: meta.sourceLanguage,
       editionLanguages: candidateLanguages,
       readableEditions: readableEditions,

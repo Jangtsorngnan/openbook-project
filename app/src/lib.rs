@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod chapter;
 pub mod contributions;
 pub mod doc_io;
+pub mod library;
 pub mod routes;
 pub mod store;
 pub mod vector;
@@ -51,6 +52,7 @@ pub struct AppState {
     pub workspace: Option<PathBuf>,
     pub direct: bool,
     pub auth: AuthManager,
+    pub library: Option<library::Library>,
     pub toc_cache: TocCache,
     pub image_registry: ImageRegistry,
     pub vector_engine: Arc<VectorEngine>,
@@ -80,6 +82,7 @@ impl AppState {
             workspace: cfg.workspace,
             direct: cfg.direct,
             auth: AuthManager::new(account_path),
+            library: None,
             toc_cache: RwLock::new(HashMap::new()),
             image_registry: RwLock::new(HashMap::new()),
             vector_engine,
@@ -248,6 +251,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/login", post(routes::post_login))
         .route("/api/logout", post(routes::post_logout))
         .route("/api/books", get(routes::get_books))
+        .route("/api/libraries", get(library::list).post(library::add_source))
+        .route("/api/libraries/catalogs", axum::routing::delete(library::clear_catalogs))
+        .route("/api/libraries/copies/{book}", axum::routing::delete(library::remove_copy))
+        .route("/api/libraries/{source}", axum::routing::delete(library::remove_source))
+        .route("/api/libraries/{source}/catalog",
+            get(library::catalog).post(library::refresh).delete(library::clear_catalog))
+        .route("/api/libraries/{source}/books/{book}", post(library::download))
         .route("/api/book/{key}", get(routes::get_book).put(routes::put_visibility))
         .route(
             "/api/book/{key}/chapter/{cid}",

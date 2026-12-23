@@ -247,6 +247,7 @@ class BookSummary {
     required this.chapterIds,
     required this.tags,
     this.coverPath,
+    this.catalogSource,
     this.sourceLanguage,
     this.editionLanguages = const <String, String>{},
     this.readableEditions,
@@ -263,6 +264,7 @@ class BookSummary {
   final List<String> chapterIds;
   final List<String> tags;
   final String? coverPath;
+  final String? catalogSource;
   final String? sourceLanguage;
   final Map<String, String> editionLanguages;
 
@@ -339,6 +341,7 @@ class BookSummary {
       chapterIds: chapterIds ?? this.chapterIds,
       tags: tags ?? this.tags,
       coverPath: coverPath ?? this.coverPath,
+      catalogSource: catalogSource,
       sourceLanguage: sourceLanguage,
       editionLanguages: editionLanguages,
       readableEditions: readableEditions,

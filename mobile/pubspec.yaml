@@ -1,7 +1,7 @@
 name: openbook_mobile
 description: "OpenBook 跨平台本地双语阅读器（支持 Git 书库拉取、10 类标签、离线精确搜索、软件墨水屏模式及可选 BYOK AI 伴读与深度研究）"
 publish_to: 'none'
-version: 0.2.1-dev.3+19
+version: 0.2.1-dev.4+20
 
 environment:
   sdk: ^3.13.7
@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   archive: ^4.0.7
+  crypto: ^3.0.8
   file_picker: ^13.1.0
   flutter_svg: ^2.3.0
   http: ^1.6.0

@@ -1,0 +1,438 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+
+import '../data/openbook_parser.dart';
+import '../models/book_models.dart';
+import '../models/reader_models.dart';
+import 'git_sync_service.dart';
+
+Never _invalid(String message) => throw GitSyncException(message);
+
+String _hash(List<int> bytes) => sha256.convert(bytes).toString();
+String _digest(dynamic value) {
+  if (value is! String || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(value)) {
+    _invalid('书库清单缺少有效校验值');
+  }
+  return value.toLowerCase();
+}
+
+List<String> _parts(dynamic value) {
+  if (value is! String ||
+      value.isEmpty ||
+      value.length > 1024 ||
+      RegExp(r'[\\%:?#\x00-\x1f]').hasMatch(value)) {
+    _invalid('书库清单包含无效的相对路径');
+  }
+  final parts = value.split('/');
+  if (parts.any(
+    (s) => s.isEmpty || s.startsWith('.') || s.endsWith(' ') || s.endsWith('.'),
+  )) {
+    _invalid('书库清单路径无效');
+  }
+  return parts;
+}
+
+Uri _relative(Uri base, dynamic relative) => base.replace(
+  pathSegments: [
+    ...base.pathSegments.take(base.pathSegments.length - 1),
+    ..._parts(relative),
+  ],
+);
+
+class CatalogBook {
+  CatalogBook._(
+    this.catalog,
+    this.sourceName,
+    this.id,
+    this.title,
+    this.languages,
+    this.manifest,
+    this.digest,
+    this.bytes,
+  );
+
+  final Uri catalog, manifest;
+  final String sourceName, id, title, languages, digest;
+  final int? bytes;
+  String get localId => CatalogService.localId(catalog, id);
+}
+
+/// Manifest downloads never silently fall back to a whole archive or forward Git credentials.
+class CatalogService {
+  const CatalogService({this.defaultClient});
+  final http.Client? defaultClient;
+  static const _receipt = '.openbook-receipt.json';
+  static const _maxFile = 32 << 20, _maxBook = 160 << 20, _maxFiles = 2500;
+  static final _busy = <String>{};
+  static Directory copies(Directory booksDir) =>
+      Directory(p.join(booksDir.parent.path, 'catalog-copies'));
+  static String localId(Uri catalog, String id) {
+    final sourceId = _hash(utf8.encode(catalog.toString()));
+    return 'r${_hash(utf8.encode('$sourceId:$id'))}';
+  }
+
+  static Uri _canonicalCatalog(Uri uri) {
+    if (uri.host != 'raw.githubusercontent.com' ||
+        uri.pathSegments.length < 4) {
+      return uri;
+    }
+    final segments = uri.pathSegments.toList();
+    segments[0] = segments[0].toLowerCase();
+    segments[1] = segments[1].toLowerCase();
+    return uri.replace(pathSegments: segments);
+  }
+
+  static Uri catalogUri(GitRepoSource source) {
+    final text = source.url.trim();
+    final uri = Uri.tryParse(text.contains('://') ? text : 'https://$text');
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      _invalid('请填写公开 HTTPS 仓库或 catalog.json 地址');
+    }
+    if (uri.pathSegments.isNotEmpty &&
+        uri.pathSegments.last == 'catalog.json') {
+      return _canonicalCatalog(uri);
+    }
+    final seg = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (seg.length != 2 || !{'github.com', 'gitee.com'}.contains(uri.host)) {
+      _invalid('请使用完整的 HTTPS catalog.json 地址，或手动选择旧版 ZIP 同步');
+    }
+    final branch = _parts(
+      source.branch.trim().isEmpty ? 'main' : source.branch.trim(),
+    );
+    final repo = seg[1].replaceFirst(RegExp(r'\.git$'), '');
+    return _canonicalCatalog(
+      uri.replace(
+        host: uri.host == 'github.com' ? 'raw.githubusercontent.com' : uri.host,
+        pathSegments: [
+          seg[0],
+          repo,
+          if (uri.host == 'gitee.com') 'raw',
+          ...branch,
+          'catalog.json',
+        ],
+      ),
+    );
+  }
+
+  Future<Uint8List> _get(http.Client client, Uri uri, int limit) async {
+    final response = await client
+        .send(http.Request('GET', uri)..followRedirects = false)
+        .timeout(const Duration(seconds: 30));
+    if (response.statusCode != 200 || (response.contentLength ?? 0) > limit) {
+      await response.stream.listen(null).cancel();
+      _invalid('读取书库失败（HTTP ${response.statusCode} 或文件超出限额）');
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.stream.timeout(
+      const Duration(seconds: 30),
+    )) {
+      if (bytes.length + chunk.length > limit) _invalid('书库文件超过接收限额');
+      bytes.add(chunk);
+    }
+    return bytes.takeBytes();
+  }
+
+  Future<List<CatalogBook>> load(
+    GitRepoSource source, {
+    http.Client? client,
+  }) async {
+    final uri = catalogUri(source),
+        transport = client ?? defaultClient ?? http.Client();
+    try {
+      final catalog = jsonDecode(
+        utf8.decode(await _get(transport, uri, 4 << 20)),
+      );
+      if (catalog is! Map ||
+          catalog['schema'] != 1 ||
+          catalog['books'] is! List ||
+          (catalog['books'] as List).length > 10000)
+        _invalid('不支持的书库目录');
+      final ids = <String>{};
+      return [
+        for (final entry in catalog['books'] as List)
+          _entry(uri, source.name, entry, ids),
+      ];
+    } finally {
+      if (client == null && defaultClient == null) transport.close();
+    }
+  }
+
+  CatalogBook _entry(Uri uri, String name, dynamic entry, Set<String> ids) {
+    if (entry is! Map ||
+        entry['id'] is! String ||
+        !RegExp(r'^[a-zA-Z0-9_.-]{1,120}$').hasMatch(entry['id'] as String) ||
+        entry['id'] == '.' ||
+        entry['id'] == '..' ||
+        !ids.add(entry['id']) ||
+        entry['locator'] is! Map ||
+        entry['locator']['kind'] != 'repo-relative')
+      _invalid('不支持或重复的书目');
+    final locator = entry['locator'] as Map;
+    final manifest = locator['manifest'];
+    if ((entry['path'] != null &&
+            manifest != '${entry['path']}/manifest.json') ||
+        (entry['bytes'] != null &&
+            (entry['bytes'] is! int || entry['bytes'] < 0))) {
+      _invalid('书目定位或体积无效');
+    }
+    final langs = [
+      if (entry['source_language'] is String) '原 ${entry['source_language']}',
+      if (entry['translation_languages'] is List &&
+          (entry['translation_languages'] as List).isNotEmpty)
+        '译 ${(entry['translation_languages'] as List).whereType<String>().join(" / ")}',
+    ];
+    return CatalogBook._(
+      uri,
+      name,
+      entry['id'],
+      entry['title']?.toString() ?? entry['id'],
+      langs.join(' · '),
+      _relative(uri, manifest),
+      _digest(locator['sha256']),
+      entry['bytes'] as int?,
+    );
+  }
+
+  static Map? receipt(Directory book) {
+    try {
+      final data = jsonDecode(
+        File(p.join(book.path, _receipt)).readAsStringSync(),
+      );
+      if (data is Map &&
+          data['id'] is String &&
+          data['catalog'] is String &&
+          data['sourceName'] is String &&
+          data['files'] is Map &&
+          localId(Uri.parse(data['catalog']), data['id']) ==
+              p.basename(book.path))
+        return data;
+    } catch (_) {
+      /* Unowned or damaged copies may be read, but not overwritten. */
+    }
+    return null;
+  }
+
+  static String? sourceLabel(Directory book) {
+    final data = receipt(book);
+    return data == null ? null : data['sourceName'] as String;
+  }
+
+  static Future<void> _requireClean(Directory dir) async {
+    final data = receipt(dir);
+    if (data == null) _invalid('无法确认副本来源，已保留本地文件');
+    final remaining = Map<String, dynamic>.from(data['files'] as Map);
+    await for (final entity in dir.list(recursive: true, followLinks: false)) {
+      final rel = p.split(p.relative(entity.path, from: dir.path)).join('/');
+      if (entity is Directory || (rel == _receipt && entity is File)) continue;
+      if (entity is! File ||
+          !remaining.containsKey(rel) ||
+          (await sha256.bind(entity.openRead()).first).toString() !=
+              remaining.remove(rel)) {
+        _invalid('本书有本地修改，已保留原样；请先备份修改');
+      }
+    }
+    if (remaining.isNotEmpty) _invalid('本书有本地修改，已保留原样；请先备份修改');
+  }
+
+  // Restore an interrupted last-step swap before scanning the offline shelf.
+  static Future<void> recover(Directory booksDir) async {
+    final root = copies(booksDir);
+    if (!root.existsSync()) return;
+    for (final dir in root.listSync(followLinks: false)) {
+      if (dir is! Directory) continue;
+      if (p.basename(dir.path).startsWith('.incoming-') && _busy.isEmpty) {
+        await dir.delete(recursive: true);
+        continue;
+      }
+      final match = RegExp(r'^\.previous-(r[a-f0-9]{64})$')
+          .firstMatch(p.basename(dir.path));
+      if (match == null) continue;
+      final target = Directory(p.join(root.path, match.group(1)!));
+      if (_busy.contains(target.path)) continue;
+      if (!target.existsSync()) {
+        await dir.rename(target.path);
+      } else if (receipt(target) != null) {
+        await dir.delete(recursive: true);
+      }
+    }
+  }
+
+  Future<void> install(
+    CatalogBook book, {
+    required Directory booksDir,
+    http.Client? client,
+  }) async {
+    final root = copies(booksDir),
+        target = Directory(p.join(root.path, book.localId));
+    if (!_busy.add(target.path)) _invalid('本书正在处理');
+    final transport = client ?? defaultClient ?? http.Client();
+    Directory? temp;
+    try {
+      await root.create(recursive: true);
+      final raw = await _get(transport, book.manifest, 1 << 20);
+      if (_hash(raw) != book.digest) _invalid('书目已变化，请重新获取目录');
+      final data = jsonDecode(utf8.decode(raw));
+      if (data is! Map ||
+          data['schema'] != 1 ||
+          data['id'] != book.id ||
+          data['files'] is! List ||
+          (data['files'] as List).length > _maxFiles)
+        _invalid('单书清单无效');
+      var total = 0;
+      final files = <String, ({int bytes, String digest})>{}, seen = <String>{};
+      for (final item in data['files'] as List) {
+        if (item is! Map || item['bytes'] is! int) _invalid('单书文件信息无效');
+        final path = _parts(item['path']).join('/'),
+            size = item['bytes'] as int;
+        if (!path.startsWith('数据/') ||
+            size < 0 ||
+            size > _maxFile ||
+            (total += size) > _maxBook ||
+            !seen.add(path.toLowerCase()))
+          _invalid('书籍大小超限或路径重复');
+        files[path] = (bytes: size, digest: _digest(item['sha256']));
+      }
+      if (files.isEmpty ||
+          (data['bytes'] != null && data['bytes'] != total) ||
+          (book.bytes != null && book.bytes != total)) {
+        _invalid('单书清单体积不符');
+      }
+      if (await target.exists()) await _requireClean(target);
+      temp = await root.createTemp('.incoming-');
+      for (final entry in files.entries) {
+        final payload = await _get(
+          transport,
+          _relative(book.manifest, entry.key),
+          entry.value.bytes,
+        );
+        if (payload.length != entry.value.bytes ||
+            _hash(payload) != entry.value.digest) {
+          _invalid('书籍文件校验未通过，原有副本不变');
+        }
+        final file = File(p.joinAll([temp.path, ...entry.key.split('/')]));
+        await file.parent.create(recursive: true);
+        await file.create(exclusive: true);
+        await file.writeAsBytes(payload, flush: true);
+      }
+      await _validateBook(temp, data, files.keys);
+      await File(p.join(temp.path, _receipt)).writeAsString(
+        jsonEncode({
+          'catalog': book.catalog.toString(),
+          'id': book.id,
+          'sourceName': book.sourceName,
+          'files': {for (final e in files.entries) e.key: e.value.digest},
+        }),
+        flush: true,
+      );
+      Directory? backup;
+      if (await target.exists()) {
+        // Recheck just before the swap: editing may have happened during download.
+        await _requireClean(target);
+        backup = await target.rename(
+          p.join(root.path, '.previous-${book.localId}'),
+        );
+      }
+      try {
+        await temp.rename(target.path);
+        temp = null;
+      } catch (_) {
+        if (backup != null) await backup.rename(target.path);
+        rethrow;
+      }
+      if (backup != null) await backup.delete(recursive: true);
+    } finally {
+      try {
+        if (temp != null && await temp.exists())
+          await temp.delete(recursive: true);
+      } finally {
+        if (client == null && defaultClient == null) transport.close();
+        _busy.remove(target.path);
+      }
+    }
+  }
+
+  Future<void> _validateBook(
+    Directory book,
+    Map manifest,
+    Iterable<String> files,
+  ) async {
+    const parser = OpenBookParser();
+    final summary = parser.parseBookSummary(book);
+    if (summary == null) _invalid('未发现可阅读的原文章节');
+    final chapters = summary.chapterIds.toSet();
+    final expected = manifest['chapters'];
+    if (expected != null &&
+        (expected is! List ||
+            expected.length != chapters.length ||
+            expected.toSet().length != chapters.length ||
+            !chapters.containsAll(expected))) {
+      _invalid('下载的原文章节与清单不符');
+    }
+    final edition = manifest['edition'];
+    if (edition != null &&
+        summary.editions.isNotEmpty &&
+        !summary.editions.contains(edition)) {
+      _invalid('清单指定的译本不存在');
+    }
+    final paths = files.toSet();
+    try {
+      for (final chapter in chapters) {
+        if (!paths.contains('数据/原文/$chapter.json')) {
+          _invalid('清单缺少可读取的原文章节文件');
+        }
+        final parsed = parser.loadChapter(summary, chapter);
+        final readable = parsed.blocks.any((block) {
+          if (block.kind == BlockKind.gap) return false;
+          if (block.kind == BlockKind.figure) {
+            return parser.resolveAssetFile(book.path, block.asset) != null;
+          }
+          return block.sourceText.trim().isNotEmpty;
+        });
+        if (!readable) _invalid('原文没有可读内容');
+      }
+      for (final path in paths.where((file) => file.endsWith('.json'))) {
+        final parts = path.split('/');
+        final chapter = p.basenameWithoutExtension(path);
+        final isChapter = parts.length == 3 && chapters.contains(chapter);
+        if (isChapter && parts[1] == '原文') continue;
+        final content = jsonDecode(
+          await File(p.join(book.path, path)).readAsString(),
+        );
+        if (isChapter &&
+            summary.editions.contains(parts[1]) &&
+            (content is! Map ||
+                content.values.any((value) => value is! String))) {
+          _invalid('译文章节格式无效');
+        }
+      }
+    } on FormatException {
+      _invalid('书稿 JSON 格式无效');
+    } on TypeError {
+      _invalid('书稿章节格式无效');
+    }
+  }
+
+  Future<void> remove(Directory book, {required Directory booksDir}) async {
+    if (p.normalize(book.parent.path) != p.normalize(copies(booksDir).path))
+      _invalid('只能移除已下载的书籍副本');
+    if (!_busy.add(book.path)) _invalid('本书正在处理');
+    try {
+      if (!await book.exists()) return;
+      await _requireClean(book);
+      await book.delete(recursive: true);
+    } finally {
+      _busy.remove(book.path);
+    }
+  }
+}

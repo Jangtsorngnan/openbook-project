@@ -37,3 +37,12 @@
 `数据/项目.json` 中的 `source_language` 表示原文；`target_language` 是旧书的默认译文语言，`edition_languages` 可按既有译本目录名覆盖。语言码使用 ISO 639/BCP47；不识别/未知值不展示。只继承同语言的数字版本。站内单版导入仅保留该版语言。
 
 `/api/books` 每项及 `/api/book/{key}` 都提供 `source_language`（字符串或 null）、`translation_languages`（实际可读译文语言去重数组）、`edition_languages`（现存译本的已知语言映射）。空稿可保留版次和语言映射，但不计入可读语言数组；只有原文时合成的兼容版次 V1 不算译本。旧版客户端可忽略新字段。
+
+
+## 公开书库目录和清单
+
+发布书库时，使用 UTF-8 JSON。目录 `catalog.json` 声明 `schema: 1` 与 `books` 数组。每本书包含稳定且在当前目录唯一的 `id`、目录相对路径 `path`、`title`、清单文件总字节数 `bytes`，以及 `locator` 对象。定位信息的 `kind` 为 `repo-relative`，`manifest` 为 `<path>/manifest.json`，`sha256` 为清单原始文件内容的 SHA-256（小写十六进制）。目录可同时提供 `title_original`、`author`、`tags`、`source_language`、`target_language` 及 `translation_languages` 供浏览。
+
+每书清单同样声明 `schema: 1`，提供与目录一致的 `id`、`bytes`，以及默认 `edition`、`chapters`（原文章节 ID 数组）和 `files`。每个文件条目包含相对本书目录的 `path`、精确 `bytes` 和原始内容的 `sha256`。文件从 `数据/` 开始，包含阅读所需的项目元数据、原文章节、各译本和图片。路径使用 `/`，同一书内路径需唯一，避免大小写冲突。每次改动书稿时，先更新各文件的字节数和校验值，再更新目录内对应的清单校验值。可参考[公版总目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json)与[单书清单](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/星之彩/manifest.json)。
+
+每个目录上限 4 MiB、10,000 本书，较大的书库可拆成多个目录来源。每书清单上限 1 MiB，每个文件最多 32 MiB，每书合计最多 160 MiB、2,500 个文件。目录地址和书籍 ID 保持稳定，方便更新后接续阅读或恢复收藏。校验值用于验证下载文件与目录一致，公开授权与来源仍须按[贡献指南](../CONTRIBUTING.md)核对。

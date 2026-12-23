@@ -1,4 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+
+import '../services/catalog_service.dart';
 
 import '../models/ai_config.dart';
 import '../models/book_models.dart';
@@ -23,6 +27,7 @@ class BookshelfScreen extends StatefulWidget {
 class _BookshelfScreenState extends State<BookshelfScreen> {
   late final TextEditingController _searchController;
   bool _advancedSearch = false;
+  bool _favoritesOnly = false;
 
   @override
   void initState() {
@@ -89,6 +94,17 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     );
   }
 
+  Future<void> _toggleFavorite(String id, String title) async {
+    try {
+      await widget.controller.toggleFavorite(id, title);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('收藏保存失败，请重试')));
+      }
+    }
+  }
+
   void _showBookActions(BookSummary book) {
     final eink = widget.controller.settings.einkMode;
     final palette = OpenBookPalette.resolve(context, einkMode: eink);
@@ -105,6 +121,44 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
+            if (book.catalogSource != null)
+              ListTile(
+                leading: const Icon(Icons.download_done_outlined),
+                title: const Text('移除下载'),
+                subtitle: Text('来源：${book.catalogSource}'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (dialog) => AlertDialog(
+                      title: Text('移除《${book.title}》的离线副本？'),
+                      content: const Text('保留阅读进度。有本地修改时不会删除。'),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialog, false),
+                          child: const Text('取消'),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialog, true),
+                          child: const Text('移除'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok != true || !mounted) return;
+                  try {
+                    await const CatalogService().remove(
+                      Directory(book.dirPath),
+                      booksDir: widget.controller.storage.booksDir,
+                    );
+                    await widget.controller.reloadBooks();
+                  } catch (e) {
+                    if (mounted)
+                      ScaffoldMessenger.of(context)
+                          .showSnackBar(SnackBar(content: Text(e.toString())));
+                  }
+                },
+              ),
             if (widget.controller.aiConfig.enabled)
               ListTile(
                 leading: Icon(
@@ -124,6 +178,20 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                   _openAiCompanion(focusBook: book);
                 },
               ),
+            ListTile(
+              leading: Icon(
+                widget.controller.isFavorite(book.id)
+                    ? Icons.star
+                    : Icons.star_border,
+              ),
+              title: Text(
+                widget.controller.isFavorite(book.id) ? '取消收藏' : '收藏到个人书架',
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _toggleFavorite(book.id, book.title);
+              },
+            ),
             ListTile(
               key: Key('edit_meta_${book.id}'),
               leading: Icon(Icons.edit_outlined, color: palette.ink),
@@ -225,7 +293,18 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         final ctrl = widget.controller;
         final eink = ctrl.settings.einkMode;
         final palette = OpenBookPalette.resolve(context, einkMode: eink);
-        final books = ctrl.filteredBooks;
+        final books = _favoritesOnly
+            ? ctrl.filteredBooks
+                  .where((book) => ctrl.isFavorite(book.id))
+                  .toList()
+            : ctrl.filteredBooks;
+        final unavailable = _favoritesOnly
+            ? ctrl.favorites.entries.where(
+                (favorite) =>
+                    !ctrl.books.any((book) => book.id == favorite.key),
+              )
+            : const <MapEntry<String, String>>[];
+        final missingFavorites = unavailable.toList();
         final tagCounts = ctrl.presetTagCounts;
         final hasQuery = ctrl.searchQuery.trim().isNotEmpty;
 
@@ -261,7 +340,9 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     children: <Widget>[
                       const Text('OpenBook', overflow: TextOverflow.ellipsis),
                       Text(
-                        '私人书架 · ${ctrl.books.length} 本',
+                        _favoritesOnly
+                            ? '收藏 · ${ctrl.favorites.length} 本'
+                            : '本机书架 · ${ctrl.books.length} 本',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w400,
@@ -283,6 +364,15 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 onTap: _showReadingSettings,
               ),
               const SizedBox(width: 6),
+              IconButton(
+                tooltip: _favoritesOnly ? '所有本机书籍' : '我的收藏',
+                icon: Icon(_favoritesOnly ? Icons.star : Icons.star_border),
+                onPressed: () => setState(() {
+                  _favoritesOnly = !_favoritesOnly;
+                  _searchController.clear();
+                  ctrl.clearSearch();
+                }),
+              ),
               _HeaderActionChip(
                 key: const Key('git_sync_button'),
                 icon: Icons.cloud_download_outlined,
@@ -306,6 +396,32 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     if (_advancedSearch)
                       _buildTagFilterBar(ctrl, palette, eink, tagCounts),
                     Container(height: 1, color: palette.border),
+                    if (missingFavorites.isNotEmpty)
+                      ExpansionTile(
+                        title: Text('${missingFavorites.length} 本收藏待下载'),
+                        children: [
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 180),
+                            child: ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: missingFavorites.length,
+                              itemBuilder: (context, index) {
+                                final favorite = missingFavorites[index];
+                                return ListTile(
+                                  title: Text(favorite.value),
+                                  trailing: TextButton(
+                                    onPressed: () => _toggleFavorite(
+                                      favorite.key,
+                                      favorite.value,
+                                    ),
+                                    child: const Text('取消收藏'),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
                     Expanded(
                       child: hasQuery
                           ? _buildSearchResults(ctrl, palette, eink)
@@ -590,7 +706,9 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     ? '当前标签筛选下暂无匹配书目'
                     : ctrl.selectedLanguage != null
                     ? '当前语言筛选下暂无匹配书目'
-                    : '本地书架为空，请拉取 Git 书库',
+                    : _favoritesOnly
+                    ? '长按书籍即可加入收藏'
+                    : '本地书架为空',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
@@ -606,11 +724,16 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                   },
                   child: const Text('显示全部书籍'),
                 )
+              else if (_favoritesOnly)
+                OutlinedButton(
+                  onPressed: () => setState(() => _favoritesOnly = false),
+                  child: const Text('查看本机书籍'),
+                )
               else
                 FilledButton.icon(
                   onPressed: _openGitSync,
                   icon: const Icon(Icons.cloud_download_outlined, size: 18),
-                  label: const Text('拉取 Git 书库'),
+                  label: const Text('浏览公共书库'),
                 ),
             ],
           ),
@@ -659,7 +782,9 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       return _buildSemanticResults(ctrl, palette, eink);
     }
 
-    final hits = ctrl.exactHits;
+    final hits = _favoritesOnly
+        ? ctrl.exactHits.where((hit) => ctrl.isFavorite(hit.book.id)).toList()
+        : ctrl.exactHits;
     if (hits.isEmpty) {
       return Center(
         child: Padding(
@@ -830,7 +955,12 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         ),
       );
     }
-    if (ctrl.semanticHits.isEmpty) {
+    final semanticHits = _favoritesOnly
+        ? ctrl.semanticHits
+              .where((hit) => ctrl.isFavorite(hit.localBook?.id ?? hit.bookKey))
+              .toList()
+        : ctrl.semanticHits;
+    if (semanticHits.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -851,10 +981,10 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
 
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
-      itemCount: ctrl.semanticHits.length,
+      itemCount: semanticHits.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
-        final hit = ctrl.semanticHits[index];
+        final hit = semanticHits[index];
         return InkWell(
           onTap: hit.localBook != null
               ? () => _openBook(
@@ -1016,7 +1146,10 @@ class _BookCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    book.author.isNotEmpty ? book.author : '佚名',
+                    [
+                      book.author.isNotEmpty ? book.author : '佚名',
+                      ?book.catalogSource,
+                    ].join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: textStyle,

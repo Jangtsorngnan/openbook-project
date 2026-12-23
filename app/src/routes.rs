@@ -102,9 +102,10 @@ fn host_header_hostname(headers: &HeaderMap) -> Option<String> {
 }
 
 pub fn is_local_request(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    if state.workspace.is_none() || state.direct {
-        return false;
-    }
+    state.workspace.is_some() && !state.direct && is_personal_request(peer, headers)
+}
+
+pub fn is_personal_request(peer: SocketAddr, headers: &HeaderMap) -> bool {
     if !is_loopback_ip(peer.ip()) {
         return false;
     }
@@ -124,7 +125,9 @@ pub fn is_local_request(state: &AppState, peer: SocketAddr, headers: &HeaderMap)
     }
     let forwarded = headers.contains_key("forwarded")
         || headers.contains_key("x-forwarded-for")
-        || headers.contains_key("x-forwarded-host");
+        || headers.contains_key("x-forwarded-host")
+        || headers.contains_key("x-forwarded-proto")
+        || headers.contains_key("x-real-ip");
     !forwarded
 }
 
@@ -164,6 +167,15 @@ pub fn resolve_book(
 ) -> Result<(PathBuf, BookMeta), ApiError> {
     let admin = is_admin_req(state, headers);
     let local_req = is_local_request(state, peer, headers);
+
+    if crate::library::Library::is_copy_key(key) && !state.direct {
+        let library = state.library.as_ref().filter(|_| is_personal_request(peer, headers))
+            .ok_or_else(|| ApiError::not_found("未找到书籍"))?;
+        if action != Action::Read {
+            return Err(ApiError::forbidden("下载的书籍只在浏览器保存个人修改"));
+        }
+        return library.book(state, key, edition);
+    }
 
     if state.direct || (local_req && re_local_key().is_match(key)) {
         let root = if state.direct {
@@ -212,6 +224,10 @@ fn collect_visible_books(
     let admin = is_admin_req(state, headers);
     let local_req = is_local_request(state, peer, headers);
     let mut items = Vec::new();
+
+    if let Some(library) = state.library.as_ref().filter(|_| is_personal_request(peer, headers)) {
+        items.extend(library.summaries());
+    }
 
     if state.direct || local_req {
         let root = if state.direct {
@@ -360,16 +376,33 @@ pub async fn get_books(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    let personal = state.library.is_some() && is_personal_request(peer, &headers);
     let st = state.clone();
-    let res = tokio::task::spawn_blocking(move || collect_visible_books(&st, peer, &headers)).await;
+    let res = tokio::task::spawn_blocking(move || {
+        let _downloads = st.library.as_ref().and_then(|library| library.files.read().ok());
+        let (admin, items) = collect_visible_books(&st, peer, &headers);
+        let source_names = if personal {
+            st.library.as_ref().map(|library| library.copy_sources()).unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        let books: Vec<Value> = items.iter().map(|(_, summary)| {
+            let mut book = public_summary_value(summary);
+            if let Some(name) = source_names.get(&summary.id) {
+                book["library_source"] = json!(name);
+            }
+            book
+        }).collect();
+        (admin, books)
+    }).await;
     match res {
-        Ok((admin, items)) => {
-            let books: Vec<Value> = items.iter().map(|(_, s)| public_summary_value(s)).collect();
+        Ok((admin, books)) => {
             (
                 StatusCode::OK,
                 Json(json!({
                     "admin": admin,
                     "direct_view": state.direct,
+                    "library_downloads": personal,
                     "books": books
                 })),
             )
@@ -393,6 +426,7 @@ pub async fn get_book(
 ) -> Response {
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
+        let _downloads = st.library.as_ref().and_then(|library| library.files.read().ok());
         resolve_book(&st, peer, &headers, &key, query.edition.as_deref(), Action::Read)
     })
     .await;
@@ -412,6 +446,7 @@ pub async fn get_chapter(
 ) -> Response {
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
+        let _downloads = st.library.as_ref().and_then(|library| library.files.read().ok());
         let (folder, meta) =
             resolve_book(&st, peer, &headers, &key, query.edition.as_deref(), Action::Read)?;
         build_chapter_response(&folder, &meta, &cid, st.direct, &st.image_registry)
@@ -439,12 +474,14 @@ pub async fn get_cover(
 ) -> Response {
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
+        let _downloads = st.library.as_ref().and_then(|library| library.files.read().ok());
         let (folder, _) = resolve_book(&st, peer, &headers, &key, query.edition.as_deref(), Action::Read)?;
-        cover_file(&folder).ok_or_else(|| ApiError::not_found("无封面"))
+        let path = cover_file(&folder).ok_or_else(|| ApiError::not_found("无封面"))?;
+        Ok(serve_file(&path, Some(SANDBOX_SVG_CSP)))
     })
     .await;
     match res {
-        Ok(Ok(path)) => serve_file(&path, Some(SANDBOX_SVG_CSP)),
+        Ok(Ok(response)) => response,
         Ok(Err(e)) => api_error_response(e),
         Err(_) => api_error_response(ApiError::internal("读取封面失败")),
     }
@@ -459,6 +496,7 @@ pub async fn get_image(
 ) -> Response {
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
+        let _downloads = st.library.as_ref().and_then(|library| library.files.read().ok());
         let (folder, meta) = resolve_book(&st, peer, &headers, &key, query.edition.as_deref(), Action::Read)?;
         if st.direct || meta.local {
             let path = st
@@ -473,7 +511,7 @@ pub async fn get_image(
             if !canon.is_file() {
                 return Err(ApiError::not_found("图片不存在"));
             }
-            return Ok(canon);
+            return Ok(serve_file(&canon, None));
         }
         if !re_image_name().is_match(&name) {
             return Err(ApiError::not_found("图片不存在"));
@@ -485,11 +523,11 @@ pub async fn get_image(
         if !canon.is_file() {
             return Err(ApiError::not_found("图片不存在"));
         }
-        Ok(canon)
+        Ok(serve_file(&canon, None))
     })
     .await;
     match res {
-        Ok(Ok(path)) => serve_file(&path, None),
+        Ok(Ok(response)) => response,
         Ok(Err(e)) => api_error_response(e),
         Err(_) => api_error_response(ApiError::internal("读取图片失败")),
     }

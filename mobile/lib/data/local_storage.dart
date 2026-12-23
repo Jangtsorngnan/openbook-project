@@ -7,23 +7,59 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/book_models.dart';
 import '../models/reader_models.dart';
+import '../services/catalog_service.dart';
 import 'openbook_parser.dart';
 
 /// 管理 OpenBook 本地文档目录：内置示例书展开、书目扫描、元数据原子写回、设置与阅读进度持久化。
 class LocalStorage {
-  LocalStorage({
-    required this.rootDir,
-    this.parser = const OpenBookParser(),
-  });
+  LocalStorage({required this.rootDir, this.parser = const OpenBookParser()});
 
   final Directory rootDir;
   final OpenBookParser parser;
+
+  bool _restoredCatalogCopies = false;
 
   Directory get booksDir => Directory(p.join(rootDir.path, 'books'));
   Directory get stateDir => Directory(p.join(rootDir.path, 'state'));
   File get settingsFile => File(p.join(stateDir.path, 'settings.json'));
   File get progressFile => File(p.join(stateDir.path, 'progress.json'));
   File get reposFile => File(p.join(stateDir.path, 'repos.json'));
+  File get _favoritesFile => File(p.join(stateDir.path, 'favorites.json'));
+  File _downloadMetadata(String bookId) =>
+      File(p.join(stateDir.path, 'download-metadata', '$bookId.json'));
+
+  Map<String, String> loadFavorites() {
+    try {
+      if (!_favoritesFile.existsSync()) return {};
+      final data = jsonDecode(_favoritesFile.readAsStringSync()) as Map;
+      return Map<String, String>.from(data);
+    } on FormatException {
+      return {};
+    } on TypeError {
+      return {};
+    }
+  }
+
+  Future<void> saveFavorites(Map<String, String> favorites) =>
+      _atomicWriteString(_favoritesFile, jsonEncode(favorites));
+
+  BookSummary _withDownloadMetadata(BookSummary book) {
+    final file = _downloadMetadata(book.id);
+    try {
+      if (!file.existsSync()) return book;
+      final info = jsonDecode(file.readAsStringSync()) as Map;
+      return book.copyWith(
+        author: info['author'] as String?,
+        isbn: info['isbn'] as String?,
+        tags: (info['tags'] as List?)?.cast<String>(),
+      );
+    } on FormatException {
+      return book;
+    } on TypeError {
+      return book;
+    }
+  }
+
   File get _repoPresetMigrationMarker =>
       File(p.join(stateDir.path, '.repos_public_preset_v1'));
   File get _demoSeededMarker => File(p.join(stateDir.path, '.demo_seeded_v1'));
@@ -53,7 +89,9 @@ class LocalStorage {
     }
 
     final assetBundle = bundle ?? rootBundle;
-    final manifestRaw = await assetBundle.loadString('assets/demo/manifest.json');
+    final manifestRaw = await assetBundle.loadString(
+      'assets/demo/manifest.json',
+    );
     final manifest = jsonDecode(manifestRaw) as Map<String, dynamic>;
     final bookFolder = (manifest['bookFolder'] ?? '山谷来信').toString();
     final targetBookDir = Directory(p.join(booksDir.path, bookFolder));
@@ -78,33 +116,46 @@ class LocalStorage {
       }
     }
 
-    await _atomicWriteString(_demoSeededMarker, DateTime.now().toIso8601String());
+    await _atomicWriteString(
+      _demoSeededMarker,
+      DateTime.now().toIso8601String(),
+    );
     return true;
   }
 
   Future<List<BookSummary>> listBooks() async {
     await ensureDirectories();
     final books = <BookSummary>[];
-    for (final entity in booksDir.listSync(followLinks: false)) {
-      if (entity is! Directory) continue;
-      final name = p.basename(entity.path);
-      if (name.startsWith('.')) continue;
-      final summary = parser.parseBookSummary(entity);
-      if (summary != null) {
-        books.add(summary);
+    final managed = CatalogService.copies(booksDir);
+    if (!_restoredCatalogCopies) {
+      await CatalogService.recover(booksDir);
+      _restoredCatalogCopies = true;
+    }
+    for (final root in [booksDir, managed]) {
+      if (!root.existsSync()) continue;
+      for (final entity in root.listSync(followLinks: false)) {
+        if (entity is! Directory || p.basename(entity.path).startsWith('.')) {
+          continue;
+        }
+        final source = root == managed ? CatalogService.sourceLabel(entity) : null;
+        final summary = parser.parseBookSummary(entity, catalogSource: source);
+        if (summary != null) {
+          books.add(source == null ? summary : _withDownloadMetadata(summary));
+        }
       }
     }
     books.sort((a, b) => a.title.compareTo(b.title));
     return books;
   }
 
-  /// 更新本地书目的作者、ISBN 与 10 类标签，并原子写回 `<书名>/数据/项目.json`。
+  /// 本机书稿写回项目元数据，下载书籍的个人标签保存在独立设置中。
   Future<BookSummary> updateBookMetadata({
     required String bookDirPath,
     required String author,
     required String isbn,
     required List<String> tags,
     String? title,
+    BookSummary? downloadedBook,
   }) async {
     final bookDir = Directory(bookDirPath);
     final current = parser.readProjectMeta(bookDir);
@@ -114,6 +165,19 @@ class LocalStorage {
       if (t.isNotEmpty && !cleanTags.contains(t)) {
         cleanTags.add(t);
       }
+    }
+
+    if (downloadedBook != null && downloadedBook.catalogSource != null) {
+      final info = {
+        'author': author.trim(),
+        'isbn': isbn.trim(),
+        'tags': cleanTags,
+      };
+      await _atomicWriteString(
+        _downloadMetadata(downloadedBook.id),
+        jsonEncode(info),
+      );
+      return _withDownloadMetadata(downloadedBook);
     }
 
     final updated = current.copyWith(
@@ -128,9 +192,14 @@ class LocalStorage {
       await projectFile.parent.create(recursive: true);
     }
     const encoder = JsonEncoder.withIndent('  ');
-    await _atomicWriteString(projectFile, '${encoder.convert(updated.toJson())}\n');
+    await _atomicWriteString(
+      projectFile,
+      '${encoder.convert(updated.toJson())}\n',
+    );
 
-    final summary = parser.parseBookSummary(bookDir);
+    final source = bookDir.parent.path == CatalogService.copies(booksDir).path
+        ? CatalogService.sourceLabel(bookDir) : null;
+    final summary = parser.parseBookSummary(bookDir, catalogSource: source);
     if (summary == null) {
       throw StateError('无法重新读取书目目录：$bookDirPath');
     }
@@ -161,7 +230,10 @@ class LocalStorage {
   Future<void> saveSettings(AppSettings settings) async {
     await ensureDirectories();
     const encoder = JsonEncoder.withIndent('  ');
-    await _atomicWriteString(settingsFile, '${encoder.convert(settings.toJson())}\n');
+    await _atomicWriteString(
+      settingsFile,
+      '${encoder.convert(settings.toJson())}\n',
+    );
   }
 
   Future<Map<String, ReadingProgress>> loadAllProgress() async {
@@ -175,8 +247,9 @@ class LocalStorage {
         final result = <String, ReadingProgress>{};
         for (final entry in decoded.entries) {
           if (entry.value is Map) {
-            final map = (entry.value as Map)
-                .map((k, v) => MapEntry(k.toString(), v));
+            final map = (entry.value as Map).map(
+              (k, v) => MapEntry(k.toString(), v),
+            );
             result[entry.key.toString()] = ReadingProgress.fromJson(map);
           }
         }
@@ -206,8 +279,9 @@ class LocalStorage {
         final result = <String, ReadingProgress>{};
         for (final entry in decoded.entries) {
           if (entry.value is Map) {
-            final map = (entry.value as Map)
-                .map((k, v) => MapEntry(k.toString(), v));
+            final map = (entry.value as Map).map(
+              (k, v) => MapEntry(k.toString(), v),
+            );
             result[entry.key.toString()] = ReadingProgress.fromJson(map);
           }
         }
