@@ -16,6 +16,10 @@ class AiCompanionScreen extends StatefulWidget {
     this.currentBook,
     this.currentChapterId,
     this.initialSelectedBlock,
+    this.initialSelectedText = '',
+    this.initialSelectedOriginal = false,
+    this.currentEdition,
+    this.onClearContext,
     this.initialTabIndex = 0,
     this.aiService = const AiCompanionService(),
     this.deepResearchService = const DeepResearchService(),
@@ -34,6 +38,10 @@ class AiCompanionScreen extends StatefulWidget {
   final BookSummary? currentBook;
   final String? currentChapterId;
   final TextBlock? initialSelectedBlock;
+  final String initialSelectedText;
+  final bool initialSelectedOriginal;
+  final String? currentEdition;
+  final VoidCallback? onClearContext;
   final int initialTabIndex;
   final AiCompanionService aiService;
   final DeepResearchService deepResearchService;
@@ -60,6 +68,17 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
   late final List<AiChatMessage> _messages;
   late final List<UserDocumentAttachment> _attachments;
   TextBlock? _selectedBlock;
+  String _selectedText = '';
+  bool _selectedOriginal = false;
+
+  Map<String, String> _contextEntries(AiConfig config) =>
+      AiCompanionService.readerContextEntries(
+        config: config,
+        block: _selectedBlock,
+        selectedText: _selectedText,
+        selectedOriginal: _selectedOriginal,
+      );
+
   bool _chatSending = false;
   bool _allowChatWebSearch = false;
   String? _chatError;
@@ -94,6 +113,8 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
     super.initState();
     _tabIndex = widget.initialTabIndex.clamp(0, 2);
     _selectedBlock = widget.initialSelectedBlock;
+    _selectedText = widget.initialSelectedText;
+    _selectedOriginal = widget.initialSelectedOriginal;
     _messages = List<AiChatMessage>.from(
       widget.initialMessages ?? const <AiChatMessage>[],
     );
@@ -159,6 +180,11 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
       customNativeSearchJson: _customSearchJsonController.text.trim(),
       externalSearchProvider: _externalSearchProvider,
       externalSearchApiKey: _externalSearchKeyController.text.trim(),
+      includeSelectedText: widget.controller.aiConfig.includeSelectedText,
+      includeCurrentParagraph:
+          widget.controller.aiConfig.includeCurrentParagraph,
+      includeReferenceParagraph:
+          widget.controller.aiConfig.includeReferenceParagraph,
     );
   }
 
@@ -222,17 +248,32 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
     final config = widget.controller.aiConfig;
     if (!config.isModelConfigured) {
       setState(() {
-        _chatError = '尚未配置模型 API Key，请先在「API 设置」填写后保存';
+        _chatError = '尚未配置模型 API Key，请先在「AI 设置」填写后保存';
         _tabIndex = 2;
       });
       return;
     }
 
+    // Snapshot the precise context being consented to, not a later selection.
+    final selectedBlock = _selectedBlock;
+    final selectedText = _selectedText;
+    final selectedOriginal = _selectedOriginal;
+    final book = widget.currentBook;
+    final chapterId = widget.currentChapterId;
+    final edition = widget.currentEdition;
+    final entries = _contextEntries(config);
+    if (AiCompanionService.isReaderContextTooLong(entries)) {
+      setState(() => _chatError = '所选上下文超过 16000 字符，请缩小选区或取消部分附带内容');
+      return;
+    }
+    final parts = entries.keys;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('发送给自备 AI'),
-        content: const Text('问题、引用的书籍内容和已选附件将发送至你配置的 API 服务。'),
+        content: Text(
+          '问题、会话、${parts.isEmpty ? "无自动附带正文" : parts.join("、")}及已选附件将发送至你配置的 API 服务。AI 也可按问题使用书库工具查阅其他相关双语段落${widget.controller.settings.semanticServerUrl.trim().isNotEmpty ? "（可能使用已配置的语义检索服务）" : ""}${_allowChatWebSearch && config.isAnyWebSearchConfigured ? "及联网搜索" : ""}。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -273,9 +314,12 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
         history: _messages.sublist(0, _messages.length - 1),
         userText: text,
         books: widget.controller.books,
-        currentBook: widget.currentBook,
-        currentChapterId: widget.currentChapterId,
-        selectedBlock: _selectedBlock,
+        currentBook: book,
+        currentChapterId: chapterId,
+        currentEdition: edition,
+        selectedBlock: selectedBlock,
+        selectedText: selectedText,
+        selectedOriginal: selectedOriginal,
         attachments: _attachments,
         allowWebSearch: _allowChatWebSearch && config.isAnyWebSearchConfigured,
         semanticServerUrl: widget.controller.settings.semanticServerUrl,
@@ -311,7 +355,7 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
     final config = widget.controller.aiConfig;
     if (!config.isModelConfigured) {
       setState(() {
-        _researchError = '请先在「API 设置」填写模型 API Key 后再启动深度研究';
+        _researchError = '请先在「AI 设置」填写模型 API Key 后再启动深度研究';
         _tabIndex = 2;
       });
       return;
@@ -399,8 +443,14 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
   void didUpdateWidget(covariant AiCompanionScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.initialSelectedBlock != oldWidget.initialSelectedBlock ||
+        widget.initialSelectedText != oldWidget.initialSelectedText ||
+        widget.initialSelectedOriginal != oldWidget.initialSelectedOriginal ||
+        widget.currentBook?.id != oldWidget.currentBook?.id ||
+        widget.currentEdition != oldWidget.currentEdition ||
         widget.currentChapterId != oldWidget.currentChapterId) {
       _selectedBlock = widget.initialSelectedBlock;
+      _selectedText = widget.initialSelectedText;
+      _selectedOriginal = widget.initialSelectedOriginal;
     }
   }
 
@@ -431,7 +481,7 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      <String>['AI 伴读', '深度研究', 'API 设置'][_tabIndex],
+                      <String>['AI 伴读', '深度研究', 'AI 设置'][_tabIndex],
                       key: const Key('ai_tab_chat'),
                       style: TextStyle(
                         fontWeight: FontWeight.w600,
@@ -490,7 +540,7 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
                       const PopupMenuItem(
                         value: 'settings',
                         key: Key('ai_tab_settings'),
-                        child: Text('API 设置'),
+                        child: Text('AI 设置'),
                       ),
                       const PopupMenuItem(
                         value: 'attach',
@@ -537,6 +587,7 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
   }
 
   Widget _buildChatTab(OpenBookPalette palette, bool highContrast) {
+    final parts = _contextEntries(widget.controller.aiConfig).keys;
     return Column(
       children: <Widget>[
         if (_attachments.isNotEmpty ||
@@ -633,7 +684,7 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
                       children: <Widget>[
                         Expanded(
                           child: Text(
-                            '已选段落 ${_selectedBlock!.id}：${_selectedBlock!.displayTranslation}',
+                            '上下文 ${_selectedBlock!.id} · ${parts.isEmpty ? "不附带正文" : parts.join("、")}${_selectedText.isNotEmpty && widget.controller.aiConfig.includeSelectedText ? "\n$_selectedText" : ""}',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -643,7 +694,13 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
                           ),
                         ),
                         GestureDetector(
-                          onTap: () => setState(() => _selectedBlock = null),
+                          onTap: () {
+                            setState(() {
+                              _selectedBlock = null;
+                              _selectedText = '';
+                            });
+                            widget.onClearContext?.call();
+                          },
                           child: Icon(
                             Icons.close,
                             size: 15,
@@ -1020,7 +1077,7 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
                     child: Text(
                       cfg.isAnyWebSearchConfigured
                           ? '允许结合已配置的联网搜索补充背景'
-                          : '纯本地离线书库研读（可在 API 设置开启联网）',
+                          : '纯本地离线书库研读（可在 AI 设置开启联网）',
                       style: TextStyle(
                         fontSize: 11.5,
                         color: palette.inkSecondary,
@@ -1326,6 +1383,58 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
       children: <Widget>[
+        _PanelCard(
+          palette: palette,
+          highContrast: highContrast,
+          title: 'AI 上下文',
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              children: [
+                CheckboxListTile(
+                  key: const Key('ai_context_selection'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('选中文字'),
+                  value: widget.controller.aiConfig.includeSelectedText,
+                  onChanged: (v) => widget.controller.updateAiConfig(
+                    widget.controller.aiConfig.copyWith(
+                      includeSelectedText: v ?? false,
+                    ),
+                  ),
+                ),
+                CheckboxListTile(
+                  key: const Key('ai_context_paragraph'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('所在整段（当前语言）'),
+                  value: widget.controller.aiConfig.includeCurrentParagraph,
+                  onChanged: (v) => widget.controller.updateAiConfig(
+                    widget.controller.aiConfig.copyWith(
+                      includeCurrentParagraph: v ?? false,
+                    ),
+                  ),
+                ),
+                CheckboxListTile(
+                  key: const Key('ai_context_reference'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('对应参照段（另一语言）'),
+                  value: widget.controller.aiConfig.includeReferenceParagraph,
+                  onChanged: (v) => widget.controller.updateAiConfig(
+                    widget.controller.aiConfig.copyWith(
+                      includeReferenceParagraph: v ?? false,
+                    ),
+                  ),
+                ),
+                const Text(
+                  '选区自动更新，仅在发送时附带已勾选内容。AI 仍可按问题检索其他相关段落。',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+              ],
+            ),
+          ),
+        ),
         _PanelCard(
           palette: palette,
           highContrast: highContrast,

@@ -82,7 +82,8 @@
       native_web_search: 'none',
       extra_body_text: '',
       search_provider: 'tavily',
-      search_api_key: ''
+      search_api_key: '',
+      context_selection: true, context_paragraph: true, context_reference: true
     };
   }
 
@@ -319,7 +320,7 @@
   let activeTab = 'chat';
   let chatHistory = []; // [{ role, content, citations?, tool_trace?, generated_files?, error? }]
   let attachments = []; // [{ filename, format, char_count, truncated, text }]
-  let pinnedQuote = null; // { book_id, book_title, chapter_id, chapter_title, block_id, selected_text, source_text, translated_text }
+  let pinnedQuote = null; // Reader selection snapshot; survives input focus, never navigation.
   let selectedTemplate = 'concept_trace';
   let selectedResearchBookIds = new Set();
   let researchInitializedSelection = false;
@@ -359,6 +360,7 @@
   function openDrawer(tab) {
     if(!enabled||!document.body.classList.contains('reading')) return;
     drawerOpen = true;
+    captureSelection();
     drawer.hidden = false;
     if (tab) switchTab(tab);
     syncToggleButtons();
@@ -369,6 +371,7 @@
 
   function closeDrawer() {
     drawerOpen = false;
+    pinnedQuote = null;
     drawer.hidden = true;
     syncToggleButtons();
   }
@@ -380,7 +383,7 @@
 
   function switchTab(tab) {
     activeTab = tab;
-    drawer.querySelector('.ai-head h2').textContent=tab==='chat'?'AI 伴读':tab==='research'?'深度研究':'API 设置';
+    drawer.querySelector('.ai-head h2').textContent=tab==='chat'?'AI 伴读':tab==='research'?'深度研究':'AI 设置';
     for (const btn of drawer.querySelectorAll('.ai-tab')) {
       const on = btn.dataset.aiTab === tab;
       btn.classList.toggle('active', on);
@@ -428,43 +431,56 @@
     }
   }
 
+  const scopeOf=ctx=>ctx?JSON.stringify([ctx.book_id,ctx.reader_chapter_id,ctx.reader_edition,ctx.edition,ctx.reader_mode,ctx.reader_language]):'';
+  function captureSelection(live=getReaderContextSafe()){
+    if(pinnedQuote&&scopeOf(pinnedQuote)!==scopeOf(live)) pinnedQuote=null;
+    if(drawerOpen&&live?.selected_text)pinnedQuote=live;
+    return pinnedQuote||live;
+  }
+  function contextPayload(ctx){
+    if(!ctx)return null;
+    const blocks=(ctx.blocks||[]).map(b=>({
+      chapter_id:b.chapter_id,block_id:b.block_id,edition:b.edition,language:b.language,
+      ...(config.context_paragraph&&b.paragraph?{paragraph:b.paragraph}:{}),
+      ...(config.context_reference&&b.reference?{reference:b.reference}:{})
+    }));
+    return {edition:ctx.edition,
+      ...(config.context_selection&&ctx.selected_text?{
+        selection:ctx.selected_text,selection_language:ctx.selection_language}:{}),blocks};
+  }
   let contextStamp='';
   function syncContextStrip() {
     const strip = $('#aiContextStrip');
-    const liveCtx = getReaderContextSafe();
-    const ctx = pinnedQuote || liveCtx;
-    const stamp=JSON.stringify([ctx?.book_id,ctx?.book_title,ctx?.chapter_id,ctx?.block_id,!!pinnedQuote,pinnedQuote?.selected_text||pinnedQuote?.translated_text||pinnedQuote?.source_text]);
+    const ctx=captureSelection();
+    const payload=contextPayload(ctx);
+    const fields=[];
+    if(payload?.selection)fields.push('选文');
+    if(payload?.blocks.some(b=>b.paragraph))fields.push('所在整段');
+    if(payload?.blocks.some(b=>b.reference))fields.push('对应参照段');
+    const excerpt=payload?.selection||'';
+    const stamp=JSON.stringify([ctx?.book_id,ctx?.chapter_id,ctx?.block_id,ctx?.edition,!!pinnedQuote,fields,excerpt]);
     if(stamp===contextStamp)return;
     contextStamp=stamp;
     strip.replaceChildren();
-    if (!ctx || !ctx.book_id) {
-      strip.hidden = true;
-      return;
-    }
-
-    const row = el('div', null, 'ai-ctx-row');
-    const titleText = '当前上下文：《' + (ctx.book_title || ctx.book_id) + '》'
-      + (ctx.chapter_id ? ' · ' + ctx.chapter_id : '')
-      + (ctx.block_id ? ' · ' + ctx.block_id : '');
-    row.append(el('span', titleText, 'ai-ctx-meta'));
-
-    if (pinnedQuote) {
-      const clearPin = el('button', '移除引用', 'ai-text-btn');
-      clearPin.type = 'button';
-      clearPin.addEventListener('click', () => {
-        pinnedQuote = null;
+    if(!ctx?.book_id){strip.hidden=true;return;}
+    const row=el('div',null,'ai-ctx-row');
+    const title='《'+(ctx.book_title||ctx.book_id)+'》'+(ctx.chapter_id?' · '+ctx.chapter_id:'')
+      +(ctx.block_id?' · '+ctx.block_id:'');
+    row.append(el('span',title,'ai-ctx-meta'));
+    if(pinnedQuote){
+      const clearPin=el('button','移除引用','ai-text-btn');
+      clearPin.type='button';
+      clearPin.addEventListener('click',()=>{
+        pinnedQuote=null;
+        if(getReaderContextSafe()?.selected_text)window.getSelection()?.removeAllRanges();
         syncContextStrip();
       });
       row.append(clearPin);
     }
     strip.append(row);
-
-    const excerpt = (pinnedQuote && (pinnedQuote.selected_text || pinnedQuote.translated_text || pinnedQuote.source_text)) || '';
-    if (excerpt) {
-      const preview = excerpt.length > 140 ? excerpt.slice(0, 140) + '…' : excerpt;
-      strip.append(el('div', '「' + preview + '」', 'ai-ctx-quote'));
-    }
-    strip.hidden = false;
+    strip.append(el('div',fields.length?'附带 '+fields.join(' · '):'不自动附带正文','ai-ctx-meta'));
+    if(excerpt)strip.append(el('div','「'+(excerpt.length>140?excerpt.slice(0,140)+'…':excerpt)+'」','ai-ctx-quote'));
+    strip.hidden=false;
   }
 
   function renderAttachmentChips() {
@@ -655,28 +671,21 @@
     try {
       llmPayload = buildLlmPayload(config);
     } catch {
-      notify('自定义 JSON 扩展体格式有误，请在 API 设置中检查');
+      notify('自定义 JSON 扩展体格式有误，请在 AI 设置中检查');
       switchTab('settings');
       return;
     }
 
-    const ctx = pinnedQuote || getReaderContextSafe();
-    let selectedText = '';
-    if (pinnedQuote) {
-      const parts = [];
-      if (pinnedQuote.selected_text) parts.push(pinnedQuote.selected_text);
-      if (pinnedQuote.source_text && pinnedQuote.source_text !== pinnedQuote.selected_text) {
-        parts.push('原文：' + pinnedQuote.source_text);
-      }
-      if (pinnedQuote.translated_text && pinnedQuote.translated_text !== pinnedQuote.selected_text) {
-        parts.push('译文：' + pinnedQuote.translated_text);
-      }
-      selectedText = parts.join('\n');
-    } else if (ctx && ctx.selected_text) {
-      selectedText = ctx.selected_text;
+    const ctx=captureSelection();
+    const context=contextPayload(ctx);
+    syncContextStrip();
+    if(context&&(context.blocks.length>16||
+      [context.selection,...context.blocks.flatMap(b=>[b.paragraph,b.reference])]
+        .reduce((n,t)=>n+(t?Array.from(t).length:0),0)>16000)){
+      notify('附带的阅读上下文过长，请缩短选文或取消部分上下文设置。');
+      return;
     }
-
-    if (!window.confirm('此请求可能将聊天、选文、相关书籍内容和附件发送给您配置的外部 AI 或搜索服务。确定继续？')) return;
+    if (!window.confirm('确认将问题、聊天历史和当前附带的阅读上下文发给你配置的外部 AI/API？AI 还可能按需查阅书库原文、译文、附件及已配置的搜索服务。')) return;
     chatHistory.push({ role: 'user', content: text });
     input.value = '';
     renderChatMessages();
@@ -705,7 +714,7 @@
           messages: apiMessages,
           book_id: ctx && ctx.book_id ? ctx.book_id : null,
           chapter_id: ctx && ctx.chapter_id ? ctx.chapter_id : null,
-          selected_text: selectedText || null,
+          context,
           attachments: attachments.map(a => ({ filename: a.filename, text: a.text }))
         }),
         cache: 'no-store'
@@ -722,7 +731,7 @@
     } catch (err) {
       chatHistory.push({
         role: 'assistant',
-        content: err.message || '请求失败，请检查 API 设置后重试',
+        content: err.message || '请求失败，请检查 AI 设置后重试',
         error: true
       });
     } finally {
@@ -891,7 +900,7 @@
     try {
       llmPayload = buildLlmPayload(config);
     } catch {
-      notify('自定义 JSON 扩展体格式有误，请在 API 设置中检查');
+      notify('自定义 JSON 扩展体格式有误，请在 AI 设置中检查');
       switchTab('settings');
       return;
     }
@@ -1006,6 +1015,9 @@
     $('#aiExtraBodyWrap').hidden = (config.native_web_search || 'none') !== 'custom';
     $('#aiSearchProvider').value = config.search_provider || 'tavily';
     $('#aiSearchKey').value = config.search_api_key || '';
+    for(const key of ['selection','paragraph','reference']){
+      $('#aiContext'+key[0].toUpperCase()+key.slice(1)).checked=config['context_'+key]!==false;
+    }
   }
 
   function readSettingsForm() {
@@ -1017,7 +1029,10 @@
       native_web_search: $('#aiNativeSearch').value,
       extra_body_text: $('#aiExtraBody').value.trim(),
       search_provider: $('#aiSearchProvider').value,
-      search_api_key: $('#aiSearchKey').value.trim()
+      search_api_key: $('#aiSearchKey').value.trim(),
+      context_selection: $('#aiContextSelection').checked,
+      context_paragraph: $('#aiContextParagraph').checked,
+      context_reference: $('#aiContextReference').checked
     };
   }
 
@@ -1137,6 +1152,14 @@
     $('#aiToggleKey').textContent = show ? '隐藏' : '显示';
   });
 
+  for(const key of ['selection','paragraph','reference']){
+    const box=$('#aiContext'+key[0].toUpperCase()+key.slice(1));
+    box.addEventListener('change',()=>{
+      config['context_'+key]=box.checked;
+      saveConfig(config);syncContextStrip();
+    });
+  }
+
   $('#aiSettingsForm').addEventListener('submit', e => {
     e.preventDefault();
     const next = readSettingsForm();
@@ -1154,9 +1177,9 @@
     }
     config = next;
     saveConfig(config);
-    syncConfigIndicators();
+    syncConfigIndicators();syncContextStrip();
     showSettingsStatus('普通设置已保存，API Key 仅在本页有效', false);
-    notify('AI API 设置已保存');
+    notify('AI 设置已保存');
   });
 
   $('#aiTestBtn').addEventListener('click', async () => {
@@ -1214,6 +1237,13 @@
     close: closeDrawer,
     toggle: toggleDrawer,
     refreshContext: syncContextStrip,
+    captureSelection,
+    focusContext(){pinnedQuote=null;},
+    clearContext(){pinnedQuote=null;contextStamp='';},
+    invalidateContext(blockId){
+      if(pinnedQuote?.blocks.some(b=>b.block_id===blockId))pinnedQuote=null;
+      if(drawerOpen)syncContextStrip();
+    },
     askWithContext(ctx) {
       if (!enabled) return;
       if (ctx && ctx.book_id) {

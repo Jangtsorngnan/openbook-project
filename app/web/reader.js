@@ -1090,7 +1090,7 @@ const Reader=(() => {
       if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
       return false;
     }
-    active=false;mobileToolsOpen=false;window.OpenBookAI?.close();einkJump=null;clearSentenceHighlights();clearTimeout(focusTimer);
+    active=false;mobileToolsOpen=false;window.OpenBookAI?.clearContext();window.OpenBookAI?.close();einkJump=null;clearSentenceHighlights();clearTimeout(focusTimer);
     closeCopyMenu();state.current=state.book=null;state.chapters=[];
     state.blockById.clear();state.blockChapter.clear();state.wsRows.clear();
     state.raw={versions:{},images:new Map()};drafts=[];
@@ -1946,6 +1946,7 @@ const Reader=(() => {
     setPref(KEY.lastChapter(state.book.path),code);
     renderChapter(ch);
     renderToc();
+    scheduleAiContext();
     const restore = (opts.restoreFocus && state.focusRec && state.focusRec.code === ch.code) ? state.focusRec : null;
     requestAnimationFrame(() => {
       if(state.current!==ch)return;
@@ -2042,10 +2043,16 @@ const Reader=(() => {
   content.addEventListener('mousedown', e => {
     if(e.button!==0)return;
     if(asReader()){
-      const row=e.target.closest('.passage');if(row&&referenceEnabled()){syncReadReference(row.dataset.id)}return;
+      const row=e.target.closest('.passage');
+      if(row){
+        window.OpenBookAI?.focusContext();if(!pairMode())activeRead=row.dataset.id;
+        if(referenceEnabled())syncReadReference(row.dataset.id);
+        scheduleAiContext();
+      }return;
     }
     const blk = e.target.closest('.blk');
     if (!blk) return;
+    window.OpenBookAI?.focusContext();scheduleAiContext();
     setFocus(blk.dataset.id, { instant: true, wsScroll: true });
   });
   content.addEventListener('focusin', e => {
@@ -2063,6 +2070,7 @@ const Reader=(() => {
       const nch = state.blockChapter?.get(nid);
       if (!nch) return;
       nch.workMap[nid] = serializeEl(noteEl).replace(/\u00a0/g, ' ');
+      window.OpenBookAI?.invalidateContext(nid);
       markEdited(nch);
       state.wsRows.forEach((row, pid) => row.querySelectorAll('.ws-note').forEach(el => {
         if (el.dataset.note === nid) paintWsNote(el, refDisplayOf(pid));
@@ -2076,6 +2084,7 @@ const Reader=(() => {
     const id = blk.dataset.id;
     const text = serializeEl(blk);
     ch.workMap[id] = text;
+    window.OpenBookAI?.invalidateContext(id);
     syncWsRowText(id);
     markEdited(ch);
     if (blk.dataset.kind === 'heading') updateChapterTitle(ch);
@@ -2187,6 +2196,7 @@ const Reader=(() => {
     const ch = state.current;
     if (!ch || !Object.prototype.hasOwnProperty.call(ch.baseMap, id)) return;
     ch.workMap[id] = ch.baseMap[id];
+    window.OpenBookAI?.invalidateContext(id);
     const el = blockEl(id);
     if (el && displayOf(id) === 'current') paintBlock(el);
     syncWsRowText(id);
@@ -2907,11 +2917,17 @@ const Reader=(() => {
     const idFor=el=>el?.dataset.note||el?.closest('[data-id]')?.dataset.id;
     const source=el=>el.matches('.side-source,.ws-src,.src-note,.blk[data-display=source]')||
       (el.matches('.ws-attach')&&state.refAttach==='source');
-    const ids=new Set(),sides=new Set();
+    const ids=new Set(),sides=new Set(),steps=new Map();
     function add(el){
       const id=idFor(el);
       if(!id||!state.blockById.has(id))return;
-      ids.add(id);sides.add(source(el));
+      const step=el.matches('.ws-attach')?state.refAttach:
+        el.matches('.ws-cur,.ws-note')?el.closest('.ws-row')?.dataset.display:
+        el.matches('.blk-note')?displayOf(el.dataset.parent):el.matches('.blk')?el.dataset.display:source(el)?'source':'current';
+      ids.add(id);sides.add(step==='source');
+      // If a range crosses both language cells, its starting side defines
+      // the full paragraph; the exact mixed-language selection remains intact.
+      if(!steps.has(id))steps.set(id,step||'current');
     }
     if(first&&first===last)add(first);
     else{
@@ -2923,7 +2939,7 @@ const Reader=(() => {
         add(el);
       }
     }
-    return {text,ids:[...ids],source:sides.size===1?[...sides][0]:null};
+    return {text,ids:[...ids],source:sides.size===1?[...sides][0]:null,steps};
   }
   function copyData(){
     const selection=selectionInfo();
@@ -3107,6 +3123,7 @@ const Reader=(() => {
     $('#btn-save').addEventListener('click', doSave);
     document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog')?.close()));
     document.addEventListener('selectionchange', () => {
+      if(!$('#aiDrawer').hidden&&readingRange())window.OpenBookAI?.captureSelection();
       if (sentenceSelRaf) return;
       sentenceSelRaf = requestAnimationFrame(() => {
         sentenceSelRaf = 0;
@@ -3212,22 +3229,41 @@ const Reader=(() => {
   }
   bindEinkReader();
   function getAiContext(){
-    if(!active||!state.book)return null;
-    const data=copyData();
-    const selText=data.selection?.text?data.selection.text.trim():'';
-    const selectedRow=data.selection?data.rows?.[0]:null;
-    const id=visibleTextBlock(getFocus())?.dataset.id;
-    const block=state.blockById.get(id),ch=state.blockChapter.get(id);
-    const firstRow=selectedRow||(block&&ch?{id,chapter:ch.code,source:block.text||'',translation:asReader()?block.translated||'':ch.workMap[id]??''}:null);
+    if(!active||!state.book||!state.current)return null;
+    const selection=selectionInfo();
+    const focused=selection?null:visibleTextBlock(getFocus());
+    const focusedId=focused?.dataset.id;
+    const ids=selection?selection.ids:[focusedId].filter(Boolean);
+    const rows=ids.map(id=>{
+      const block=state.blockById.get(id),ch=state.blockChapter.get(id);
+      if(!block||!ch||['figure','gap'].includes(block.kind))return null;
+      const focusedSource=focused?.matches('.blk[data-display=source]')||
+        !!focused?.querySelector('.side-source:not(.empty)')&&state.primary==='en';
+      const step=selection?.steps.get(id)||(asReader()?
+        (focusedSource||(!block.translated&&view==='pure')?'source':'current'):
+        displayOf(id));
+      const original=cleanCopy(block.text||'');
+      const translation=cleanCopy(asReader()?block.translated||'':
+        step==='source'||step==='current'?ch.workMap[id]??'':
+        state.raw.versions[step]?.[ch.code]?.map?.[id]??'');
+      return {
+        chapter_id:ch.code,block_id:id,
+        edition:asReader()?state.book.edition:step==='source'||step==='current'?state.target:step,
+        language:step==='source'?'original':'translation',
+        paragraph:step==='source'?original:translation,
+        reference:step==='source'?translation:original
+      };
+    }).filter(Boolean);
+    const first=rows[0];
     return {
-      book_id:state.book.id||'',
-      book_title:state.book.name||'',
-      chapter_id:firstRow?.chapter||state.current?.code||'',
-      chapter_title:state.current?.title||'',
-      block_id:firstRow?.id||'',
-      selected_text:selText,
-      source_text:firstRow?cleanCopy(firstRow.source):'',
-      translated_text:firstRow?cleanCopy(firstRow.translation):''
+      book_id:state.book.id||'',book_title:state.book.name||'',
+      reader_chapter_id:state.current.code,reader_edition:state.book.edition,reader_mode:view,reader_language:state.primary,
+      edition:asReader()?state.book.edition:state.target,
+      chapter_id:first?.chapter_id||state.current.code,chapter_title:state.current.title||'',
+      block_id:first?.block_id||'',
+      selected_text:selection?.text?.trim()||'',
+      selection_language:selection?(selection.source===null?'mixed':selection.source?'original':'translation'):undefined,
+      blocks:rows
     };
   }
   const apiObj={show:loadReader,hide:hideReader,setTransition,syncEink,refreshEinkBar,getAiContext,syncAuxPanels};

@@ -139,6 +139,9 @@ class AiConfig {
     this.customNativeSearchJson = '',
     this.externalSearchProvider = ExternalSearchProvider.none,
     this.externalSearchApiKey = '',
+    this.includeSelectedText = true,
+    this.includeCurrentParagraph = true,
+    this.includeReferenceParagraph = true,
   });
 
   final bool enabled;
@@ -150,6 +153,9 @@ class AiConfig {
   final String customNativeSearchJson;
   final ExternalSearchProvider externalSearchProvider;
   final String externalSearchApiKey;
+  final bool includeSelectedText;
+  final bool includeCurrentParagraph;
+  final bool includeReferenceParagraph;
 
   bool get isModelConfigured =>
       isSafeEndpoint && model.trim().isNotEmpty && apiKey.trim().isNotEmpty;
@@ -273,6 +279,9 @@ class AiConfig {
     String? customNativeSearchJson,
     ExternalSearchProvider? externalSearchProvider,
     String? externalSearchApiKey,
+    bool? includeSelectedText,
+    bool? includeCurrentParagraph,
+    bool? includeReferenceParagraph,
   }) {
     return AiConfig(
       enabled: enabled ?? this.enabled,
@@ -286,6 +295,11 @@ class AiConfig {
       externalSearchProvider:
           externalSearchProvider ?? this.externalSearchProvider,
       externalSearchApiKey: externalSearchApiKey ?? this.externalSearchApiKey,
+      includeSelectedText: includeSelectedText ?? this.includeSelectedText,
+      includeCurrentParagraph:
+          includeCurrentParagraph ?? this.includeCurrentParagraph,
+      includeReferenceParagraph:
+          includeReferenceParagraph ?? this.includeReferenceParagraph,
     );
   }
 
@@ -297,6 +311,9 @@ class AiConfig {
     'nativeWebSearchMode': nativeWebSearchMode.name,
     'customNativeSearchJson': customNativeSearchJson,
     'externalSearchProvider': externalSearchProvider.name,
+    'includeSelectedText': includeSelectedText,
+    'includeCurrentParagraph': includeCurrentParagraph,
+    'includeReferenceParagraph': includeReferenceParagraph,
   };
 
   factory AiConfig.fromJson(Map<String, dynamic> json) {
@@ -326,6 +343,9 @@ class AiConfig {
       nativeWebSearchMode: nativeMode,
       customNativeSearchJson: (json['customNativeSearchJson'] ?? '').toString(),
       externalSearchProvider: extProvider,
+      includeSelectedText: json['includeSelectedText'] != false,
+      includeCurrentParagraph: json['includeCurrentParagraph'] != false,
+      includeReferenceParagraph: json['includeReferenceParagraph'] != false,
     );
   }
 }

@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:openbook_mobile/app.dart';
 import 'package:openbook_mobile/data/local_storage.dart';
 import 'package:openbook_mobile/models/ai_config.dart';
+import 'package:openbook_mobile/models/book_models.dart';
 import 'package:openbook_mobile/models/reader_models.dart';
 import 'package:openbook_mobile/screens/ai_companion_screen.dart';
 import 'package:openbook_mobile/screens/reader_screen.dart';
@@ -108,6 +109,145 @@ void main() {
       );
     },
   );
+
+  test('all context options are independent, persistent, and sent only when checked', () async {
+    const block = TextBlock(
+      id: 'C001-B0004',
+      kind: BlockKind.paragraph,
+      sourceText: 'ORIGINAL_FULL prefix SNIPPET suffix',
+      translatedText: 'TRANSLATED_FULL',
+    );
+    const config = AiConfig(
+      enabled: true,
+      baseUrl: 'https://example.com/v1',
+      model: 'mock',
+      apiKey: 'test-secret',
+    );
+    const storage = AiConfigStorage();
+    for (var bits = 0; bits < 8; bits++) {
+      final selected = (bits & 1) != 0;
+      final paragraph = (bits & 2) != 0;
+      final reference = (bits & 4) != 0;
+      final chosen = config.copyWith(
+        includeSelectedText: selected,
+        includeCurrentParagraph: paragraph,
+        includeReferenceParagraph: reference,
+      );
+      await storage.save(chosen);
+      final saved = await storage.load();
+      expect(saved.apiKey, isEmpty);
+      expect(saved.includeSelectedText, selected);
+      expect(saved.includeCurrentParagraph, paragraph);
+      expect(saved.includeReferenceParagraph, reference);
+
+      for (final original in [false, true]) {
+        final api = MockClient((req) async {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final prompt = (body['messages'] as List).first['content'] as String;
+          expect(prompt.contains('选中文字'), selected);
+          expect(prompt.contains('所在整段'), paragraph);
+          expect(prompt.contains('对应参照段'), reference);
+          expect(
+            prompt.contains('ORIGINAL_FULL'),
+            original ? paragraph : reference,
+          );
+          expect(
+            prompt.contains('TRANSLATED_FULL'),
+            original ? reference : paragraph,
+          );
+          return http.Response(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': 'OK'},
+                },
+              ],
+            }),
+            200,
+          );
+        });
+        final response = await const AiCompanionService().sendMessage(
+          config: chosen,
+          history: const [],
+          userText: 'explain',
+          books: const [],
+          selectedBlock: block,
+          selectedText: 'SNIPPET',
+          selectedOriginal: original,
+          client: api,
+        );
+        expect(response.content, 'OK');
+      }
+    }
+  });
+
+  test('missing translation omits reference and oversize context never calls provider', () async {
+    const config = AiConfig(enabled: true, apiKey: 'mock');
+    const untranslated = TextBlock(
+      id: 'C001-B0002',
+      kind: BlockKind.paragraph,
+      sourceText: 'ORIGINAL_ONLY',
+    );
+    final entries = AiCompanionService.readerContextEntries(
+      config: config,
+      block: untranslated,
+      selectedText: 'ONLY',
+      selectedOriginal: false,
+    );
+    expect(entries['所在整段（原文）'], 'ORIGINAL_ONLY');
+    expect(entries.containsKey('对应参照段（译文）'), isFalse);
+    final big = TextBlock(
+      id: 'C001-B0003',
+      kind: BlockKind.paragraph,
+      sourceText: 'x' * 16001,
+    );
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      return http.Response('{}', 500);
+    });
+    await expectLater(
+      const AiCompanionService().sendMessage(
+        config: config,
+        history: const [],
+        userText: 'explain',
+        books: const [],
+        selectedBlock: big,
+        client: client,
+      ),
+      throwsA(isA<AiServiceException>()),
+    );
+    expect(calls, 0);
+  });
+
+  testWidgets('AI settings switches immediately persist without an API key', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      OpenBookApp(
+        controller: controller,
+        homeOverride: AiCompanionScreen(
+          controller: controller,
+          initialTabIndex: 2,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final name in ['selection', 'paragraph', 'reference']) {
+      final finder = find.byKey(Key('ai_context_$name'));
+      expect(tester.widget<CheckboxListTile>(finder).value, isTrue);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(finder).value, isFalse);
+    }
+    final saved = await const AiConfigStorage().load();
+    expect(saved.includeSelectedText, isFalse);
+    expect(saved.includeCurrentParagraph, isFalse);
+    expect(saved.includeReferenceParagraph, isFalse);
+  });
 
   test('does not persist secret keys and rejects unsafe endpoints', () async {
     final prefs = await SharedPreferences.getInstance();
@@ -304,10 +444,36 @@ void main() {
       // Identify the first still-visible actual paragraph, then exercise selection.
       await tester.ensureVisible(marker('C001-B0009'));
       await tester.pumpAndSettle();
-      await tester.longPress(marker('C001-B0009'));
+      final selected = find.byKey(
+        const Key('reader_select_C001-B0009_translation'),
+      );
+      await tester.longPress(selected);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('block_ask_ai_action')));
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedBlock?.id,
+        'C001-B0009',
+      );
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedText,
+        isNotEmpty,
+      );
+      // Exact selection events retain the chosen portion, without requiring the ask action.
+      final selectable = tester.widget<SelectableText>(selected);
+      selectable.onSelectionChanged!(
+        const TextSelection(baseOffset: 0, extentOffset: 4),
+        SelectionChangedCause.longPress,
+      );
       await tester.pumpAndSettle();
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedText,
+        '正文段落',
+      );
+      await tester.tap(input);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedText,
+        '正文段落',
+      );
       expect(
         tester.widget<AiCompanionScreen>(embedded).initialSelectedBlock?.id,
         'C001-B0009',
@@ -411,6 +577,22 @@ void main() {
       expect(tester.widget<TextField>(input).controller!.text, '保留我的聊天草稿');
       tester.view.physicalSize = const Size(390, 780);
       await tester.pumpAndSettle();
+      final originalSelection = tester.widget<SelectableText>(
+        find.byKey(const Key('reader_select_C001-B0017_original')),
+      );
+      originalSelection.onSelectionChanged!(
+        const TextSelection(baseOffset: 0, extentOffset: 6),
+        SelectionChangedCause.longPress,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedText,
+        'Source',
+      );
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedOriginal,
+        isTrue,
+      );
       final beforeClose = position().pixels;
       await tester.tap(find.byKey(const Key('reader_ai_fold')));
       await tester.pumpAndSettle();
@@ -425,6 +607,14 @@ void main() {
       await tester.tap(find.byKey(const Key('reader_ai_button')));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(input).controller!.text, '保留我的聊天草稿');
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedBlock,
+        isNull,
+      );
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedText,
+        isEmpty,
+      );
 
       // Ask about a lower paragraph from full-screen reading: split must reveal it
       // if it would otherwise be concealed by chat, not replace the whole page.

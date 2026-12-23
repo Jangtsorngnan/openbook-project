@@ -467,3 +467,11 @@ html.dark-theme:not(.eink-mode) #referencePane{background:var(--paper)}
   #panel.short-tools #aiDrawer .ai-head{padding:4px 8px}
   #panel.short-tools #aiDrawer .ai-messages{padding:4px 7px}
 }
+
+.ai-ctx-quote{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.ai-context-settings{display:flex;flex-wrap:wrap;gap:8px 12px;border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:0;min-width:0;color:var(--ink);font-size:12px}
+.ai-context-settings legend{padding:0 3px;color:var(--muted)}
+.ai-context-settings label{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.ai-context-settings input{margin:0;accent-color:var(--green)}
+.ai-context-settings small{flex-basis:100%;line-height:1.5;color:var(--muted)}
+body.ai-open #selection-ask-ai,body.ai-open #blk-ask-ai{display:none!important}

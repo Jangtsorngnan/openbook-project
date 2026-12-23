@@ -643,6 +643,76 @@ async fn spawn_mock_openai_and_tavily() -> (SocketAddr, Arc<MockAiState>, tokio:
 }
 
 #[tokio::test]
+async fn structured_reading_context_keeps_exact_fields_and_rejects_oversize() {
+    let _guard = EnvLocalGuard::set(Some("1"));
+    let (mock_addr, mock_state, mock_srv) = spawn_mock_openai_and_tavily().await;
+    let env = AiTestEnv::new();
+    env.add_local_book(
+        "context-book",
+        json!({"title":"context-book","author":"Test","tags":[]}),
+        &[("C001", json!([{"id":"C001-B0001","kind":"paragraph","text":"Full original secret"}]))],
+        &[("V1","C001",json!({"C001-B0001":"完整的当前译文"}))],
+    );
+    let app = build_router(env.state(false));
+    let (status, books)=req_json(&app,Method::GET,"/api/books",None,&[],local_peer()).await;
+    assert_eq!(status,StatusCode::OK);
+    let book_id=books.as_array().and_then(|b| b.first()).and_then(|b| b["id"].as_str())
+        .or_else(|| books["books"].as_array().and_then(|b| b.first()).and_then(|b| b["id"].as_str()))
+        .expect("visible fixture book");
+    let base = json!({
+        "llm":{"base_url":format!("http://{}/v1",mock_addr),"api_key":"sk-test","model":"mock"},
+        "book_id":book_id,"chapter_id":"C001",
+        "selected_text":"LEGACY_MUST_NOT_APPEAR",
+        "messages":[{"role":"user","content":"简单打个招呼"}],
+        "context":{"edition":"V1","selection":"部分译文","selection_language":"translation","blocks":[
+            {"chapter_id":"C001","block_id":"C001-B0001","language":"translation","edition":"V1","paragraph":"完整的当前译文","reference":"Full original secret"}
+        ]}
+    });
+    for mask in 0..8 {
+        let mut req=base.clone();
+        if mask & 1 == 0 {
+            let obj=req["context"].as_object_mut().unwrap();obj.remove("selection");obj.remove("selection_language");
+        }
+        for (bit,key) in [(2,"paragraph"),(4,"reference")] {
+            if mask & bit == 0 {
+                req["context"]["blocks"][0].as_object_mut().unwrap().remove(key);
+            }
+        }
+        let expected=req["context"].clone();
+        let (status, body)=req_json(&app,Method::POST,"/api/ai/chat",Some(req),&[],local_peer()).await;
+        assert_eq!(status,StatusCode::OK,"{:?}",body);
+        let calls=mock_state.chat_requests.lock().unwrap();
+        let sys=calls.last().unwrap()["messages"][0]["content"].as_str().unwrap();
+        assert!(sys.contains("C001-B0001"));
+        assert!(!sys.contains("LEGACY_MUST_NOT_APPEAR"));
+        let actual:Value=serde_json::from_str(sys.lines().last().unwrap()).unwrap();
+        assert_eq!(actual,expected,"mask {mask}");
+    }
+    let mut legacy=base.clone();
+    legacy.as_object_mut().unwrap().remove("context");
+    let (status, body)=req_json(&app,Method::POST,"/api/ai/chat",Some(legacy),&[],local_peer()).await;
+    assert_eq!(status,StatusCode::OK,"{:?}",body);
+    assert!(mock_state.chat_requests.lock().unwrap().last().unwrap()["messages"][0]["content"].as_str().unwrap().contains("LEGACY_MUST_NOT_APPEAR"));
+    let mut long=base.clone();
+    long["context"]["blocks"][0]["paragraph"]=json!(format!("{}PARAGRAPH_END","甲".repeat(3000)));
+    long["context"]["blocks"][0]["reference"]=json!(format!("{}REFERENCE_END","乙".repeat(3000)));
+    let (status, body)=req_json(&app,Method::POST,"/api/ai/chat",Some(long),&[],local_peer()).await;
+    assert_eq!(status,StatusCode::OK,"{:?}",body);
+    {
+        let calls=mock_state.chat_requests.lock().unwrap();
+        let sys=calls.last().unwrap()["messages"][0]["content"].as_str().unwrap();
+        assert!(sys.contains("PARAGRAPH_END") && sys.contains("REFERENCE_END"));
+    }
+    let before=mock_state.chat_requests.lock().unwrap().len();
+    let mut too_big=base;
+    too_big["context"]["blocks"][0]["reference"]=json!("甲".repeat(16001));
+    let (status, body)=req_json(&app,Method::POST,"/api/ai/chat",Some(too_big),&[],local_peer()).await;
+    assert_eq!(status,StatusCode::BAD_REQUEST,"{:?}",body);
+    assert_eq!(before,mock_state.chat_requests.lock().unwrap().len());
+    mock_srv.abort();
+}
+
+#[tokio::test]
 async fn test_ai_companion_multiturn_tools_search_and_file_creation() {
     let _guard = EnvLocalGuard::set(Some("1"));
     let (mock_addr, mock_state, mock_srv) = spawn_mock_openai_and_tavily().await;

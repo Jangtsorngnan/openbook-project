@@ -1,0 +1,161 @@
+"""Browser check for the shared shelf UI, using only synthetic API replies.
+
+Run with Python Playwright and Chromium installed:
+    python app/tests/shelf-search-browser.py
+    python app/tests/shelf-search-browser.py --screenshots /tmp/openbook-shelf
+"""
+import argparse
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+from threading import Thread
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def book(id_, title, author, tags, source, local=False, public=True):
+    return dict(id=id_, title=title, author=author, public_tags=tags,
+                public_source=source, color={"one": 0, "two": 1, "three": 2, "four": 3}.get(id_, 0), count=4, start="C001",
+                edition="V1", editions=["V1"], local=local, public=public)
+
+
+BOOKS = [
+    book("one", "山谷来信", "雨声", ["文学"], "公开书库"),
+    book("two", "哲学导论", "山谷来信", ["哲学"], "公开书库"),
+    book("three", "陌生的远方", "他人", ["旅行"], "共同翻译"),
+    book("four", "艺术的故事", "画家", ["艺术"], "开放阅读"),
+    book("local", "本地书", "我", ["文学"], "本地", local=True),
+]
+APP = Path(__file__).resolve().parents[1]
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path.startswith("/api/"):
+            payload = {
+                "/api/books": {"admin": False, "books": BOOKS},
+                "/api/search/status": {"enabled": True},
+                "/api/search": {"matched_book_ids": ["three", "unlisted", "local"]},
+            }.get(url.path, {})
+            data = json.dumps(payload, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:
+            if url.path == "/":
+                self.path = "/web/index.html"
+            super().do_GET()
+
+
+def exercise(browser, origin, width, screenshots=None):
+    page = browser.new_page(viewport={"width": width, "height": 800},
+                            service_workers="block")
+    try:
+        requests = []
+        page.on("request", lambda r: requests.append(r.url) if "/api/search" in r.url else None)
+        page.goto(origin)
+        page.locator('#shelves [data-shelf="site"]').click()
+        grid = page.locator("#grid")
+        expect(grid.locator(".card")).to_have_count(4)
+        panel = page.locator(".search-options")
+        search = page.locator("#search")
+        summary = page.locator("#advancedSearch summary")
+        scope = page.locator("#searchField")
+        semantic = page.locator("#semanticSearch")
+        expect(panel).not_to_be_visible()
+        assert search.evaluate("(el) => el.getBoundingClientRect().right") < summary.bounding_box()["x"] + 1
+        if screenshots:
+            page.screenshot(path=screenshots / f"shelf-{width}-closed.png")
+        summary.focus()
+        page.keyboard.press("Enter")
+        expect(panel).to_be_visible()
+        area = page.locator(".shelf-search").bounding_box()
+        filters = panel.bounding_box()
+        cover = grid.bounding_box()
+        assert abs(filters["x"] - area["x"]) <= 1 and abs(filters["width"] - area["width"]) <= 1
+        assert filters["y"] + filters["height"] <= cover["y"]
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if screenshots:
+            summary.blur()
+            page.screenshot(path=screenshots / f"shelf-{width}-open.png")
+        search.fill("山谷来信")
+        expect(grid.locator(".card")).to_have_count(2)
+        scope.select_option("title")
+        expect(grid.locator(".card")).to_have_count(1)
+        expect(grid.locator(".card h3")).to_have_text("山谷来信")
+        scope.select_option("author")
+        expect(grid.locator(".card h3")).to_have_text("哲学导论")
+        scope.select_option("tags")
+        search.fill("文学")
+        expect(grid.locator(".card h3")).to_have_text("山谷来信")
+        scope.select_option("source")
+        search.fill("共同翻译")
+        expect(grid.locator(".card h3")).to_have_text("陌生的远方")
+        assert not requests
+        scope.select_option("title")
+        search.fill("山谷来信")
+        semantic.focus()
+        page.keyboard.press("Space")
+        expect(semantic).to_be_checked()
+        page.wait_for_timeout(420)
+        assert not requests
+        scope.select_option("all")
+        expect(grid.locator(".card")).to_have_count(3)
+        assert "艺术的故事" not in grid.inner_text() and "本地书" not in grid.inner_text()
+        assert any("/api/search?" in url for url in requests)
+        summary.click()
+        expect(panel).not_to_be_visible()
+        expect(grid.locator(".card")).to_have_count(2)
+        requests.clear()
+        search.fill("远方")
+        page.wait_for_timeout(420)
+        assert not requests
+        summary.click()
+        expect(panel).to_be_visible()
+        expect(scope).to_have_value("all")
+        expect(semantic).to_be_checked()
+        # Switching to the private shelf prevents a semantic request.
+        page.locator('#shelves [data-shelf="local"]').click()
+        requests.clear()
+        search.fill("本地")
+        expect(grid.locator(".card")).to_have_count(1)
+        page.wait_for_timeout(420)
+        assert not requests
+
+        # Real theme CSS, no clones of UI elements.
+        for theme in ("dark-theme", "eink-mode"):
+            page.evaluate("(theme) => {document.documentElement.classList.remove('dark-theme','eink-mode');document.documentElement.classList.add(theme)}", theme)
+            expect(panel).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if screenshots:
+                page.screenshot(path=screenshots / f"shelf-{width}-{theme}.png")
+    finally:
+        page.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    if args.screenshots:
+        args.screenshots.mkdir(exist_ok=True, parents=True)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=APP))
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as automation:
+            browser = automation.chromium.launch(executable_path=os.getenv("OPENBOOK_CHROMIUM"), args=["--no-sandbox"])
+            for width in (320, 390, 1440):
+                exercise(browser, f"http://127.0.0.1:{server.server_port}/", width, args.screenshots)
+                print(f"PASS shelf controls, scope filtering, semantic opt-in, themes and {width}px layout")
+            browser.close()
+    finally:
+        server.shutdown()
