@@ -116,17 +116,34 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 subtitle: Text('来源：${book.catalogSource}'),
                 onTap: () async {
                   Navigator.of(ctx).pop();
-                  final ok = await showDialog<bool>(context:context,builder:(dialog)=>AlertDialog(
-                    title:Text('移除《${book.title}》的离线副本？'),content:const Text('保留阅读进度。有本地修改时不会删除。'),
-                    actions:[TextButton(onPressed:()=>Navigator.pop(dialog,false),child:const Text('取消')),
-                      TextButton(onPressed:()=>Navigator.pop(dialog,true),child:const Text('移除'))],
-                  ));
-                  if(ok != true || !mounted) return;
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (dialog) => AlertDialog(
+                      title: Text('移除《${book.title}》的离线副本？'),
+                      content: const Text('保留阅读进度。有本地修改时不会删除。'),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialog, false),
+                          child: const Text('取消'),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialog, true),
+                          child: const Text('移除'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok != true || !mounted) return;
                   try {
-                    await const CatalogService().remove(Directory(book.dirPath),booksDir:widget.controller.storage.booksDir);
+                    await const CatalogService().remove(
+                      Directory(book.dirPath),
+                      booksDir: widget.controller.storage.booksDir,
+                    );
                     await widget.controller.reloadBooks();
-                  } catch(e) {
-                    if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));
+                  } catch (e) {
+                    if (mounted)
+                      ScaffoldMessenger.of(context)
+                          .showSnackBar(SnackBar(content: Text(e.toString())));
                   }
                 },
               ),

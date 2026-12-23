@@ -92,7 +92,7 @@ class LocalStorage {
       if (!await root.exists()) continue;
       for (final entity in root.listSync(followLinks: false)) {
         if (entity is! Directory || p.basename(entity.path).startsWith('.')) continue;
-        final source = root == managed ? CatalogService.receipt(entity)?['sourceName'] as String? : null;
+        final source = root == managed ? CatalogService.sourceLabel(entity) : null;
         final summary = parser.parseBookSummary(entity, catalogSource: source);
         if (summary != null) books.add(summary);
       }
@@ -133,7 +133,9 @@ class LocalStorage {
     const encoder = JsonEncoder.withIndent('  ');
     await _atomicWriteString(projectFile, '${encoder.convert(updated.toJson())}\n');
 
-    final summary = parser.parseBookSummary(bookDir);
+    final source = bookDir.parent.path == CatalogService.copies(booksDir).path
+        ? CatalogService.sourceLabel(bookDir) : null;
+    final summary = parser.parseBookSummary(bookDir, catalogSource: source);
     if (summary == null) {
       throw StateError('无法重新读取书目目录：$bookDirPath');
     }

@@ -10,9 +10,11 @@ class GitSyncScreen extends StatefulWidget {
   const GitSyncScreen({
     super.key,
     required this.controller,
+    this.catalogService = const CatalogService(),
   });
 
   final AppController controller;
+  final CatalogService catalogService;
 
   @override
   State<GitSyncScreen> createState() => _GitSyncScreenState();
@@ -143,34 +145,89 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
 
   Future<void> _browse() async {
     final source = _buildSourceFromForm();
-    if (source.url.isEmpty) { _showToast('请先填写书库地址'); return; }
+    if (source.url.isEmpty) {
+      _showToast('请先填写书库地址');
+      return;
+    }
     final controller = widget.controller;
     setState(() => _catalogBusy = true);
     try {
       await controller.saveRepo(source);
       _editingRepoId = source.id;
-      final books = await const CatalogService().load(source);
+      final books = await widget.catalogService.load(source);
       if (!mounted) return;
-      if (books.isEmpty) { _showToast('这个目录暂时没有书'); return; }
+      if (books.isEmpty) {
+        _showToast('这个目录暂时没有书');
+        return;
+      }
+      final installed = controller.books.map((book) => book.id).toSet();
+      var visible = books;
       final choice = await showModalBottomSheet<CatalogBook>(
         context: context,
-        builder: (sheet) => SafeArea(child: Column(mainAxisSize:MainAxisSize.min, children:[
-          ListTile(title: Text(source.name),subtitle:const Text('选择一本下载到本地')),
-          Flexible(child: ListView.builder(shrinkWrap:true,itemCount:books.length,itemBuilder:(ctx,i) {
-            final book=books[i];
-            final installed = controller.books.any((b)=> b.id == book.localId);
-            return ListTile(title: Text(book.title),subtitle:book.languages.isEmpty?null:Text(book.languages),
-              trailing: Icon(installed ? Icons.refresh : Icons.download_outlined),
-              onTap:()=>Navigator.pop(sheet,book));
-          })),
-        ])),
+        builder: (sheet) => StatefulBuilder(
+          builder: (context, redraw) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  title: Text(source.name),
+                  subtitle: books.length < 8
+                      ? const Text('选择一本下载到本地')
+                      : TextField(
+                          decoration: const InputDecoration(
+                            hintText: '在当前目录查找书名',
+                          ),
+                          onChanged: (text) {
+                            redraw(
+                              () => visible = books
+                                  .where(
+                                    (book) => book.title.toLowerCase().contains(
+                                      text.trim().toLowerCase(),
+                                    ),
+                                  )
+                                  .toList(),
+                            );
+                          },
+                        ),
+                ),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: visible.length,
+                    itemBuilder: (ctx, i) {
+                      final book = visible[i];
+                      return ListTile(
+                        title: Text(book.title),
+                        subtitle: book.languages.isEmpty
+                            ? null
+                            : Text(book.languages),
+                        trailing: Icon(
+                          installed.contains(book.localId)
+                              ? Icons.refresh
+                              : Icons.download_outlined,
+                        ),
+                        onTap: () => Navigator.pop(sheet, book),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       );
       if (choice == null || !mounted) return;
-      await const CatalogService().install(choice,booksDir:controller.storage.booksDir);
+      await widget.catalogService.install(
+        choice,
+        booksDir: controller.storage.booksDir,
+      );
       await controller.reloadBooks();
       if (mounted) _showToast('《${choice.title}》已可离线阅读');
-    } catch (e) { if (mounted) _showToast(e.toString()); }
-    finally { if (mounted) setState(()=>_catalogBusy = false); }
+    } catch (e) {
+      if (mounted) _showToast(e.toString());
+    } finally {
+      if (mounted) setState(() => _catalogBusy = false);
+    }
   }
 
   Future<void> _syncNow() async {

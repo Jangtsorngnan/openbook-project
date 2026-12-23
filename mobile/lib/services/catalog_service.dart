@@ -62,7 +62,8 @@ class CatalogBook {
 
 /// Manifest downloads never silently fall back to a whole archive or forward Git credentials.
 class CatalogService {
-  const CatalogService();
+  const CatalogService({this.defaultClient});
+  final http.Client? defaultClient;
   static const _receipt = '.openbook-receipt.json';
   static const _maxFile = 32 << 20, _maxBook = 128 << 20;
   static final _busy = <String>{};
@@ -126,7 +127,8 @@ class CatalogService {
     GitRepoSource source, {
     http.Client? client,
   }) async {
-    final uri = catalogUri(source), transport = client ?? http.Client();
+    final uri = catalogUri(source),
+        transport = client ?? defaultClient ?? http.Client();
     try {
       final catalog = jsonDecode(
         utf8.decode(await _get(transport, uri, 4 << 20)),
@@ -141,7 +143,7 @@ class CatalogService {
           _entry(uri, source.name, entry, ids),
       ];
     } finally {
-      if (client == null) transport.close();
+      if (client == null && defaultClient == null) transport.close();
     }
   }
 
@@ -189,6 +191,11 @@ class CatalogService {
     return null;
   }
 
+  static String? sourceLabel(Directory book) {
+    final data = receipt(book);
+    return data == null ? null : data['sourceName'] as String;
+  }
+
   static Future<void> _requireClean(Directory dir) async {
     final data = receipt(dir);
     if (data == null) _invalid('无法确认副本来源，已保留本地文件');
@@ -233,7 +240,7 @@ class CatalogService {
     final root = copies(booksDir),
         target = Directory(p.join(root.path, book.localId));
     if (!_busy.add(target.path)) _invalid('本书正在处理');
-    final transport = client ?? http.Client();
+    final transport = client ?? defaultClient ?? http.Client();
     Directory? temp;
     try {
       await root.create(recursive: true);
@@ -308,7 +315,7 @@ class CatalogService {
         if (temp != null && await temp.exists())
           await temp.delete(recursive: true);
       } finally {
-        if (client == null) transport.close();
+        if (client == null && defaultClient == null) transport.close();
         _busy.remove(target.path);
       }
     }
