@@ -10,8 +10,8 @@
    - 自动记录每本书的章节、页码、译本版次与阅读偏好；支持在书架直接编辑作者、ISBN 与 10 类标签并原子写回本地 `数据/项目.json`。
 
 2. **跨平台直接拉取 Git 书库（Android & iOS 原生免依赖）**
-   - 默认预设书库 `https://github.com/Jangtsorngnan/openbook-library`（分支 `main`），支持保存与切换多个 GitHub、Gitee、GitLab 或自定义 `.zip` 归档源，可选填访问 Token 拉取私有书库。
-   - 纯 Dart HTTPS 归档拉取与解压（无需系统 `git` 命令行，iOS 沙盒与 Android 均原生可用），严格防护 zip-slip 路径穿越，按书原子替换并保留本地阅读进度。
+   - 默认预设书库 `https://github.com/Jangtsorngnan/openbook-public-library`（分支 `main`，免 Token），已有私人来源与自定义来源保留。支持保存与切换多个 GitHub、Gitee、GitLab 或自定义 `.zip` 归档源，可选填访问 Token 拉取有访问权限的私人书库；不会把旧来源的凭据转给新公共预设。
+   - 纯 Dart HTTPS 归档拉取与解压（无需系统 `git` 命令行，iOS 沙盒与 Android 均原生可用），严格防护 zip-slip 路径穿越，按书原子替换并保留本地阅读进度。现阶段仍按仓库归档下载，对接公共轻量目录和单书清单、按需下载尚待实现。
 
 3. **10 类预设标签与双模搜索**
    - 固定 10 类标签：`历史`、`哲学`、`文学`、`人类学`、`社会学`、`数学`、`密码学`、`人工智能`、`金融学`、`经济学`，支持实时计数、多选筛选与一键清除。

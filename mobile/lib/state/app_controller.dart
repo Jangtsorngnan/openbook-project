@@ -72,11 +72,11 @@ class AppController extends ChangeNotifier {
       _syncProgress.stage == SyncStage.extracting ||
       _syncProgress.stage == SyncStage.applying;
 
-  GitRepoSource get activeRepo {
+  GitRepoSource? get activeRepo {
     for (final repo in _repos) {
       if (repo.id == _activeRepoId) return repo;
     }
-    return _repos.isNotEmpty ? _repos.first : GitRepoSource.defaultPreset();
+    return _repos.firstOrNull;
   }
 
   Map<String, int> get presetTagCounts => SearchService.countPresetTags(_books);
@@ -95,9 +95,7 @@ class AppController extends ChangeNotifier {
     _aiConfig = await aiConfigStorage.load();
     _progressMap = await storage.loadAllProgress();
     _repos = await storage.loadRepos();
-    if (_repos.isNotEmpty) {
-      _activeRepoId = _repos.first.id;
-    }
+    _activeRepoId = _repos.firstOrNull?.id ?? '';
     _books = await storage.listBooks();
     _initialized = true;
     _isLoading = false;
@@ -307,12 +305,14 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> deleteRepo(String repoId) async {
-    if (_repos.length <= 1) return;
-    _repos = _repos.where((r) => r.id != repoId).toList();
-    if (_activeRepoId == repoId) {
-      _activeRepoId = _repos.first.id;
+    if (isSyncing) return;
+    final remaining = _repos.where((r) => r.id != repoId).toList();
+    if (remaining.length == _repos.length) return;
+    await storage.saveRepos(remaining);
+    _repos = remaining;
+    if (_activeRepoId == repoId || _repos.isEmpty) {
+      _activeRepoId = _repos.firstOrNull?.id ?? '';
     }
-    await storage.saveRepos(_repos);
     notifyListeners();
   }
 

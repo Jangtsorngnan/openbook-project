@@ -27,6 +27,180 @@ void main() {
     }
   });
 
+  const legacy = GitRepoSource(
+    id: 'default-openbook-library',
+    name: 'OpenBook 官方书库',
+    url: 'https://github.com/Jangtsorngnan/openbook-library',
+  );
+  const privateCustom = GitRepoSource(
+    id: 'custom',
+    name: '个人书库',
+    url: 'https://example.org/team/private.zip',
+    token: 'fake-custom-token',
+    branch: 'dev',
+  );
+
+  Future<void> seedLegacySources(List<GitRepoSource> sources) async {
+    final marker = File(p.join(storage.stateDir.path, '.repos_public_preset_v1'));
+    if (marker.existsSync()) await marker.delete();
+    // A legacy app wrote only the JSON list, not the new completion marker.
+    await storage.reposFile.writeAsString(
+      jsonEncode(sources.map((source) => source.toJson()).toList()),
+    );
+  }
+
+  test(
+    'fresh storage persists distinct token-free public demo preset',
+    () async {
+      final sources = await storage.loadRepos();
+      expect(sources, hasLength(1));
+      expect(sources.single.id, 'default-openbook-public-library');
+      expect(sources.single.name, 'OpenBook 公开示例书库');
+      expect(
+        sources.single.url,
+        'https://github.com/Jangtsorngnan/openbook-public-library',
+      );
+      expect(sources.single.token, isEmpty);
+      expect(sources.single.lastSyncedAt, isNull);
+      expect(sources.single.lastBookCount, 0);
+      final firstSave = await storage.reposFile.readAsString();
+      expect(
+        (await storage.loadRepos()).single.toJson(),
+        sources.single.toJson(),
+      );
+      expect(await storage.reposFile.readAsString(), firstSave);
+    },
+  );
+
+  test(
+    'only untouched legacy default is replaced in its original slot',
+    () async {
+      await seedLegacySources([privateCustom, legacy]);
+      final migrated = await storage.loadRepos();
+      expect(migrated.map((e) => e.id), [
+        'custom',
+        GitRepoSource.defaultRepoId,
+      ]);
+      expect(migrated.first.toJson(), privateCustom.toJson());
+      expect(migrated.last.token, isEmpty);
+      final saved = await storage.reposFile.readAsString();
+      expect((await storage.loadRepos()).map((e) => e.id), [
+        'custom',
+        GitRepoSource.defaultRepoId,
+      ]);
+      expect(await storage.reposFile.readAsString(), saved);
+      await seedLegacySources([legacy, privateCustom]);
+      expect((await storage.loadRepos()).map((e) => e.id), [
+        GitRepoSource.defaultRepoId,
+        'custom',
+      ]);
+    },
+  );
+
+  test(
+    'token, sync history, or customization preserve old source and selection',
+    () async {
+      final modified = [
+        legacy.copyWith(token: 'fake-old-token'),
+        legacy.copyWith(lastSyncedAt: DateTime.utc(2026, 12, 20)),
+        legacy.copyWith(lastBookCount: 4),
+        legacy.copyWith(name: '我的原书库'),
+        legacy.copyWith(branch: 'private'),
+        legacy.copyWith(url: 'https://example.org/custom.zip'),
+      ];
+      for (final source in modified) {
+        await seedLegacySources([source, privateCustom]);
+        final migrated = await storage.loadRepos();
+        expect(migrated.map((e) => e.id), [
+          source.id,
+          privateCustom.id,
+          GitRepoSource.defaultRepoId,
+        ]);
+        expect(migrated.first.toJson(), source.toJson());
+        expect(migrated[1].toJson(), privateCustom.toJson());
+        expect(migrated.last.toJson(), GitRepoSource.defaultPreset().toJson());
+        expect(
+          (await storage.loadRepos()).map((e) => e.toJson()).toList(),
+          migrated.map((e) => e.toJson()).toList(),
+        );
+      }
+    },
+  );
+
+  test('existing custom ID collision never redirects a credential or duplicates preset', () async {
+    final collision = privateCustom.copyWith(id: GitRepoSource.defaultRepoId);
+    await seedLegacySources([collision, privateCustom]);
+    final migrated = await storage.loadRepos();
+    expect(migrated.map((e) => e.id), [
+      collision.id,
+      privateCustom.id,
+      '${GitRepoSource.defaultRepoId}-2',
+    ]);
+    expect(migrated.first.toJson(), collision.toJson());
+    expect(migrated.last.token, isEmpty);
+    expect(migrated.last.url, GitRepoSource.defaultRepoUrl);
+    expect(
+      (await storage.loadRepos()).map((e) => e.toJson()).toList(),
+      migrated.map((e) => e.toJson()).toList(),
+    );
+  });
+
+  test(
+    'migration retains unknown metadata and locally downloaded files',
+    () async {
+      final old = legacy.copyWith(
+        token: 'fake-old-token',
+        lastSyncedAt: DateTime.utc(2026, 12, 21),
+        lastBookCount: 1,
+      );
+      final raw = {...old.toJson(), 'extraField': 'preserve-me'};
+      await storage.reposFile.writeAsString(jsonEncode([raw]));
+      final dataDir = Directory(
+        p.join(storage.booksDir.path, '私有书', '数据', '原文'),
+      );
+      await dataDir.create(recursive: true);
+      final sentinel = File(p.join(dataDir.path, 'C001.json'));
+      await sentinel.writeAsString('local private content');
+      await storage.loadRepos();
+      final saved = jsonDecode(await storage.reposFile.readAsString()) as List;
+      expect(saved.first, raw);
+      expect(saved.last['token'], '');
+      expect(await sentinel.readAsString(), 'local private content');
+    },
+  );
+
+  test('explicit public preset deletion and then empty catalog stay deleted on reload', () async {
+    final private = legacy.copyWith(token: 'fake-private-token', lastBookCount: 1);
+    await seedLegacySources([private, privateCustom]);
+    final migrated = await storage.loadRepos();
+    expect(migrated.last.id, GitRepoSource.defaultRepoId);
+    await storage.saveRepos(
+      migrated.where((source) => source.id != GitRepoSource.defaultRepoId).toList(),
+    );
+    final restarted = LocalStorage(rootDir: tempRoot, parser: parser);
+    expect((await restarted.loadRepos()).map((repo) => repo.toJson()).toList(),
+        [private.toJson(), privateCustom.toJson()]);
+    // Empty is a user's valid saved state, not a fresh install.
+    await restarted.saveRepos([]);
+    expect(await LocalStorage(rootDir: tempRoot).loadRepos(), isEmpty);
+    expect(jsonDecode(await storage.reposFile.readAsString()), isEmpty);
+    expect(await LocalStorage(rootDir: tempRoot).loadRepos(), isEmpty);
+  });
+
+  test('already empty pre-migration catalog remains empty', () async {
+    await seedLegacySources([]);
+    expect(await storage.loadRepos(), isEmpty);
+    expect(await LocalStorage(rootDir: tempRoot).loadRepos(), isEmpty);
+    expect(jsonDecode(await storage.reposFile.readAsString()), isEmpty);
+  });
+
+  test('malformed source record is not overwritten during fallback', () async {
+    const bad = '[{"id":';
+    await storage.reposFile.writeAsString(bad);
+    expect((await storage.loadRepos()).single.id, GitRepoSource.defaultRepoId);
+    expect(await storage.reposFile.readAsString(), bad);
+  });
+
   test('seeds built-in 《山谷来信》 demo book with 文学 tag on first launch', () async {
     final firstSeed = await storage.seedDemoBookIfNeeded();
     expect(firstSeed, isTrue);

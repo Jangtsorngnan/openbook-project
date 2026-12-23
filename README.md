@@ -1,58 +1,32 @@
 <p align="center"><img src="app/web/icon.svg" width="88" height="88" alt=""></p>
-
 <h1 align="center">OpenBook Project</h1>
-<p align="center">打开一本书，读译文，随时对照原文。不满意这一句？我们一起来改。</p>
+<p align="center">打开一本书，读译文，随时对照原文。不满意译文？我们一起来改。</p>
 <p align="center">
-  <a href="https://github.com/Jangtsorngnan/openbook-project/archive/refs/heads/main.zip"><strong>下载源码</strong></a>
-  · <a href="https://github.com/Jangtsorngnan/openbook-library">书库</a>
+  <a href="https://github.com/Jangtsorngnan/openbook-project/actions"><strong>下载程序</strong></a>
+  · <a href="https://github.com/Jangtsorngnan/openbook-public-library">公版书库</a>
   · <a href="Skill/SKILL.md">Skill</a>
-  · <a href="TODO.md">进度</a>
+  · <a href="https://github.com/Jangtsorngnan/openbook-project/archive/refs/heads/main.zip">源码</a>
 </p>
 
-[当前开发版 0.2.0-dev.12](https://github.com/Jangtsorngnan/openbook-project/tree/main) · [已发布预览版](https://github.com/Jangtsorngnan/openbook-project/tree/v0.2.0-dev.7) · 工作台「··· → 导出 Word」可保存译本或双语对照。
+源于我的外文阅读经验。我设计了翻译 Skill 和双语校订流程，借助 AI Agent 与 ChatGPT 落地。支持纯读、对照、校订和可选 AI 伴读。
 
-## 界面预览
-
-<p align="center"><img src="docs/screenshots/bookshelf.png" width="840" alt="开放书库书架，展示四本书的封面、书名与版次"></p>
-
+<p align="center"><img src="docs/screenshots/bookshelf.png" width="840" alt="公版书库，两本书的封面与书名"></p>
 <details>
-<summary>展开工作台预览</summary>
-
-<p align="center"><img src="docs/screenshots/workbench.png" width="1080" alt="校订工作台，左侧是目录，中间是当前译文，右侧是原文参照"></p>
-
-<sub>PS：呆龙友情路过，暂无参展计划。</sub>
-
+<summary>工作台预览</summary>
+<p align="center"><img src="docs/screenshots/workbench.png" width="1080" alt="原文和译文校订工作台"></p>
 </details>
 
-## 开始阅读
+## 开始使用
 
-Windows 从 [Actions](https://github.com/Jangtsorngnan/openbook-project/actions) 下载已通过构建的 Windows 程序包，解压后双击「启动.bat」。源码使用 Rust stable 构建。自带一本示例书。
+1. **下载程序**：Windows 从 Actions 下载最新构建（需登录 GitHub），解压双击「启动.bat」。[安装说明](app/RELEASE.md)
+2. **下载书库**：将公版书库解压为程序旁的 `openbook-public-library`；手机端在 Git 同步选公版源。已有私人书库不受影响。[部署与书库选择](app/README.md)
+3. **交给 Agent**：让自己的 Agent 读取本项目 [Skill](Skill/SKILL.md)，即可按统一格式整理、翻译和校订书籍。
 
-想读更多？把 [书库](https://github.com/Jangtsorngnan/openbook-library) 解压到程序旁边，文件夹命名为 <code>openbook-library</code>，重新启动。
+[公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [进度](TODO.md)
 
-| 纯读 | 对照 | 工作台 |
-| --- | --- | --- |
-| 只看一种语言 | 左右读原文与译文 | 边看参照，边改译文 |
+当前开发版：0.2.0-dev.13 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
 
-## 交给 AI Agent
-
-有自己的 Agent？把[项目地址](https://github.com/Jangtsorngnan/openbook-project)交给它即可，无需另配 OpenBook 的 AI API。复制下面这句话：
-
-> 获取 OpenBook Project 最新主线，先读 README.md 和 AGENTS.md，根据我的任务使用 Skill 或现有只读接口。先确认书名、版次和操作范围，再处理并给出验证结果。
-
-内置 AI 伴读是另一种方式，使用自己的模型 API，可在阅读中提问、查找原译文与引用。详见 [Agent 接入与内置 AI](app/README.md#外部-agent-接入)。
-
-## 一起完善
-
-改一句，注明书名、版本和段号。译一本，把 [Skill](Skill/SKILL.md) 交给自己的 Agent。新译本保留原段号，方便大家切换比较。
-
-[贡献指南](CONTRIBUTING.md) · [部署与管理](app/README.md) · [数据标准](Skill/数据标准.md) · [开发约定](AGENTS.md)
-
-本机版本：运行 `app\run.cmd --version`（Linux 用 `app/target/release/openbook-server --version`）。安装包与源码构建见 [安装说明](app/RELEASE.md)。版本带 `-dev` 表示还在开发验证。
-
-项目自有代码和技术文档采用 [MITNC-1.0](LICENSE)，排除 Anthropic 及协议指定的关联方和系统。此前按 [MIT](LICENSE-MIT) 发布的版本与贡献保留原授权。书稿、素材和第三方代码各遵原许可。
-
----
+项目代码及技术文档：[MITNC-1.0](LICENSE)（适用排除条款见协议）；此前 [MIT](LICENSE-MIT) 授权不变。书稿、素材、第三方代码各遵原许可。
 
 <p align="center">
   <a href="https://github.com/Jangtsorngnan"><img src="docs/owner-profile.svg" width="136" alt="Jangtsorngnan"></a>

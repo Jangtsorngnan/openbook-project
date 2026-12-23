@@ -180,15 +180,73 @@ class GitRepoSource {
     this.lastBookCount = 0,
   });
 
+  static const String defaultRepoId = 'default-openbook-public-library';
+  static const String defaultRepoName = 'OpenBook 公开示例书库';
   static const String defaultRepoUrl =
+      'https://github.com/Jangtsorngnan/openbook-public-library';
+
+  static const String _legacyRepoId = 'default-openbook-library';
+  static const String _legacyRepoName = 'OpenBook 官方书库';
+  static const String _legacyRepoUrl =
       'https://github.com/Jangtsorngnan/openbook-library';
 
   static GitRepoSource defaultPreset() => const GitRepoSource(
-    id: 'default-openbook-library',
-    name: 'OpenBook 官方书库',
+    id: defaultRepoId,
+    name: defaultRepoName,
     url: defaultRepoUrl,
     branch: 'main',
   );
+
+  bool get _isUntouchedLegacyDefault =>
+      id == _legacyRepoId &&
+      name == _legacyRepoName &&
+      url == _legacyRepoUrl &&
+      branch == 'main' &&
+      token.isEmpty &&
+      lastSyncedAt == null &&
+      lastBookCount == 0;
+
+  bool get _isPublicPreset =>
+      (id == defaultRepoId || id.startsWith('$defaultRepoId-')) &&
+      url == defaultRepoUrl &&
+      branch == 'main';
+
+  /// Add the token-free public preset without changing any used/custom source.
+  /// Return the original list when no migration is needed (avoid rewriting).
+  static List<GitRepoSource> migrateSavedSources(List<GitRepoSource> saved) {
+    var hasPublic = saved.any((repo) => repo._isPublicPreset);
+    final usedIds = saved.map((repo) => repo.id).toSet();
+    GitRepoSource newPreset() {
+      var id = defaultRepoId;
+      var suffix = 2;
+      while (usedIds.contains(id)) {
+        id = '$defaultRepoId-$suffix';
+        suffix++;
+      }
+      return defaultPreset().copyWith(id: id);
+    }
+
+    final result = <GitRepoSource>[];
+    var changed = false;
+    for (final repo in saved) {
+      if (repo._isUntouchedLegacyDefault) {
+        // An unused, unchanged default can be replaced in-place. Never carry
+        // over an existing source's token or sync state to the public preset.
+        changed = true;
+        if (!hasPublic) {
+          result.add(newPreset());
+          hasPublic = true;
+        }
+      } else {
+        result.add(repo);
+      }
+    }
+    if (!hasPublic) {
+      result.add(newPreset());
+      changed = true;
+    }
+    return changed ? result : saved;
+  }
 
   final String id;
   final String name;

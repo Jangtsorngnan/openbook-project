@@ -117,7 +117,12 @@ void main() {
       return http.Response.bytes(zipV1, 200);
     });
 
-    final source = GitRepoSource.defaultPreset().copyWith(token: 'ghp_testtoken');
+    const source = GitRepoSource(
+      id: 'private-old',
+      name: '旧私人书库',
+      url: 'https://github.com/Jangtsorngnan/openbook-library',
+      token: 'ghp_testtoken',
+    );
     final stages = <SyncStage>[];
 
     final firstResult = await service.syncRepository(
@@ -152,6 +157,57 @@ void main() {
 
     final progressAfter = await storage.loadAllProgress();
     expect(progressAfter['理想国']?.pageIndex, 4);
+  });
+
+  test('new public preset downloads without sending a legacy token', () async {
+    const old = GitRepoSource(
+      id: 'default-openbook-library',
+      name: 'OpenBook 官方书库',
+      url: 'https://github.com/Jangtsorngnan/openbook-library',
+      token: 'fake-old-token',
+      lastBookCount: 1,
+    );
+    await storage.reposFile.writeAsString(jsonEncode([old.toJson()]));
+    final locallyDownloaded = Directory(p.join(storage.booksDir.path, '私有书'));
+    await locallyDownloaded.create(recursive: true);
+    final sentinel = File(p.join(locallyDownloaded.path, 'private.txt'));
+    await sentinel.writeAsString('keep local content');
+
+    final sources = await storage.loadRepos();
+    final public = sources.last;
+    expect(sources.first.toJson(), old.toJson());
+    final zip = _encodeZip({
+      'openbook-public-library-main/星之彩/数据/项目.json': jsonEncode({
+        'title': '星之彩',
+        'author': '示例作者',
+        'edition': 'V1',
+      }),
+      'openbook-public-library-main/星之彩/数据/原文/C001.json': jsonEncode([
+        {'id': 'C001-B0001', 'kind': 'paragraph', 'text': 'demo'},
+      ]),
+      'openbook-public-library-main/星之彩/数据/V1/C001.json': jsonEncode({
+        'C001-B0001': '示例',
+      }),
+    });
+    final client = MockClient((request) async {
+      expect(
+        request.url.toString(),
+        'https://github.com/Jangtsorngnan/openbook-public-library/archive/refs/heads/main.zip',
+      );
+      expect(
+        request.headers.keys.map((key) => key.toLowerCase()),
+        isNot(contains('authorization')),
+      );
+      expect(request.url.queryParameters.containsKey('access_token'), isFalse);
+      return http.Response.bytes(zip, 200);
+    });
+    final result = await service.syncRepository(
+      public,
+      booksDir: storage.booksDir,
+      client: client,
+    );
+    expect(result.addedBooks, ['星之彩']);
+    expect(await sentinel.readAsString(), 'keep local content');
   });
 
   test('rejects zip-slip path traversal entries without modifying existing books', () async {

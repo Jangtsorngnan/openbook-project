@@ -35,7 +35,7 @@ enum Commands {
         /// 仅站内副本模式，不自动挂载旁边的本机工作区书库
         #[arg(long)]
         site_only: bool,
-        /// 显式指定本机工作区书库目录（默认自动探测同级 ../openbook-library）
+        /// 显式指定本机工作区；旧私人目录优先，最后尝试相邻公共示例目录
         #[arg(long)]
         library_dir: Option<PathBuf>,
         /// 启动后自动打开浏览器书架
@@ -139,6 +139,14 @@ fn detect_workspace(app_root: &Path, cli_dir: Option<PathBuf>) -> Result<Option<
         }
     }
     candidates.push(app_root.to_path_buf());
+    // Keep every legacy/private workspace candidate in its original order.
+    // The public demo is a fallback only, never a replacement for a local work area.
+    if let Some(parent) = app_root.parent() {
+        candidates.push(parent.join("openbook-public-library"));
+        if let Some(grandparent) = parent.parent() {
+            candidates.push(grandparent.join("openbook-public-library"));
+        }
+    }
     for candidate in candidates {
         if candidate.is_dir() && looks_like_library_dir(&candidate, app_root) {
             return Ok(Some(fs::canonicalize(&candidate).unwrap_or(candidate)));
@@ -562,6 +570,52 @@ mod tests {
         assert_eq!(
             found_standalone.as_deref(),
             Some(fs::canonicalize(&lib).unwrap().as_path())
+        );
+    }
+
+    #[test]
+    fn public_workspace_falls_back_after_all_legacy_candidates() {
+        let tmp = TempDir::new().unwrap();
+        let project = tmp.path().join("openbook-project");
+        let app = project.join("app");
+        let near_public = project.join("openbook-public-library");
+        let sibling_public = tmp.path().join("openbook-public-library");
+        let private = tmp.path().join("书库");
+        fs::create_dir_all(&app).unwrap();
+        for dir in [&near_public, &sibling_public, &private] {
+            fs::create_dir_all(dir.join("示例书").join("数据").join("原文")).unwrap();
+        }
+
+        // A more distant existing private workspace still wins over the near public demo.
+        assert_eq!(
+            detect_workspace(&app, None).unwrap().as_deref(),
+            Some(fs::canonicalize(&private).unwrap().as_path())
+        );
+        // An explicit selection may choose the public demo without changing the private workspace.
+        assert_eq!(
+            detect_workspace(&app, Some(sibling_public.clone())).unwrap().as_deref(),
+            Some(fs::canonicalize(&sibling_public).unwrap().as_path())
+        );
+        fs::remove_dir_all(private).unwrap();
+
+        // Preserve the legacy inline workspace layout before public fallbacks.
+        let inline_skill = app.join("Skill/SKILL.md");
+        fs::create_dir_all(inline_skill.parent().unwrap()).unwrap();
+        fs::write(&inline_skill, "").unwrap();
+        assert_eq!(
+            detect_workspace(&app, None).unwrap().as_deref(),
+            Some(fs::canonicalize(&app).unwrap().as_path())
+        );
+        fs::remove_file(inline_skill).unwrap();
+
+        assert_eq!(
+            detect_workspace(&app, None).unwrap().as_deref(),
+            Some(fs::canonicalize(&near_public).unwrap().as_path())
+        );
+        fs::remove_dir_all(near_public).unwrap();
+        assert_eq!(
+            detect_workspace(&app, None).unwrap().as_deref(),
+            Some(fs::canonicalize(&sibling_public).unwrap().as_path())
         );
     }
 }
