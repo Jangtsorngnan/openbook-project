@@ -163,6 +163,30 @@ def exercise(browser, origin, width, screenshots=None):
         page.close()
 
 
+def exercise_favorites(browser, origin):
+    page = browser.new_page(viewport={"width": 390, "height": 800}, service_workers="block")
+    try:
+        downloaded = [book("r" + "a" * 64, "暂存书", "读者", [], "公版书库", local=True)]
+        page.route("**/api/books", lambda route: route.fulfill(
+            json={"admin": False, "books": downloaded, "library_downloads": True},
+        ))
+        page.goto(origin)
+        page.get_by_role("button", name="暂存书 · 收藏", exact=True).click()
+        downloaded.clear()
+        page.reload()
+        shelf = page.locator('#shelves [data-shelf="favorites"]')
+        expect(shelf).to_be_visible()
+        shelf.click()
+        card = page.locator("#grid .card")
+        expect(card).to_have_count(1)
+        expect(card).to_contain_text("副本暂不可用")
+        expect(card.get_by_role("button", name="已下载")).to_have_count(0)
+        card.get_by_role("button", name="暂存书 · 取消收藏", exact=True).click()
+        expect(page.locator("#shelves")).not_to_be_visible()
+    finally:
+        page.close()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--screenshots", type=Path)
@@ -177,6 +201,8 @@ if __name__ == "__main__":
             for width in (320, 390, 1440):
                 exercise(browser, f"http://127.0.0.1:{server.server_port}/", width, args.screenshots)
                 print(f"PASS shelf controls, scope filtering, semantic opt-in, themes and {width}px layout")
+            exercise_favorites(browser, f"http://127.0.0.1:{server.server_port}/")
+            print("PASS favorites stay visible after the final download is removed")
             browser.close()
     finally:
         server.shutdown()

@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import '../data/openbook_parser.dart';
+import '../models/book_models.dart';
 import '../models/reader_models.dart';
 import 'git_sync_service.dart';
 
@@ -385,27 +386,34 @@ class CatalogService {
     }
     for (final path in files.where((file) => file.endsWith('.json'))) {
       try {
+        final parts = path.split('/');
+        final chapter = p.basenameWithoutExtension(path);
+        final isChapter = parts.length == 3 && chapters.contains(chapter);
+        if (isChapter && parts[1] == '原文') {
+          final parsed = parser.loadChapter(summary, chapter);
+          final readable = parsed.blocks.any((block) {
+            if (block.kind == BlockKind.gap) return false;
+            if (block.kind == BlockKind.figure) {
+              return parser.resolveAssetFile(book.path, block.asset) != null;
+            }
+            return block.sourceText.trim().isNotEmpty;
+          });
+          if (!readable) _invalid('原文没有可读内容');
+          continue;
+        }
         final content = jsonDecode(
           await File(p.join(book.path, path)).readAsString(),
         );
-        final parts = path.split('/');
-        if (parts.length != 3 ||
-            !chapters.contains(p.basenameWithoutExtension(path)))
-          continue;
-        if (parts[1] == '原文') {
-          final blocks = content is List
-              ? content
-              : content is Map
-              ? content['blocks']
-              : null;
-          if (blocks is! List || blocks.isEmpty) _invalid('原文章节格式无效');
-        } else if (summary.editions.contains(parts[1]) &&
+        if (isChapter &&
+            summary.editions.contains(parts[1]) &&
             (content is! Map ||
                 content.values.any((value) => value is! String))) {
           _invalid('译文章节格式无效');
         }
       } on FormatException {
         _invalid('书稿 JSON 格式无效');
+      } on TypeError {
+        _invalid('书稿章节格式无效');
       }
     }
   }

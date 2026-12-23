@@ -26,7 +26,10 @@ def digest(blob):
     return hashlib.sha256(blob).hexdigest()
 
 
-FAULTS = ("none", "manifest-hash", "file-hash", "file-size", "empty-path", "missing-file")
+FAULTS = (
+    "none", "manifest-hash", "file-hash", "file-size", "empty-path",
+    "missing-file", "empty-original", "invalid-heading-level",
+)
 SHARED = "同一本书"
 OTHER = "未选择的书"
 
@@ -48,6 +51,12 @@ def build_sources(revision=1, fault="none"):
                     "数据/原文/C001.json": encode([{"id": block, "kind": "paragraph", "text": f"Original {marker}"}]),
                     "数据/V1/C001.json": encode({block: f"中译 {marker}"}),
                     "数据/JA/C001.json": encode({block: f"日本語 {marker}"})}
+            if selected and fault == "empty-original":
+                data["数据/原文/C001.json"] = encode([None])
+            if selected and fault == "invalid-heading-level":
+                data["数据/原文/C001.json"] = encode([
+                    {"id": block, "kind": "heading", "level": "not a number", "text": "Invalid heading"}
+                ])
             files = [{"path": path, "bytes": len(blob), "sha256": digest(blob)} for path, blob in data.items()]
             entry = files[-1]
             if selected:

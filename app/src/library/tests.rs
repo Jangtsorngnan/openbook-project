@@ -13,15 +13,22 @@ struct Remote {
 
 impl Remote {
     fn publish(&self, source: &str, text: &str, broken: bool) {
+        self.publish_chapter(
+            source,
+            text,
+            broken,
+            json!([{"id":"p01","kind":"paragraph","text":"Original"}]),
+        );
+    }
+
+    fn publish_chapter(&self, source: &str, text: &str, broken: bool, original: Value) {
         let mut files = self.content.lock().unwrap();
         let mut books = Vec::new();
         for id in ["shared", "other"] {
             let book = "同名书".to_string() + if id == "other" { "二" } else { "" };
             let mut specs = Vec::new();
             let mut size = 0;
-            let original =
-                serde_json::to_vec(&json!([{"id":"p01","kind":"paragraph","text":"Original"}]))
-                    .unwrap();
+            let original = serde_json::to_vec(&original).unwrap();
             let translation = serde_json::to_vec(&json!({"p01":text})).unwrap();
             let project = serde_json::to_vec(&json!({"title":book,"author":"Author","edition":"V1","source_language":"en","target_language":"zh"})).unwrap();
             for (path, bytes) in [
@@ -151,6 +158,9 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
         embedder: None,
         vector_readonly: true,
     });
+    atomic_write_json(&state.data_dir.join("library-sources.json"), &json!([
+        {"name":"登记的社区来源","url":"https://library.example/curated/catalog.json","kind":"community"}
+    ])).unwrap();
     let mut library = Library::new(&state.data_dir);
     library.fixture = Some(fixture);
     Arc::get_mut(&mut state).unwrap().library = Some(library);
@@ -165,6 +175,18 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
     let mut ids = Vec::new();
     for (name, kind) in [("A", "community"), ("B", "custom")] {
         let source = api.post("/api/libraries", json!({"name":name,"url":format!("https://library.example/{name}/catalog.json"),"kind":kind}), StatusCode::OK).await;
+        let registered = api.get("/api/libraries").await;
+        let listed_sources = registered["sources"].as_array().unwrap();
+        assert!(
+            listed_sources
+                .iter()
+                .any(|entry| entry["id"] == source["id"] && entry["kind"] == "custom")
+        );
+        assert!(
+            listed_sources
+                .iter()
+                .any(|entry| entry["name"] == "登记的社区来源" && entry["kind"] == "community")
+        );
         let prefix = format!("/api/libraries/{}", source["id"].as_str().unwrap());
         api.post(&format!("{prefix}/catalog"), Value::Null, StatusCode::OK)
             .await;
@@ -233,6 +255,23 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
         remote.seen(),
         ["/A/同名书/manifest.json", "/A/同名书/数据/V1/C001.json"]
     );
+    for invalid in [
+        json!([null]),
+        json!([{"id":"p01","kind":"heading","level":"bad","text":"Broken"}]),
+    ] {
+        remote.publish_chapter("A", "损坏版", false, invalid);
+        api.post(&format!("{prefix}/catalog"), Value::Null, StatusCode::OK)
+            .await;
+        let next = api.get(&format!("{prefix}/catalog")).await;
+        api.post(
+            &format!("{prefix}/books/shared"),
+            json!({"revision":next["books"][0]["revision"]}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert!(api.get(&paths[0]).await.to_string().contains("新版"));
+        assert!(api.get(&paths[1]).await.to_string().contains('乙'));
+    }
     api.delete(&format!("{prefix}/catalog")).await;
     api.delete(prefix).await;
     let library = state.library.as_ref().unwrap();

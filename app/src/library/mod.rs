@@ -6,7 +6,8 @@ use crate::AppState;
 use crate::routes::{api_error_response, is_personal_request};
 use crate::store::{
     ApiError, BookMeta, BookSummary, atomic_write_bytes, atomic_write_json, canonical_inside,
-    chapter_paths, is_symlink, load_json, load_json_typed, local_meta, local_summary, raw_blocks,
+    chapter_paths, is_symlink, legacy_rows, load_json, load_json_typed, local_meta, local_summary,
+    raw_blocks,
 };
 use axum::Json;
 use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
@@ -66,8 +67,13 @@ impl Source {
 pub struct SourceInput {
     name: String,
     url: String,
-    #[serde(default)]
-    kind: Option<SourceKind>,
+}
+
+#[derive(Deserialize)]
+struct ConfiguredSource {
+    #[serde(flatten)]
+    input: SourceInput,
+    kind: SourceKind,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -140,24 +146,27 @@ impl Library {
     fn sources(&self, registry: &Registry) -> Result<Vec<Source>, ApiError> {
         let official = Source::new("公版书库", OFFICIAL_URL, SourceKind::Official)?;
         let mut sources = vec![official];
-        let configured: Vec<SourceInput> =
+        let configured: Vec<ConfiguredSource> =
             read_default(&self.root.with_file_name("library-sources.json"))?;
         if configured.len() + registry.custom.len() >= MAX_SOURCES {
             return Err(ApiError::too_large("书库来源数量超限"));
         }
         for source in configured {
-            let kind = source
-                .kind
-                .filter(|kind| *kind != SourceKind::Custom)
-                .ok_or_else(|| ApiError::bad_request("配置的书库须为 official 或 community"))?;
-            let source = Source::new(&source.name, &source.url, kind)?;
+            if source.kind == SourceKind::Custom {
+                return Err(ApiError::bad_request(
+                    "配置的书库须为 official 或 community",
+                ));
+            }
+            let source = Source::new(&source.input.name, &source.input.url, source.kind)?;
             if !sources.iter().any(|entry| entry.id == source.id) {
                 sources.push(source);
             }
         }
         for source in &registry.custom {
             if !sources.iter().any(|entry| entry.id == source.id) {
-                sources.push(source.clone());
+                let mut local_source = source.clone();
+                local_source.kind = SourceKind::Custom;
+                sources.push(local_source);
             }
         }
         sources.retain(|source| !registry.hidden.contains(&source.id));
@@ -538,12 +547,26 @@ fn validate_book(book: &Path, manifest: &Manifest) -> Result<(), ApiError> {
         return Err(invalid());
     }
     let chapters: BTreeSet<_> = manifest.chapters.iter().map(String::as_str).collect();
+    let images = RwLock::default();
     for path in chapter_paths(book) {
+        let original = load_json(&path).map_err(|_| invalid())?;
         if !path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .is_some_and(|id| chapters.contains(id))
-            || raw_blocks(&load_json(&path).map_err(|_| invalid())?).is_empty()
+            || raw_blocks(&original).iter().any(|block| {
+                block
+                    .get("level")
+                    .is_some_and(|level| !level.is_null() && !level.is_number())
+            })
+            || !legacy_rows(&original, book, &images).iter().any(|row| {
+                row.kind != "gap"
+                    && (row.image.is_some()
+                        || row
+                            .text
+                            .as_deref()
+                            .is_some_and(|text| !text.trim().is_empty()))
+            })
         {
             return Err(invalid());
         }
@@ -624,11 +647,7 @@ pub async fn add_source(
         let library = enabled(&state, peer, &headers)?;
         let _operation = library.busy()?;
         let mut registry = library.registry()?;
-        let kind = input.kind.unwrap_or(SourceKind::Custom);
-        if kind == SourceKind::Official {
-            return Err(ApiError::forbidden("官方书库由部署配置指定"));
-        }
-        let source = Source::new(&input.name, &input.url, kind)?;
+        let source = Source::new(&input.name, &input.url, SourceKind::Custom)?;
         registry.hidden.remove(&source.id);
         if !library
             .sources(&registry)?

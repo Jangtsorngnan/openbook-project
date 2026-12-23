@@ -111,6 +111,8 @@ void main() {
       'file-size',
       'empty-path',
       'missing-file',
+      'empty-original',
+      'invalid-heading-level',
     ]) {
       await publish(2, fault);
       await expectLater(

@@ -164,8 +164,11 @@ function syncLanguageFilter(books){
 }
 function drawShelf(){
   const hasLocal=library.some(b=>b.local),hasSite=library.some(b=>!b.local);
-  if(shelf==='local'&&!hasLocal)shelf='site';else if(shelf==='site'&&!hasSite&&hasLocal)shelf='local';
-  $('#shelves').hidden=!hasLocal&&!hasSite;
+  const hasFavorites=Object.keys(favorites).length>0;
+  if(!hasLocal&&!hasSite&&hasFavorites)shelf='favorites';
+  else if(shelf==='local'&&!hasLocal)shelf='site';
+  else if(shelf==='site'&&!hasSite&&hasLocal)shelf='local';
+  $('#shelves').hidden=!hasLocal&&!hasSite&&!hasFavorites;
   for(const btn of $('#shelves').children){
     btn.hidden=btn.dataset.shelf==='local'?!hasLocal:btn.dataset.shelf==='site'?!hasSite:false;
     btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
@@ -233,7 +236,7 @@ function drawShelf(){
     controls.append(favorite);
     if(b.library_source)controls.append(el('small',b.library_source));
     if(b.unavailable)controls.append(el('small','副本暂不可用'));
-    if(libraryDownloadEnabled&&/^r[a-f0-9]{64}$/.test(b.id)){
+    if(libraryDownloadEnabled&&!b.unavailable&&/^r[a-f0-9]{64}$/.test(b.id)){
       const source=el('button','已下载','offline-book');
       source.type='button';
       source.onclick=()=>openLibrarySources(true);
