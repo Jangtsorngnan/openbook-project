@@ -236,7 +236,7 @@ async function route(){
         if(!$('#shelf').hidden)drawShelf();
       }).catch(()=>{});
     }
-    $('#account').textContent=admin?'退出管理':'管理员登录';
+    $('#account').textContent=admin?'退出管理':'登录';
     const [,kind,id,cid,jump]=requestedHash.split('/');
     const active=kind==='read' && library.find(b=>b.id===id);
     if(!active){

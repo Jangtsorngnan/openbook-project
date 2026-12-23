@@ -1,7 +1,7 @@
 name: openbook_mobile
 description: "OpenBook 跨平台本地双语阅读器（支持 Git 书库拉取、10 类标签、离线精确搜索、软件墨水屏模式及可选 BYOK AI 伴读与深度研究）"
 publish_to: 'none'
-version: 0.2.0-dev.14+14
+version: 0.2.0-dev.15+15
 
 environment:
   sdk: ^3.13.7

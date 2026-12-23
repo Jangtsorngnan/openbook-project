@@ -229,7 +229,7 @@ fn run_password_cmd(data_dir: &Path) -> Result<(), String> {
         p1
     };
     set_password(&account_path, &pwd)?;
-    println!("管理员密码已设置。打开书架，点右上角管理员登录。");
+    println!("管理员密码已设置。打开书架，点右上角登录。");
     Ok(())
 }
 
