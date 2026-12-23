@@ -67,6 +67,10 @@ class _ReaderScreenState extends State<ReaderScreen>
   bool _referenceOriginal = true;
   TextBlock? _referenceBlock;
   TextBlock? _aiSelectedBlock;
+  String _aiSelectedText = '';
+  bool _aiSelectedOriginal = false;
+  String? _pressedTextBlockId;
+  bool _pressedTextOriginal = false;
   double _split = .42;
   double _mobileAiFraction = .48;
   bool _foreground = true;
@@ -309,7 +313,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     _saveTimer?.cancel();
     setState(() {
       _referenceBlock = null;
-      _aiSelectedBlock = null;
+      _clearAiSelection();
       _pendingAnchor = null;
       _pendingRevealBlockId = null;
       _chapterId = chapterId;
@@ -334,7 +338,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     _rememberReaderAnchor();
     setState(() {
       _referenceBlock = null;
-      _aiSelectedBlock = null;
+      _clearAiSelection();
       _edition = edition;
       _pendingRevealBlockId = null;
       _loadTocAndChapter(saveProgress: false);
@@ -555,13 +559,60 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
   }
 
-  void _openTools({bool ai = false, TextBlock? selectedBlock}) {
+  void _clearAiSelection() {
+    _aiSelectedBlock = null;
+    _aiSelectedText = '';
+    _aiSelectedOriginal = false;
+    _pressedTextBlockId = null;
+  }
+
+  bool _displayingOriginal(TextBlock block) {
+    final mode = widget.controller.settings.readingMode;
+    final flipped = _flippedBlockIds.contains(block.id);
+    return !block.hasTranslation ||
+        (mode == ReadingMode.original
+            ? !flipped
+            : mode == ReadingMode.translation && flipped);
+  }
+
+  bool get _canSelectAiText =>
+      widget.controller.aiConfig.enabled &&
+      _toolsVisible &&
+      _aiOpen &&
+      !_usePaginatedMode;
+
+  void _trackAiSelection(
+    TextBlock block, {
+    required bool original,
+    String text = '',
+  }) {
+    if (!_canSelectAiText || !_chapter.blocks.contains(block)) return;
+    if (_aiSelectedBlock == block &&
+        _aiSelectedText == text &&
+        _aiSelectedOriginal == original) {
+      return;
+    }
+    setState(() {
+      _aiSelectedBlock = block;
+      _aiSelectedText = text;
+      _aiSelectedOriginal = original;
+      _referenceBlock = block;
+    });
+  }
+
+  void _openTools({
+    bool ai = false,
+    TextBlock? selectedBlock,
+    String? selectedText,
+    bool? selectedOriginal,
+  }) {
     if (ai && !widget.controller.aiConfig.enabled) return;
     if (!_wideReader && !ai) {
       unawaited(_showReferenceSheet(selectedBlock));
       return;
     }
     final visible = _visibleReferenceBlock();
+    final wasAiVisible = _toolsVisible && _aiOpen;
     _rememberReaderOffset();
     setState(() {
       _toolsOpen = true;
@@ -569,6 +620,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       if (!ai || widget.controller.settings.referenceEnabled) {
         _referenceExpanded = true;
       }
+      if (ai && !wasAiVisible && selectedBlock == null) _clearAiSelection();
       _aiOpen = ai || _aiOpen;
       if (selectedBlock != null && selectedBlock.kind != BlockKind.figure) {
         _referenceBlock = selectedBlock;
@@ -577,6 +629,9 @@ class _ReaderScreenState extends State<ReaderScreen>
       }
       if (ai && selectedBlock != null) {
         _aiSelectedBlock = selectedBlock;
+        _aiSelectedText = selectedText ?? '';
+        _aiSelectedOriginal =
+            selectedOriginal ?? _displayingOriginal(selectedBlock);
         if (!_wideReader) _pendingRevealBlockId = selectedBlock.id;
       }
     });
@@ -589,7 +644,10 @@ class _ReaderScreenState extends State<ReaderScreen>
     // offset at the chapter end, but the same reading position stays visible.
     FocusScope.of(context).unfocus();
     _rememberReaderOffset();
-    setState(() => _toolsOpen = false);
+    setState(() {
+      _toolsOpen = false;
+      _clearAiSelection();
+    });
     _syncVolumeKeyChannel();
   }
 
@@ -705,11 +763,20 @@ class _ReaderScreenState extends State<ReaderScreen>
       currentBook: widget.book,
       currentChapterId: _chapterId,
       initialSelectedBlock: _aiSelectedBlock,
+      initialSelectedText: _aiSelectedText,
+      initialSelectedOriginal: _aiSelectedOriginal,
+      currentEdition: _edition,
+      onClearContext: () => setState(() {
+        _clearAiSelection();
+      }),
       embedded: true,
       onCollapse: () {
         if (wide) {
           FocusScope.of(context).unfocus();
-          setState(() => _aiOpen = false);
+          setState(() {
+            _aiOpen = false;
+            _clearAiSelection();
+          });
         } else {
           _closeTools();
         }
@@ -909,7 +976,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       setState(() {
         _chapterId = nextChapter;
         _referenceBlock = null;
-        _aiSelectedBlock = null;
+        _clearAiSelection();
         _pendingAnchor = null;
         _pendingRevealBlockId = null;
         _highlightedBlockId = target.blockId;
@@ -945,6 +1012,9 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   Future<void> _showBlockActionSheet(TextBlock block) async {
+    final original = _pressedTextBlockId == block.id
+        ? _pressedTextOriginal
+        : _displayingOriginal(block);
     final eink = widget.controller.settings.einkMode;
     final palette = OpenBookPalette.resolve(context, einkMode: eink);
     _settingsOpen = true;
@@ -979,7 +1049,11 @@ class _ReaderScreenState extends State<ReaderScreen>
                 ),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  _openTools(ai: true, selectedBlock: block);
+                  _openTools(
+                    ai: true,
+                    selectedBlock: block,
+                    selectedOriginal: original,
+                  );
                 },
               ),
             ListTile(
@@ -1551,15 +1625,19 @@ class _ReaderScreenState extends State<ReaderScreen>
                 block.kind != BlockKind.figure
             ? () => setState(() => _referenceBlock = block)
             : null,
-        onLongPress: () =>
-            (widget.controller.aiConfig.enabled || settings.referenceEnabled)
-            ? _showBlockActionSheet(block)
-            : _copyBilingualBlock(block),
+        onLongPress: _canSelectAiText && block.kind != BlockKind.figure
+            ? null
+            : () =>
+                  (widget.controller.aiConfig.enabled ||
+                      settings.referenceEnabled)
+                  ? _showBlockActionSheet(block)
+                  : _copyBilingualBlock(block),
         // Paginated e-ink must turn on the first tap; a nested double-tap
         // recognizer wins the gesture arena and delays/drops that turn.
         // The inline translation/original tag still switches individual blocks.
         onDoubleTap:
             !_usePaginatedMode &&
+                !_canSelectAiText &&
                 block.hasTranslation &&
                 settings.readingMode != ReadingMode.bilingual
             ? () {
@@ -1649,6 +1727,96 @@ class _ReaderScreenState extends State<ReaderScreen>
     );
   }
 
+  Widget _readerText(
+    TextBlock block,
+    String text,
+    TextStyle style, {
+    required bool original,
+  }) {
+    if (!_canSelectAiText) {
+      final child = Text(text, style: style);
+      if (!widget.controller.aiConfig.enabled) return child;
+      // Record which half of a bilingual block receives the long press without
+      // stealing e-ink paging, ordinary taps, or the existing block menu.
+      return Listener(
+        onPointerDown: (_) {
+          _pressedTextBlockId = block.id;
+          _pressedTextOriginal = original;
+        },
+        child: child,
+      );
+    }
+    String selected(TextSelection selection) {
+      if (selection.isCollapsed ||
+          selection.start < 0 ||
+          selection.end > text.length) {
+        return '';
+      }
+      return selection.textInside(text);
+    }
+
+    return SelectableText(
+      text,
+      key: Key(
+        'reader_select_${block.id}_${original ? "original" : "translation"}',
+      ),
+      style: style,
+      onTap: () => _trackAiSelection(block, original: original),
+      onSelectionChanged: (selection, cause) {
+        // Don't erase the last selection when the chat field takes focus.
+        final value = selected(selection);
+        if (value.isNotEmpty) {
+          _trackAiSelection(block, original: original, text: value);
+        }
+      },
+      contextMenuBuilder: (context, editable) {
+        final current = selected(editable.textEditingValue.selection);
+        void close() {
+          editable.hideToolbar();
+        }
+
+        return AdaptiveTextSelectionToolbar(
+          anchors: editable.contextMenuAnchors,
+          children: [
+            TextButton(
+              key: const Key('block_ask_ai_action'),
+              onPressed: () {
+                close();
+                _openTools(
+                  ai: true,
+                  selectedBlock: block,
+                  selectedText: current,
+                  selectedOriginal: original,
+                );
+              },
+              child: const Text('问 AI'),
+            ),
+            TextButton(
+              key: const Key('block_reference_action'),
+              onPressed: () {
+                close();
+                _openTools(selectedBlock: block);
+              },
+              child: const Text('参照'),
+            ),
+            TextButton(
+              key: const Key('block_copy_action'),
+              onPressed: () {
+                close();
+                _copyBilingualBlock(block);
+              },
+              child: const Text('复制双语'),
+            ),
+            ...AdaptiveTextSelectionToolbar.getAdaptiveButtons(
+              context,
+              editable.contextMenuButtonItems,
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildTextBlock({
     required TextBlock block,
     required AppSettings settings,
@@ -1698,7 +1866,14 @@ class _ReaderScreenState extends State<ReaderScreen>
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Expanded(child: Text(text, style: primaryStyle)),
+              Expanded(
+                child: _readerText(
+                  block,
+                  text,
+                  primaryStyle,
+                  original: isFlipped || !block.hasTranslation,
+                ),
+              ),
               if (block.hasTranslation && !isHeading)
                 _InlineFlipTag(
                   label: isFlipped ? '译' : '原',
@@ -1722,7 +1897,14 @@ class _ReaderScreenState extends State<ReaderScreen>
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Expanded(child: Text(text, style: primaryStyle)),
+              Expanded(
+                child: _readerText(
+                  block,
+                  text,
+                  primaryStyle,
+                  original: !isFlipped || !block.hasTranslation,
+                ),
+              ),
               if (block.hasTranslation && !isHeading)
                 _InlineFlipTag(
                   label: isFlipped ? '原' : '译',
@@ -1743,7 +1925,12 @@ class _ReaderScreenState extends State<ReaderScreen>
       case ReadingMode.bilingual:
         if (!block.hasTranslation || block.translatedText == block.sourceText) {
           return wrapHeadingRule(
-            Text(block.displayTranslation, style: primaryStyle),
+            _readerText(
+              block,
+              block.displayTranslation,
+              primaryStyle,
+              original: !block.hasTranslation,
+            ),
           );
         }
         if (sideBySide) {
@@ -1752,10 +1939,22 @@ class _ReaderScreenState extends State<ReaderScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Expanded(
-                  child: Text(block.displayTranslation, style: primaryStyle),
+                  child: _readerText(
+                    block,
+                    block.displayTranslation,
+                    primaryStyle,
+                    original: false,
+                  ),
                 ),
                 const SizedBox(width: 20),
-                Expanded(child: Text(block.sourceText, style: secondaryStyle)),
+                Expanded(
+                  child: _readerText(
+                    block,
+                    block.sourceText,
+                    secondaryStyle,
+                    original: true,
+                  ),
+                ),
               ],
             ),
           );
@@ -1764,7 +1963,12 @@ class _ReaderScreenState extends State<ReaderScreen>
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(block.displayTranslation, style: primaryStyle),
+              _readerText(
+                block,
+                block.displayTranslation,
+                primaryStyle,
+                original: false,
+              ),
               const SizedBox(height: 5),
               Container(
                 padding: EdgeInsets.only(left: eink ? 8 : 0),
@@ -1775,7 +1979,12 @@ class _ReaderScreenState extends State<ReaderScreen>
                         ),
                       )
                     : null,
-                child: Text(block.sourceText, style: secondaryStyle),
+                child: _readerText(
+                  block,
+                  block.sourceText,
+                  secondaryStyle,
+                  original: true,
+                ),
               ),
             ],
           ),
@@ -2134,6 +2343,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                               if (!enabled) {
                                 setState(() {
                                   _aiOpen = false;
+                                  _clearAiSelection();
                                   if (!_referenceExpanded || !_wideReader) {
                                     _toolsOpen = false;
                                   }

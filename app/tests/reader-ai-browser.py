@@ -157,8 +157,7 @@ def exercise(binary, automation, root):
                     # Explicit selection can be pinned without sending any request.
                     wrap.evaluate('e=>e.scrollTop=0')
                     page.locator('#content p').first.evaluate('e=>{const r=document.createRange();r.selectNodeContents(e);getSelection().removeAllRanges();getSelection().addRange(r)}')
-                    expect(page.locator('#selection-ask-ai')).to_be_visible()
-                    page.locator('#selection-ask-ai').click()
+                    expect(page.locator('#selection-ask-ai')).to_be_hidden()
                     expect(page.locator('#aiContextStrip')).to_contain_text('移除引用')
                     page.locator('#aiContextStrip button').click()
                     page.evaluate('getSelection().removeAllRanges()')
@@ -166,12 +165,17 @@ def exercise(binary, automation, root):
                     page.locator('#aiClose').click()
                     expect(page.locator('#panel')).to_be_hidden()
                     assert abs(scroll()-close_at)<=1,(scroll(),close_at)
-                    page.locator('#auxToggle').click()
+                    page.locator('#content p').first.evaluate('e=>{const r=document.createRange();r.selectNodeContents(e);getSelection().removeAllRanges();getSelection().addRange(r)}')
+                    expect(page.locator('#selection-ask-ai')).to_be_visible()
+                    page.locator('#selection-ask-ai').click()
                     assert_mobile_split()
+                    expect(page.locator('#aiContextStrip')).to_contain_text('移除引用')
                     # Actual chapter navigation still works with the split open.
                     page.locator('#chapter-nav .next').click()
                     expect(page.locator('#content p').first).to_contain_text('C002')
                     assert_mobile_split()
+                    expect(page.locator('#aiContextStrip')).to_contain_text('C002')
+                    expect(page.locator('#aiContextStrip')).not_to_contain_text('移除引用')
                     page.locator('#chapter-nav .prev').click()
                     expect(page.locator('#content p').first).to_contain_text('C001')
                     assert_mobile_split()
@@ -184,6 +188,89 @@ def exercise(binary, automation, root):
                 page.locator('#aiApiKey').fill('synthetic-not-a-real-secret')
                 page.locator('#aiSaveBtn').click()
                 assert 'synthetic-not-a-real-secret' not in page.evaluate('JSON.stringify(localStorage)')
+                for key in ('Selection','Paragraph','Reference'):
+                    expect(page.locator('#aiContext'+key)).to_be_checked()
+                if os.getenv('OPENBOOK_SCREENSHOTS') and width != 320:
+                    dest=Path(os.environ['OPENBOOK_SCREENSHOTS']);dest.mkdir(parents=True,exist_ok=True)
+                    page.locator('#aiSettingsForm').evaluate('e=>e.scrollTop=0')
+                    page.screenshot(path=dest/f'web-ai-settings-{width}.png')
+                if width != 320:
+                    # Browser fetch mocked locally; Rust integration test separately
+                    # asserts the actual provider wire payload. No real model request.
+                    received=[]
+                    def answer(route):
+                        received.append(route.request.post_data_json)
+                        route.fulfill(status=200,json={'answer':'本地模拟回答','citations':[]})
+                    page.route('**/api/ai/chat',answer)
+                    page.on('dialog',lambda dialog: dialog.accept())
+                    def tab(name):
+                        page.locator('#aiTools summary').click()
+                        page.locator('[data-ai-tab='+name+']').click()
+                    def select_partial(selector,index=0):
+                        row=page.locator(selector).nth(index)
+                        row.scroll_into_view_if_needed()
+                        selected=row.evaluate('''e=>{
+                          const node=document.createTreeWalker(e,NodeFilter.SHOW_TEXT).nextNode();
+                          const r=document.createRange();r.setStart(node,0);r.setEnd(node,Math.min(7,node.length));
+                          const sel=getSelection();sel.removeAllRanges();sel.addRange(r);return sel.toString();
+                        }''')
+                        expect(page.locator('#aiContextStrip')).to_contain_text('移除引用')
+                        return selected
+                    def send():
+                        prior=len(received)
+                        page.locator('#aiPrompt').fill('验证读取范围')
+                        page.evaluate('getSelection().removeAllRanges()')
+                        page.locator('#aiSendBtn').click()
+                        expect(page.locator('#aiMessages')).to_contain_text('本地模拟回答')
+                        page.wait_for_function('()=>!document.querySelector("#aiSendBtn").disabled')
+                        assert len(received)==prior+1
+                        return received[-1]['context']
+                    tab('chat')
+                    choose_view(page,'parallel')
+                    page.locator('#reader-wrap').evaluate('e=>e.scrollTop=0')
+                    partial=select_partial('#content .side-translation')
+                    assert len(received)==0
+                    if os.getenv('OPENBOOK_SCREENSHOTS'):
+                        page.screenshot(path=dest/f'web-ai-selection-{width}.png')
+                    result=send()
+                    assert result['selection']==partial and result['selection_language']=='translation',result
+                    assert result['blocks'][0]['block_id']=='C001-P001' and result['blocks'][0]['edition']=='V1',result
+                    assert result['blocks'][0]['paragraph'].startswith('C001 原始译文') and 'Read this paragraph 1.' in result['blocks'][0]['reference'],result
+                    # New selection replaces old capture; exact source and translated reference reverse.
+                    partial2=select_partial('#content .side-source',1)
+                    result=send()
+                    assert result['selection']==partial2 and result['selection_language']=='original',result
+                    assert result['blocks'][0]['block_id']=='C001-P002',result
+                    assert 'Read this paragraph 2.' in result['blocks'][0]['paragraph'] and result['blocks'][0]['reference'].startswith('C001 原始译文'),result
+                    # Clicking another paragraph explicitly clears the old exact selection.
+                    page.locator('#content .side-translation').nth(2).click()
+                    expect(page.locator('#aiContextStrip')).not_to_contain_text('移除引用')
+                    result=send()
+                    assert 'selection' not in result and result['blocks'][0]['block_id']=='C001-P003',result
+                    # Select the next exact quote for independent checkbox checks.
+                    select_partial('#content .side-source',1)
+                    # All eight preference combinations: all-on already tested.
+                    from itertools import product
+                    for choices in product((True,False),repeat=3):
+                        if all(choices):continue
+                        tab('settings')
+                        for key,on in zip(('Selection','Paragraph','Reference'),choices):
+                            page.locator('#aiContext'+key).set_checked(on)
+                        tab('chat')
+                        result=send()
+                        for field,on in zip(('selection','paragraph','reference'),choices):
+                            present=field in (result if field=='selection' else result['blocks'][0])
+                            assert present==on,(choices,field,result)
+                    assert 'synthetic-not-a-real-secret' not in page.evaluate('JSON.stringify(localStorage)')
+                    saved=page.evaluate('JSON.parse(localStorage.getItem("obl.ai.config.v1"))')
+                    assert all(saved['context_'+k] is False for k in ('selection','paragraph','reference'))
+                    tab('settings')
+                    for key in ('Selection','Paragraph','Reference'):
+                        page.locator('#aiContext'+key).check()
+                    tab('chat')
+                    if width>900:choose_view(page,'desk')
+                    else:choose_view(page,'pure')
+                    assert len(received)==10
                 page.locator('#aiClose').click()
                 expect(drawer).to_be_hidden()
                 if width>900:
@@ -207,7 +294,7 @@ def exercise(binary, automation, root):
                     expect(page.locator('#auxToggle')).to_be_hidden()
                 expect(drawer).to_be_hidden()
                 expect(page.locator('#aiToggleReader')).to_be_hidden()
-                assert not external,external
+                assert len(external)==(10 if width!=320 else 0),external
                 assert not errors,errors
                 assert page.locator('body').evaluate('e=>e.scrollWidth<=e.clientWidth')
                 context.close()
