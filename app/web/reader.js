@@ -747,6 +747,7 @@ const Reader=(() => {
     $('#exportWord').onclick=()=>{
       wordSession++;
       wordBusy(false);
+      $('#word-dedication').checked=true;
       $('#word-dialog').showModal();
     };
     $('#word-translation').onclick=()=>exportWord(false);
@@ -829,11 +830,12 @@ const Reader=(() => {
 
   let wordSession=0;
   function wordBusy(busy){
-    $('#word-translation').disabled=$('#word-parallel').disabled=busy;
+    $('#word-translation').disabled=$('#word-parallel').disabled=$('#word-dedication').disabled=busy;
     if(!busy)$('#word-progress').textContent='';
   }
   async function exportWord(bilingual){
     const dialog=$('#word-dialog'),progress=$('#word-progress'),book=state.book,series=draftKey();
+    const dedication=$('#word-dedication').checked;
     const session=wordSession,isOpen=()=>session===wordSession&&dialog.open;
     const check=()=>{
       if(!isOpen()||book!==state.book||series!==draftKey())throw Error('已取消');
@@ -874,7 +876,7 @@ const Reader=(() => {
         }
         return wordImage(blob);
       };
-      const {blob,missing}=await makeWord({title:book.name,author:book.author,chapters,bilingual,image});
+      const {blob,missing}=await makeWord({title:book.name,author:book.author,chapters,bilingual,image,dedication});
       check();
       if(missing&&!confirm(missing+' 处缺译，将保留原文。继续导出？'))return;
       const a=document.createElement('a');

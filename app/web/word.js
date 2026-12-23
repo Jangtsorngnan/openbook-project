@@ -47,7 +47,7 @@ function picture(id,img){
   const x=Math.round(k*img.width),y=Math.round(k*img.height);
   return p('<w:r><w:drawing><wp:inline><wp:extent cx="'+x+'" cy="'+y+'"/><wp:docPr id="'+id+'" name="Image '+id+'"/><a:graphic><a:graphicData uri="'+ns+'drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="'+id+'" name="Image"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="img'+id+'"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="'+x+'" cy="'+y+'"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>',center);
 }
-export async function makeWord({title,author,chapters,bilingual,image}){
+export async function makeWord({title,author,chapters,bilingual,image,dedication=true}){
   const files=new Map(),notes=new Map(),used=new Set(),body=[],toc=[],foot=[],links=[];
   let sections=0,pics=0,missing=0;
   for(const ch of chapters)for(const b of ch.blocks)if(b.kind==='note')notes.set(b.id,b);
@@ -103,7 +103,7 @@ export async function makeWord({title,author,chapters,bilingual,image}){
     body.push(p(run(b.translated||b.text,18)));
   }
   const cover=p(run(title,44,'黑体','000000','<w:b/>'),spacing(1800)+center)+p(run(author,28),spacing(720)+center)+
-    p(run('献给互联网的广大朋友们',19,'宋体','888888'),'<w:framePr w:hAnchor="margin" w:vAnchor="margin" w:xAlign="center" w:yAlign="bottom" w:w="6120"/>'+center)+p('',section(false));
+    (dedication===false?'':p(run('献给互联网的广大朋友们\nTo all our friends on the Internet.',19,'宋体','888888'),'<w:framePr w:hAnchor="margin" w:vAnchor="margin" w:xAlign="center" w:yAlign="bottom" w:w="6120"/>'+center))+p('',section(false));
   const contents=toc.length?p(run('目录',36,'黑体'),spacing(0,240))+'<w:sdt><w:sdtPr/><w:sdtContent>'+
     p('<w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\o "1-1" \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>')+
     toc.join('')+p('<w:r><w:fldChar w:fldCharType="end"/></w:r>')+'</w:sdtContent></w:sdt>'+p('',section(false)):'';

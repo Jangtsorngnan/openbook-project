@@ -8,13 +8,15 @@
   · <a href="https://github.com/Jangtsorngnan/openbook-project/archive/refs/heads/main.zip">源码</a>
 </p>
 
-源于我的外文阅读经验。我设计了翻译 Skill 和双语校订流程，借助 AI Agent 与 ChatGPT 落地。支持纯读、对照、校订和可选 AI 伴读。
+源于我的外文阅读经验。我设计了翻译 Skill，借助 AI Agent 与 ChatGPT 实现：打开即可读，随时对照原文、校订译文。
 
-<p align="center"><img src="docs/screenshots/bookshelf.png" width="840" alt="公版书库，两本书的封面与书名"></p>
+<p align="center"><img src="docs/screenshots/bookshelf.png" width="80%" alt="真实公版书架，封面、书名、作者与原译语言"></p>
 <details>
-<summary>工作台与手机阅读预览</summary>
-<p align="center"><img src="docs/screenshots/workbench.png" width="1080" alt="原文和译文校订工作台"></p>
-<p align="center"><img src="docs/screenshots/mobile-reading.png" width="320" alt="手机网页端纯读模式"></p>
+<summary>更多展示</summary>
+<p align="center"><img src="docs/screenshots/workbench.png" width="80%" alt="划选译文词句，右侧近似定位对应原文"></p>
+<p align="center">选中文字，定位原文。</p>
+<p align="center"><img src="docs/screenshots/mobile-reading.png" width="32%" alt="手机网页端纯读模式"><img src="docs/screenshots/word-cover.png" width="32%" alt="真实公版书《克苏鲁的呼唤》的 Word 扉页"></p>
+<p align="center">手机阅读 · Word 成书</p>
 </details>
 
 ## 开始使用
@@ -25,9 +27,9 @@
 
 [公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [进度](TODO.md)
 
-当前开发版：0.2.1-dev.1 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
+当前开发版：0.2.1-dev.2 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
 
-项目代码及技术文档：[MITNC-1.0](LICENSE)（适用排除条款见协议）；此前 [MIT](LICENSE-MIT) 授权不变。书稿、素材、第三方代码各遵原许可。
+项目许可：[MITNC-1.0](LICENSE)。
 
 <p align="center">
   <a href="https://github.com/Jangtsorngnan"><img src="docs/owner-profile.svg" width="136" alt="Jangtsorngnan"></a>

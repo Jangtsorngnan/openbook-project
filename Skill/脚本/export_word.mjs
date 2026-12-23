@@ -1,12 +1,12 @@
-// Node 22.12+. No npm packages. Usage: node export_word.mjs BOOK V3 OUT.docx [--parallel]
+// Node 22.12+. No npm packages. Usage: node export_word.mjs BOOK V3 OUT.docx [--parallel] [--no-dedication]
 import {readFile,writeFile,realpath,readdir} from 'node:fs/promises';
 import {join,relative,resolve,isAbsolute} from 'node:path';
 import {makeWord} from '../../app/web/word.js';
 
 async function main(){
-  const [book,edition,out,mode]=process.argv.slice(2);
-  if(!out?.toLowerCase().endsWith('.docx')||!/^[-\p{L}\p{N}_][-. \p{L}\p{N}_]*$/u.test(edition)||mode&&mode!=='--parallel')
-    throw Error('node export_word.mjs 书目录 V3 输出.docx [--parallel]');
+  const [book,edition,out,...flags]=process.argv.slice(2);
+  if(!out?.toLowerCase().endsWith('.docx')||!/^[-\p{L}\p{N}_][-. \p{L}\p{N}_]*$/u.test(edition)||flags.some(flag=>!['--parallel','--no-dedication'].includes(flag)))
+    throw Error('node export_word.mjs 书目录 V3 输出.docx [--parallel] [--no-dedication]');
   const root=await realpath(book),data=join(root,'数据');
   async function inside(base,file){
     const path=await realpath(file),rel=relative(base,path);
@@ -38,7 +38,7 @@ async function main(){
     }
     throw Error('请用 PNG、JPEG 或工作台导出 '+b.id);
   }
-  const result=await makeWord({...info,chapters,image,bilingual:mode==='--parallel'});
+  const result=await makeWord({...info,chapters,image,bilingual:flags.includes('--parallel'),dedication:!flags.includes('--no-dedication')});
   if(result.missing)throw Error(result.missing+' 处缺译，未写入成品');
   await writeFile(out,new Uint8Array(await result.blob.arrayBuffer()),{flag:'wx'});
 }
