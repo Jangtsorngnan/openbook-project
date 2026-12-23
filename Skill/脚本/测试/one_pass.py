@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 S = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(S))
+from batches import DEFAULT_BATCH_TOKENS, chunks, estimate_tokens, tasks
 from init_book import initialize
 from library import atomic, dump
 
@@ -39,6 +40,34 @@ class OnePass(unittest.TestCase):
         self.assertEqual(keys, [["0"], ["1"], ["2"], ["3", "4"]])
         with self.assertRaises(SystemExit):
             self.cli("batches.py", "prepare", self.book, "--version", "V1", "--chars", 4, "--words", 4)
+
+    def test_default_budget_and_indivisible_source(self):
+        texts = ["短文。"] * 29 + ["plain English text", "日本語", "𠮷🙂漢字" * 1000, "終"]
+        rows = [dict(id=str(i), kind="paragraph", location="p1", text=t) for i,t in enumerate(texts)]
+        atomic(self.book / "数据/原文/C001.json", dump(rows))
+        self.cli("batches.py", "prepare", self.book, "--version", "V1")
+        inputs = sorted((self.book / "数据/_工作/V1").glob("*/输入/*.json"))
+        generated = [json.loads(p.read_text()) for p in inputs]
+        self.assertEqual(DEFAULT_BATCH_TOKENS, 5000)
+        self.assertEqual([len(b["blocks"]) for b in generated], [31, 1, 1])
+        self.assertEqual([r["text"] for b in generated for r in b["blocks"]], texts)
+        self.assertGreater(estimate_tokens(texts[-2]), DEFAULT_BATCH_TOKENS)
+        self.assertEqual([len(b["keys"]) for b in tasks(self.book,"V1",size=24)], [24, 9])
+        self.assertEqual(generated[0]["context"]["after"][0]["text"], texts[-2])
+
+    def test_explicit_tokens_and_boundaries(self):
+        rows = [{"text":t} for t in ("hello", "你好", "日本語", "𠮷🙂")]
+        budget = sum(estimate_tokens(i["text"]) for i in rows[:2])
+        self.assertGreater(estimate_tokens("言葉"*10), estimate_tokens("hi"))
+        self.assertEqual(next(chunks(rows,tokens=budget)), rows[:2])
+        self.assertEqual(list(chunks(rows,tokens=1)), [[r] for r in rows])
+        self.cli("batches.py", "prepare", self.book, "--version", "V1", "--tokens", 1)
+        self.assertEqual(len(list((self.book/"数据/_工作/V1").glob("*/输入/*.json"))), 5)
+        for arg in ("--size", "--chars", "--words"):
+            with self.subTest(arg=arg), self.assertRaises(SystemExit):
+                self.cli("batches.py", "prepare", self.book, "--version", "V1", "--tokens", 2, arg, 1)
+        with self.assertRaises(ValueError):
+            list(tasks(self.book, "V1", tokens=0))
 
     def test_dry_run_and_unspecified_provider(self):
         request = Mock()

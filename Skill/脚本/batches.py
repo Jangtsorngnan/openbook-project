@@ -49,11 +49,35 @@ def validate(rows, mapping):
             raise ValueError(f"{b['id']} 脚注标记序列不一致")
 
 
-def chunks(items, size, words, chars=None):
+DEFAULT_BATCH_TOKENS = 5000
+
+
+def estimate_tokens(text):
+    """Rough source-text budget, not a provider tokenizer or billing counter."""
+    ascii_chars = len(text) if text.isascii() else len(text.encode("ascii", "ignore"))
+    other_bytes = len(text.encode("utf-8")) - ascii_chars if ascii_chars != len(text) else 0
+    # ~3 ASCII characters or ~2 non-ASCII UTF-8 bytes per token, rounded per block.
+    return (2 * ascii_chars + 3 * other_bytes + 5) // 6
+
+
+def batch_policy(size=None, words=None, chars=None, tokens=None):
+    supplied = [v for v in (size, words, chars, tokens) if v is not None]
+    if len(supplied) > 1 or any(v < 1 for v in supplied):
+        raise ValueError("请选择一种正数批次限制：块数、词数、字符数或估算 token 数")
+    if size is not None:
+        return size, lambda text: 1
+    if words is not None:
+        return words, lambda text: len(text.split())
+    if chars is not None:
+        return chars, len
+    return tokens or DEFAULT_BATCH_TOKENS, estimate_tokens
+
+
+def grouped(items, limit, measure):
     group, total = [], 0
     for item in items:
-        weight = len(item["text"]) if chars else len(item["text"].split()) if words else 1
-        if group and total + weight > (chars or words or size):
+        weight = measure(item["text"])
+        if group and total + weight > limit:
             yield group
             group, total = [], 0
         group.append(item)
@@ -62,11 +86,12 @@ def chunks(items, size, words, chars=None):
         yield group
 
 
-def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words=None, chars=None):
-    if size<1 or any(x is not None and x<1 for x in (words,chars)):
-        raise ValueError("批次大小须大于零")
-    if words is not None and chars is not None:
-        raise ValueError("词数与字符数限制请选择其一")
+def chunks(items, size=None, words=None, chars=None, tokens=None):
+    return grouped(items, *batch_policy(size, words, chars, tokens))
+
+
+def tasks(book, version, base=None, chapters=None, size=None, glossary=None, words=None, chars=None, tokens=None):
+    limit, measure = batch_policy(size, words, chars, tokens)
     out=version_dir(book,version)
     parents=previous(version,base,config(book))
     if parents==["source"]:
@@ -125,7 +150,7 @@ def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words
                     raise ValueError(f"{version}/{bid} 缺少底稿，请限定已译章节或明确底本")
                 item.update(base_version=match,base=choices[match][bid])
             pending.append(item)
-        for chunk in chunks(pending,size,words,chars):
+        for chunk in grouped(pending,limit,measure):
             start=positions[chunk[0]["id"]]
             stop=positions[chunk[-1]["id"]]+1
             before,after=items[max(0,start-2):start],items[stop:stop+2]
@@ -231,7 +256,8 @@ if __name__=="__main__":
     new.add_argument("--base",action="append",help="可重复指定，按顺序逐段回退")
     new.add_argument("--chapter",action="append")
     limit=new.add_mutually_exclusive_group()
-    limit.add_argument("--size",type=int,default=24,help="每批可译块数，默认 24")
+    limit.add_argument("--size",type=int,help="按可译块数分批，不估算 token")
+    limit.add_argument("--tokens",type=int,help=f"原文估算 token 数，默认 {DEFAULT_BATCH_TOKENS}；不拆段，不含上下文、术语及输出")
     limit.add_argument("--words",type=int,help="按原文空白分词估算每批词数，整段保留")
     limit.add_argument("--chars",type=int,help="按原文 Unicode 字符数分批（含标点与空白），整段保留")
     new.add_argument("--glossary",type=Path)
@@ -240,6 +266,6 @@ if __name__=="__main__":
     join.add_argument("folder",type=Path)
     a=parser.parse_args()
     if a.action=="prepare":
-        prepare(a.book.resolve(),a.version,base=a.base,chapters=a.chapter,size=a.size,glossary=a.glossary,words=a.words,chars=a.chars)
+        prepare(a.book.resolve(),a.version,base=a.base,chapters=a.chapter,size=a.size,glossary=a.glossary,words=a.words,chars=a.chars,tokens=a.tokens)
     else:
         merge(a.book.resolve(),a.folder)
