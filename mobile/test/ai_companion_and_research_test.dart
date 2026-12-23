@@ -655,7 +655,7 @@ void main() {
       expect(tester.getRect(lower).overlaps(tester.getRect(scroll)), isTrue);
       expect(position(), same(originalScroll));
 
-      // Existing Aa details remain persistent.
+      // Existing advanced settings remain persistent.
       await tester.tap(find.byKey(const Key('reader_settings_button')));
       await tester.pumpAndSettle();
       expect(controller.settings.advancedReadingOpen, isFalse);

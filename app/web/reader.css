@@ -401,7 +401,7 @@ body[data-spacing=tight]{--leading:1.62}body[data-spacing=loose]{--leading:2.25}
 #btn-toc{gap:6px;color:var(--green);font-size:14px}
 #tb-center{position:static;transform:none;margin-left:auto;gap:10px}
 
-#size{font:19px Georgia;color:var(--ink)}
+#size{display:grid;place-items:center;min-width:34px;min-height:34px;color:var(--green)}
  .layouts{position:static;padding:3px;gap:2px;border-radius:11px;background:#ebeee8}
 .layouts button{font-size:13px;color:#5a655d;padding:5px 19px}
 .layouts button[aria-pressed=true],.options button[aria-pressed=true]{background:#fffffb;box-shadow:0 1px 4px #25322914;color:var(--green);font-weight:600}
@@ -536,7 +536,7 @@ body[data-view=parallel] #blk-quick,body[data-view=pure] #blk-quick,body[data-vi
   :root{--top-h:56px}
   #topbar{padding:0}
 
-  #btn-toc{padding:7px}#size{padding:6px 4px;font-size:18px}
+  #btn-toc{padding:7px}#size{padding:6px 4px}
   #tb-center{margin-left:auto;gap:3px}
   #lang{gap:0;padding:0}
   #lang button{font-size:14px;line-height:34px;padding:0 8px;border-radius:0}

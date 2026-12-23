@@ -54,3 +54,12 @@ test('equal counts and clause partition guesses never produce a false exact mark
   const a='Through 1732 we waited.',b='直到 1732 年我们都在等。';
   assert.deepEqual(Array.from(scope.map(a,b,0,a.length,true).spans,s=>s.mode),['exact']);
 });
+
+test('reader settings has a labelled gear and preserves the existing dialog trigger',()=>{
+  const trigger=html.match(/<button[^>]*id="size"[^>]*>([\s\S]*?)<\/button>/)[0];
+  assert.match(trigger,/aria-label="阅读设置"/);
+  assert.match(trigger,/aria-haspopup="dialog"/);
+  assert.match(trigger,/<svg[\s\S]*<circle/);
+  assert.doesNotMatch(trigger,/>Aa</);
+  assert.match(src,/\$\('#size'\)\.onclick=\(\)=>\{[\s\S]*?\$\('#preferences'\)\.showModal\(\)/);
+});
