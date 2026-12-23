@@ -400,12 +400,25 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Git 书库同步与服务'), findsOneWidget);
-      expect(find.text('OpenBook 官方书库'), findsWidgets);
+      expect(find.text('OpenBook 公开示例书库'), findsWidgets);
       expect(
         find.textContaining('archive/refs/heads/main.zip'),
         findsOneWidget,
       );
       expect(find.byKey(const Key('sync_now_button')), findsOneWidget);
+      final remove = find.byKey(const Key('delete_repo_default-openbook-public-library'));
+      expect(remove, findsOneWidget);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(controller.repos, isEmpty);
+      expect(controller.activeRepo, isNull);
+      expect(find.text('暂无已保存书库源，可新增配置。'), findsOneWidget);
+      final urlField = tester.widget<TextField>(find.byKey(const Key('git_repo_url_input')));
+      expect(urlField.controller!.text, isEmpty);
+      expect(controller.books, isNotEmpty);
+      await tester.runAsync(() async {
+        expect(await LocalStorage(rootDir: tempRoot).loadRepos(), isEmpty);
+      });
     },
   );
 }

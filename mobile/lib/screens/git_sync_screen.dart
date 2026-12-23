@@ -33,11 +33,11 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   void initState() {
     super.initState();
     final active = widget.controller.activeRepo;
-    _editingRepoId = active.id;
-    _nameController = TextEditingController(text: active.name);
-    _urlController = TextEditingController(text: active.url);
-    _branchController = TextEditingController(text: active.branch);
-    _tokenController = TextEditingController(text: active.token);
+    _editingRepoId = active?.id ?? '';
+    _nameController = TextEditingController(text: active?.name ?? '自定义 Git 书库');
+    _urlController = TextEditingController(text: active?.url ?? '');
+    _branchController = TextEditingController(text: active?.branch ?? 'main');
+    _tokenController = TextEditingController(text: active?.token ?? '');
     _serverUrlController = TextEditingController(
       text: widget.controller.settings.semanticServerUrl,
     );
@@ -72,6 +72,25 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       _branchController.text = 'main';
       _tokenController.text = '';
     });
+  }
+
+  Future<void> _deleteSavedRepo(String repoId) async {
+    try {
+      await widget.controller.deleteRepo(repoId);
+      if (!mounted || widget.controller.repos.any((repo) => repo.id == repoId)) {
+        return;
+      }
+      if (_editingRepoId == repoId) {
+        final active = widget.controller.activeRepo;
+        if (active == null) {
+          _prepareNewRepo();
+        } else {
+          _loadRepoIntoForm(active);
+        }
+      }
+    } catch (_) {
+      if (mounted) _showToast('未能删除书库源，请重试');
+    }
   }
 
   GitRepoSource _buildSourceFromForm() {
@@ -206,7 +225,9 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                   label: const Text('新增书库源'),
                 ),
                 child: Column(
-                  children: ctrl.repos.map((repo) {
+                  children: ctrl.repos.isEmpty
+                      ? const [Text('暂无已保存书库源，可新增配置。')]
+                      : ctrl.repos.map((repo) {
                     final selected = repo.id == _editingRepoId;
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -283,16 +304,18 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                               ),
                           ],
                         ),
-                        trailing: ctrl.repos.length > 1
-                            ? IconButton(
-                                icon: Icon(
-                                  Icons.delete_outline,
-                                  size: 18,
-                                  color: palette.inkSecondary,
-                                ),
-                                onPressed: () => ctrl.deleteRepo(repo.id),
-                              )
-                            : null,
+                        trailing: IconButton(
+                          key: Key('delete_repo_${repo.id}'),
+                          tooltip: '删除书库源（不删除书籍）',
+                          icon: Icon(
+                            Icons.delete_outline,
+                            size: 18,
+                            color: palette.inkSecondary,
+                          ),
+                          onPressed: ctrl.isSyncing
+                              ? null
+                              : () => _deleteSavedRepo(repo.id),
+                        ),
                         ),
                       ),
                     );
@@ -310,7 +333,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                       controller: _nameController,
                       decoration: const InputDecoration(
                         labelText: '书库名称',
-                        hintText: '例如：OpenBook 官方书库',
+                        hintText: '例如：OpenBook 公开示例书库',
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -320,8 +343,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                       onChanged: (_) => setState(() {}),
                       decoration: const InputDecoration(
                         labelText: 'Git 仓库地址（支持 GitHub / Gitee / GitLab / ZIP）',
-                        hintText:
-                            'https://github.com/Jangtsorngnan/openbook-library',
+                        hintText: GitRepoSource.defaultRepoUrl,
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -346,7 +368,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                             controller: _tokenController,
                             obscureText: _obscureToken,
                             decoration: InputDecoration(
-                              labelText: 'Token（私有库可选）',
+                              labelText: 'Token（公开库留空）',
                               suffixIcon: IconButton(
                                 icon: Icon(
                                   _obscureToken

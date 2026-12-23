@@ -24,6 +24,8 @@ class LocalStorage {
   File get settingsFile => File(p.join(stateDir.path, 'settings.json'));
   File get progressFile => File(p.join(stateDir.path, 'progress.json'));
   File get reposFile => File(p.join(stateDir.path, 'repos.json'));
+  File get _repoPresetMigrationMarker =>
+      File(p.join(stateDir.path, '.repos_public_preset_v1'));
   File get _demoSeededMarker => File(p.join(stateDir.path, '.demo_seeded_v1'));
 
   static Future<LocalStorage> openDefault() async {
@@ -219,37 +221,79 @@ class LocalStorage {
 
   Future<List<GitRepoSource>> loadRepos() async {
     await ensureDirectories();
+    final migratedBefore = _repoPresetMigrationMarker.existsSync();
     if (!reposFile.existsSync()) {
+      if (migratedBefore) return <GitRepoSource>[];
       final defaults = <GitRepoSource>[GitRepoSource.defaultPreset()];
-      await saveRepos(defaults);
+      // Fresh installation: write the source list before the completion marker.
+      await _writeRepoList(defaults.map((repo) => repo.toJson()).toList());
+      await _markRepoPresetMigrated();
       return defaults;
     }
     try {
       final decoded = jsonDecode(await reposFile.readAsString());
       if (decoded is List) {
         final list = <GitRepoSource>[];
+        final originalMaps = <GitRepoSource, Map<String, dynamic>>{};
+        var valid = true;
         for (final item in decoded) {
           if (item is Map) {
-            list.add(
-              GitRepoSource.fromJson(
-                item.map((k, v) => MapEntry(k.toString(), v)),
-              ),
-            );
+            final original = item.map((k, v) => MapEntry(k.toString(), v));
+            final repo = GitRepoSource.fromJson(original);
+            list.add(repo);
+            originalMaps[repo] = original;
+          } else {
+            valid = false;
           }
         }
-        if (list.isNotEmpty) return list;
+        if (migratedBefore) return list;
+        // A saved empty catalog is intentional; only fresh installations
+        // receive an automatic default when there is no saved file.
+        final migrated = valid && list.isEmpty
+            ? list
+            : GitRepoSource.migrateSavedSources(list);
+        if (valid) {
+          try {
+            if (!identical(migrated, list)) {
+              final jsonList = migrated
+                  .map((repo) => originalMaps[repo] ?? repo.toJson())
+                  .toList();
+              await _writeRepoList(jsonList);
+            }
+            // Mark even an unchanged list or empty list as handled, otherwise
+            // an explicitly removed preset would return on the next launch.
+            await _markRepoPresetMigrated();
+          } catch (_) {
+            // Continue with the migrated list; retry on next launch.
+          }
+        }
+        return migrated;
       }
     } catch (_) {
       // Fallback to default preset.
     }
-    return <GitRepoSource>[GitRepoSource.defaultPreset()];
+    return migratedBefore
+        ? <GitRepoSource>[]
+        : <GitRepoSource>[GitRepoSource.defaultPreset()];
   }
 
   Future<void> saveRepos(List<GitRepoSource> repos) async {
     await ensureDirectories();
+    // Explicit user saves (especially deletions) must never trigger a preset
+    // migration afterwards. Complete the marker before committing the edits.
+    await _markRepoPresetMigrated();
+    await _writeRepoList(repos.map((repo) => repo.toJson()).toList());
+  }
+
+  Future<void> _markRepoPresetMigrated() async {
+    if (!_repoPresetMigrationMarker.existsSync()) {
+      await _atomicWriteString(_repoPresetMigrationMarker, '1\n');
+    }
+  }
+
+  Future<void> _writeRepoList(List<Map<String, dynamic>> repos) async {
     const encoder = JsonEncoder.withIndent('  ');
-    final jsonList = repos.map((e) => e.toJson()).toList();
-    await _atomicWriteString(reposFile, '${encoder.convert(jsonList)}\n');
+    await _atomicWriteString(reposFile, '${encoder.convert(repos)}\n');
   }
 
   Future<void> _atomicWriteString(File target, String content) async {

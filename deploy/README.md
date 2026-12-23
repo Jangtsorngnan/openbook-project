@@ -39,11 +39,13 @@ docker compose up -d library
 
 ## Linux 用户级服务（公开直读书库）
 
-主仓与书库路径沿用 `~/openbook-project`、`~/openbook-library`。后者仅可放获准公开的书稿；模板以 `OBL_BOOKS_DIR` 只读模式启动，不加载私人本机工作稿。若此前安装了旧服务，先停旧进程。构建完成后：
+主仓仍为 `~/openbook-project`，公开直读书库单独克隆至 `~/openbook-public-library`。模板通过 `OBL_BOOKS_DIR` 显式只读该目录，并使用独立的 `OBL_DATA`（`~/.local/share/openbook-public-demo`）、关闭 AI。原私人工作区 `~/openbook-library`、个人数据与旧服务均不自动迁移。GitHub 仓库改为私有不会使已部署的副本自动停止公开：首先停掉旧公开服务，确认新目录仅含获准公开的书稿。构建完成后：
 
 ~~~sh
 systemctl --user stop openbook.service
-mkdir -p ~/.config/systemd/user
+# 仅首次安装；已有公共目录时先核对 origin 和数据，再按需 git pull。
+git clone https://github.com/Jangtsorngnan/openbook-public-library.git ~/openbook-public-library
+mkdir -p ~/.config/systemd/user ~/.local/share/openbook-public-demo
 cp deploy/openbook.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now openbook.service
@@ -56,7 +58,7 @@ systemctl --user enable --now openbook.service
 Environment=OPENBOOK_HOST=192.168.x.x
 ~~~
 
-保存后重新加载并重启服务。验证首页、书架、第一章及访客权限；外部代理仍需 HTTPS。直读书库和站内可编辑副本是独立模式。
+保存后重新加载并重启服务。核验实际生效的 OBL_BOOKS_DIR、OBL_DATA 和旧覆盖文件；匿名验证首页、书架仅有公版示例、章节、私有书稿的旧 URL 不可读，清理旧对外副本及代理/CDN 缓存。外部代理仍需 HTTPS。直读书库和站内可编辑副本是独立模式。
 
 ## 低功耗 ARM 设备
 
