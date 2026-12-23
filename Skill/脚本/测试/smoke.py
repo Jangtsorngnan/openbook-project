@@ -30,6 +30,12 @@ def test():
         assert read_json(book/"数据/原文/C001.json")==src
         short=list(tasks(book,"V1",words=2))
         assert [t["keys"] for t in short]==[["a"],["b"],["n"],["m"]]
+        assert [t["cn"] for t in short[1]["terms"]]==["理论"]
+        legacy=read_json(book/"数据/项目.json")
+        legacy.pop("target_language")
+        atomic(book/"数据/项目.json",dump(legacy))
+        old=next(tasks(book,"V1"))
+        assert old["target_language"]=="zh" and [t["cn"] for t in old["terms"]]==["理论"]
         assert short[1]["title_hint"]=="Test" and short[1]["context"]["before"][0]["id"]=="a"
         assert [x["id"] for x in short[1]["context"]["after"]]==["n","m"]
         prepare(book,"V1",size=2)
@@ -81,6 +87,29 @@ def test():
         atomic(book/"数据/项目.json",dump(info))
         japanese=next(tasks(book,"V3"))
         assert japanese["target_language"]=="ja" and all("base" not in b for b in japanese["blocks"])
+        assert not japanese["terms"],japanese["terms"]
+        terms=root/"日译术语.json"
+        atomic(terms,dump([{"en":"Theory","cn":"理論"}]))
+        ja=next(tasks(book,"V3",glossary=terms))
+        assert [t["cn"] for t in ja["terms"]]==["理論"]
+        atomic(terms,dump({"terms":[{"source":"Theory","target":"理論","strict":True}]}))
+        aliased=next(tasks(book,"V3",glossary=terms))["terms"]
+        assert [(t["en"],t["cn"],t["strict"]) for t in aliased]==[("Theory","理論",True)]
+        from term_engine import TermEngine
+        atomic(terms,dump([{"en":"Theory","cn":"旧定译","source":"Ignored","target":"不覆盖"},
+                           {"en":"Practice","source":"Other","target":"実践"}]))
+        assert [(t["en"],t["cn"]) for t in TermEngine(book,terms).terms]==[("Theory","旧定译"),("Practice","実践")]
+        atomic(terms,dump({"source":"起源","target":"標的"}))
+        assert [(t["en"],t["cn"]) for t in TermEngine(book,terms).terms]==[("source","起源"),("target","標的")]
+        for bad in (root/"缺少.json",root/"损坏.json"):
+            if bad.name=="损坏.json":
+                bad.write_text("{",encoding="utf8")
+            try:
+                next(tasks(book,"V3",glossary=bad))
+            except (FileNotFoundError,json.JSONDecodeError):
+                pass
+            else:
+                raise AssertionError("显式术语表读取失败不应静默继续")
         try:
             inherit(book,"V3","V2")
         except ValueError:
