@@ -186,5 +186,11 @@ html.eink-mode #notice{
 .source-results li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:10px 0;gap:8px;border-top:1px solid var(--line)}
 .source-results small,.source-languages{display:block;font-size:.82rem}
 #sourcesStatus{margin:0;font-size:.84rem;min-height:1.2em}
-.favorite-controls{display:flex;align-items:center;gap:6px;margin-top:4px}
+.favorite-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:4px}
 .favorite-book{padding:1px 5px;font-size:1.05rem}
+@media(max-width:390px){
+  #shelfBar .bar{height:auto;min-height:57px;padding:6px 8px;gap:4px 6px;flex-wrap:wrap}
+  #shelfBar .bar-actions{margin-inline-start:auto}
+  #sourcesButton{font-size:12px;padding-inline:6px}
+  #shelves button{min-width:38px;padding-inline:6px}
+}
