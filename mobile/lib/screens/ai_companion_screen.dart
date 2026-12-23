@@ -587,7 +587,18 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
   }
 
   Widget _buildChatTab(OpenBookPalette palette, bool highContrast) {
-    final parts = _contextEntries(widget.controller.aiConfig).keys;
+    final entries = _contextEntries(widget.controller.aiConfig);
+    final snippet = entries['选中文字'];
+    final parts = entries.keys.map(
+      (part) => switch (part) {
+        '选中文字' => '选文',
+        '所在整段（原文）' => '整段（原）',
+        '所在整段（译文）' => '整段（译）',
+        '对应参照段（原文）' => '参照（原）',
+        '对应参照段（译文）' => '参照（译）',
+        _ => part,
+      },
+    );
     return Column(
       children: <Widget>[
         if (_attachments.isNotEmpty ||
@@ -683,14 +694,30 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
                     child: Row(
                       children: <Widget>[
                         Expanded(
-                          child: Text(
-                            '上下文 ${_selectedBlock!.id} · ${parts.isEmpty ? "不附带正文" : parts.join("、")}${_selectedText.isNotEmpty && widget.controller.aiConfig.includeSelectedText ? "\n$_selectedText" : ""}',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: palette.inkSecondary,
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${_selectedBlock!.id} · ${parts.isEmpty ? "不附带正文" : parts.join(" · ")}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: palette.inkSecondary,
+                                ),
+                              ),
+                              if (snippet != null)
+                                Text(
+                                  snippet,
+                                  key: const Key('ai_context_excerpt'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: palette.ink,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                         GestureDetector(

@@ -479,6 +479,19 @@ void main() {
         'C001-B0009',
       );
       expect(tester.widget<TextField>(input).controller!.text, '保留我的聊天草稿');
+      final excerpt = find.byKey(const Key('ai_context_excerpt'));
+      expect(tester.widget<Text>(excerpt).data, '正文段落');
+      expect(tester.widget<Text>(excerpt).maxLines, 1);
+      await controller.updateAiConfig(
+        controller.aiConfig.copyWith(includeSelectedText: false),
+      );
+      await tester.pumpAndSettle();
+      expect(excerpt, findsNothing);
+      await controller.updateAiConfig(
+        controller.aiConfig.copyWith(includeSelectedText: true),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(excerpt).data, '正文段落');
       expect(find.byKey(const Key('reader_reference_body')), findsNothing);
 
       // Explicit reference is temporary and does not replace the underlying reader or chat.
