@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=16"><link rel="stylesheet" href="/web/reader.css?v=16"><link rel="stylesheet" href="/web/ai.css?v=3"><script defer src="/web/reader.js?v=22"></script>
-<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=20"></script><script defer src="/web/ai.js?v=3"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=16"><link rel="stylesheet" href="/web/reader.css?v=17"><link rel="stylesheet" href="/web/ai.css?v=4"><script defer src="/web/reader.js?v=23"></script>
+<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=20"></script><script defer src="/web/ai.js?v=4"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
@@ -73,7 +73,7 @@
   </main>
 
   <aside id="panel" aria-label="阅读工具" hidden>
-    <div id="auxMobileHead"><span>阅读工具</span><button type="button" id="auxClose" aria-label="关闭阅读工具">×</button></div>
+
     <div id="panel-resizer" title="拖动调整参照区宽度（双击恢复）"></div>
 
 <aside id="aiDrawer" class="ai-drawer" aria-label="AI 伴读与深度研究" hidden>
@@ -370,7 +370,7 @@
       </div>
 </div>
 <details id="advancedPreferences"><summary>高级设置</summary>
-<label class="setting">参照区<input id="refEnabled" type="checkbox" role="switch"></label>
+<label class="setting" id="refSetting">参照区<input id="refEnabled" type="checkbox" role="switch"></label>
 <div class="setting"><span>墨水屏</span><button type="button" id="einkToggleReader" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">关闭</button></div>
 <div class="setting" id="einkScrollSetting" hidden><span>阅读方式</span><button type="button" id="einkScrollToggle" class="eink-btn" aria-pressed="true" title="切换跳屏翻页或连续滚动">点击翻页</button></div>
 <div id="desk-advanced-settings" hidden>

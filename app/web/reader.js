@@ -333,9 +333,9 @@ const Reader=(() => {
     document.querySelectorAll('[data-space]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.space===spacing)));
   }
   function anchorBlock(){
-    const top=readerWrap.getBoundingClientRect().top+12;
+    const viewport=readerWrap.getBoundingClientRect(),top=viewport.top+12;
     const picked=entry(getFocus()),rect=picked?.getBoundingClientRect();
-    if(rect&&rect.bottom>top&&rect.top<innerHeight)return picked;
+    if(rect&&rect.bottom>top&&rect.top<viewport.bottom)return picked;
     return [...content.children].find(n=>n.getBoundingClientRect().bottom>top&&n.dataset.id);
   }
   function anchored(fn){
@@ -359,7 +359,8 @@ const Reader=(() => {
     }
     if(request!==modeRequest||!active||state.current!==ch)return;
     const picked=entry(getFocus()),rect=picked?.getBoundingClientRect();
-    const focus=rect&&rect.bottom>65&&rect.top<innerHeight?picked.dataset.id:null;
+    const viewport=readerWrap.getBoundingClientRect();
+    const focus=rect&&rect.bottom>viewport.top&&rect.top<viewport.bottom?picked.dataset.id:null;
     const u=new URL(location.href);u.searchParams.delete('mode');history.replaceState(null,'',u);
     clearSentenceHighlights();closeCopyMenu();
     clearTimeout(focusTimer);
@@ -487,24 +488,26 @@ const Reader=(() => {
   }
   function syncAuxPanels(reveal=false){
     const aiOpen=!$('#aiDrawer').hidden;
-    const refOpen=referenceEnabled();
+    const refEnabled=referenceEnabled();
     const aiEnabled=!!$('#aiEnabled')?.checked;
-    if(!refOpen&&!aiOpen)mobileToolsOpen=false;
-    if(reveal&&small.matches&&(refOpen||aiOpen))mobileToolsOpen=true;
+    // On phones the only auxiliary pane is AI; bilingual mode belongs to the
+    // actual chapter, not a separately rendered reference panel.
+    const refOpen=refEnabled&&!small.matches;
+    const show=active&&(refOpen||aiOpen);
+    mobileToolsOpen=small.matches&&show;
     refPane.hidden=!refOpen;
-    $('#refEnabled').checked=refOpen;
-    $('#auxSplit').hidden=!(aiOpen&&refOpen);
-    const show=active&&(refOpen||aiOpen)&&(!small.matches||mobileToolsOpen);
+    $('#refEnabled').checked=refEnabled;
+    $('#auxSplit').hidden=small.matches?!show:!(aiOpen&&refOpen);
     panelEl.hidden=!show;
     const tools=$('#auxToggle');
-    tools.hidden=!active||(!refOpen&&!aiEnabled);
-    tools.setAttribute('aria-expanded',String(show&&small.matches));
+    tools.hidden=!active||!aiEnabled;
+    tools.setAttribute('aria-expanded',String(mobileToolsOpen));
     document.body.classList.toggle('aux-open',show);
     if(show&&asReader()&&refOpen)syncReadReference();
-    layoutReaderCenter();
+    layoutReaderCenter();scheduleReferenceLayout();scheduleAiContext();
   }
-  function setReference(on,reveal=false){
-    setPref(refKey(),on?'1':'0');syncAuxPanels(reveal&&on);
+  function setReference(on){
+    setPref(refKey(),on?'1':'0');syncAuxPanels();
   }
   function closeMobileTools(){
     mobileToolsOpen=false;
@@ -512,12 +515,47 @@ const Reader=(() => {
     syncAuxPanels();
     $('#auxToggle').focus({preventScroll:true});
   }
-  function syncReadReference(id){
-    if(!active||!asReader()||!referenceEnabled()||panelEl.hidden||!state.current)return;
+  function visibleTextBlock(preferredId){
     const wr=readerWrap.getBoundingClientRect(),mid=wr.top+wr.height/2;
-    const visible=()=>[...content.querySelectorAll('.passage')].find(el=>el.getBoundingClientRect().bottom>mid)||[...content.querySelectorAll('.passage')].at(-1);
-    const b=state.blockById.get(id||readRefId||visible()?.dataset.id);
-
+    const isText=el=>el?.matches('.passage,.blk')&&state.blockById.has(el.dataset.id)&&!['figure','note'].includes(state.blockById.get(el.dataset.id).kind);
+    const visible=el=>{
+      if(!isText(el))return false;
+      const r=el.getBoundingClientRect();return r.bottom>wr.top&&r.top<wr.bottom;
+    };
+    const preferred=preferredId&&content.querySelector('[data-id="'+CSS.escape(preferredId)+'"]');
+    if(visible(preferred))return preferred;
+    // Normally locate the text immediately at the visible center. Avoid walking
+    // every paragraph for a scrolling chapter; scan only at images/blank areas.
+    const centerX=wr.left+wr.width/2;
+    for(const y of [mid,wr.top+wr.height*.28,wr.top+wr.height*.72]){
+      const hit=document.elementFromPoint(centerX,y)?.closest('.passage,.blk');
+      if(content.contains(hit)&&visible(hit))return hit;
+    }
+    let best=null,d=Infinity;
+    for(const el of content.querySelectorAll('.passage,.blk')){
+      if(!visible(el))continue;
+      const r=el.getBoundingClientRect(),dist=Math.max(0,r.top-mid,mid-r.bottom);
+      if(dist<d){best=el;d=dist;if(!dist)break;}
+    }return best;
+  }
+  let aiContextTimer=0, referenceLayoutRaf=0;
+  function scheduleReferenceLayout(){
+    if(small.matches||panelEl.hidden||refPane.hidden||referenceLayoutRaf)return;
+    referenceLayoutRaf=requestAnimationFrame(()=>{
+      referenceLayoutRaf=0;
+      if(!active||small.matches||panelEl.hidden||refPane.hidden)return;
+      if(asReader())syncReadReference();else syncWorkspaceScroll(true);
+    });
+  }
+  function scheduleAiContext(){
+    if($('#aiDrawer').hidden)return;
+    clearTimeout(aiContextTimer);
+    aiContextTimer=setTimeout(()=>window.OpenBookAI?.refreshContext(),100);
+  }
+  function syncReadReference(id){
+    if(!active||!asReader()||!referenceEnabled()||panelEl.hidden||refPane.hidden||!state.current)return;
+    const chosen=state.blockById.get(id);
+    const b=chosen&&chosen.kind!=='figure'&&chosen.kind!=='note'?chosen:state.blockById.get(visibleTextBlock(readRefId)?.dataset.id);
     if(!b||b.kind==='figure'||b.kind==='note')return;
     readRefId=b.id;
     if(wsList.dataset.readId===b.id&&wsList.dataset.readMode===readRefMode)return;
@@ -533,16 +571,13 @@ const Reader=(() => {
     $('#refClose').onclick=()=>setReference(false);
     $('#auxToggle').onclick=()=>{
       if(mobileToolsOpen){closeMobileTools();return}
-      mobileToolsOpen=true;
       if($('#aiEnabled').checked)window.OpenBookAI?.open('chat');
-      syncAuxPanels(true);
     };
-    $('#auxClose').onclick=closeMobileTools;
     const viewport=window.visualViewport;
     if(viewport){
       const sizeTools=()=>{
         if(viewport.scale!==1)return;
-        panelEl.style.setProperty('--tools-viewport-height',viewport.height+'px');
+        $('#shell').style.setProperty('--tools-viewport-height',viewport.height+'px');
         panelEl.classList.toggle('short-tools',viewport.height<500);
       };
       viewport.addEventListener('resize',sizeTools);sizeTools();
@@ -556,14 +591,15 @@ const Reader=(() => {
       splitRatio=clamp(n);
       panelEl.style.setProperty('--aux-ratio',splitRatio*100+'%');
       splitter.setAttribute('aria-valuenow',String(Math.round(splitRatio*100)));
-      if(save)setPref('obl.tools.ratio',splitRatio);
+      scheduleReferenceLayout();
+      if(save){setPref('obl.tools.ratio',splitRatio);if(active)scheduleAiContext();}
     }
     adjust(Number(readJSON('obl.tools.ratio',.56))||.56,false);
     splitter.addEventListener('pointerdown',e=>{
       if(e.button!==0)return;
       e.preventDefault();splitter.setPointerCapture(e.pointerId);
       const start=e.clientY,ratio=splitRatio;
-      const move=p=>adjust(ratio+(small.matches?-1:1)*(p.clientY-start)/Math.max(1,panelEl.clientHeight),false);
+      const move=p=>adjust(ratio+(small.matches?-1:1)*(p.clientY-start)/Math.max(1,small.matches?$('#shell').clientHeight:panelEl.clientHeight),false);
       const end=()=>{splitter.removeEventListener('pointermove',move);splitter.removeEventListener('pointerup',end);splitter.removeEventListener('pointercancel',end);adjust(splitRatio)};
       splitter.addEventListener('pointermove',move);splitter.addEventListener('pointerup',end);splitter.addEventListener('pointercancel',end);
     });
@@ -1752,9 +1788,9 @@ const Reader=(() => {
     wsList.scrollTo({ top: Math.max(0, top), behavior });
   }
 
-  function syncWorkspaceScroll() {
+  function syncWorkspaceScroll(layoutChanged=false) {
     if(asReader()||!active||panelEl.hidden||refPane.hidden)return;
-    if (trackingPane) return;
+    if (trackingPane&&!layoutChanged) return;
     const ch = state.current, id = state.focusId;
     if (!ch || !id) return;
     const row = state.wsRows.get(id);
@@ -1808,6 +1844,7 @@ const Reader=(() => {
       if (ob) ob.classList.remove('focus');
     }
     state.focusId = id;
+    scheduleAiContext();
     if (oldFocusId) updateWsRowView(oldFocusId);
     const el = blockEl(id);
     if (el) el.classList.add('focus');
@@ -1982,7 +2019,7 @@ const Reader=(() => {
   }
   let wsSyncRaf = 0, focusTimer = 0, readRefTimer = 0;
   readerWrap.addEventListener('scroll', () => {
-    closeCopyMenu();
+    closeCopyMenu();scheduleAiContext();
     if(asReader()){
       if(referenceEnabled()&&!panelEl.hidden){clearTimeout(readRefTimer);readRefTimer=setTimeout(()=>{readRefId=null;syncReadReference()},150)}
       if(readingPositionReady){clearTimeout(readingPositionTimer);readingPositionTimer=setTimeout(saveReadingPosition,160)}
@@ -3074,7 +3111,7 @@ const Reader=(() => {
       sentenceSelRaf = requestAnimationFrame(() => {
         sentenceSelRaf = 0;
         syncCopyControls();
-        updateSentenceHighlights();
+        updateSentenceHighlights();scheduleAiContext();
       });
     });
     document.addEventListener('keydown', e => {
@@ -3178,13 +3215,16 @@ const Reader=(() => {
     if(!active||!state.book)return null;
     const data=copyData();
     const selText=data.selection?.text?data.selection.text.trim():'';
-    const firstRow=data.rows?.[0]||null;
+    const selectedRow=data.selection?data.rows?.[0]:null;
+    const id=visibleTextBlock(getFocus())?.dataset.id;
+    const block=state.blockById.get(id),ch=state.blockChapter.get(id);
+    const firstRow=selectedRow||(block&&ch?{id,chapter:ch.code,source:block.text||'',translation:asReader()?block.translated||'':ch.workMap[id]??''}:null);
     return {
       book_id:state.book.id||'',
       book_title:state.book.name||'',
       chapter_id:firstRow?.chapter||state.current?.code||'',
       chapter_title:state.current?.title||'',
-      block_id:firstRow?.id||getFocus()||'',
+      block_id:firstRow?.id||'',
       selected_text:selText,
       source_text:firstRow?cleanCopy(firstRow.source):'',
       translated_text:firstRow?cleanCopy(firstRow.translation):''

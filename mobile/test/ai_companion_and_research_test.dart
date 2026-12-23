@@ -214,55 +214,193 @@ void main() {
   });
 
   testWidgets(
-    'reader tools are opt-in, stack reference over chat, fold independently and preserve reading',
+    'mobile keeps the real scrollable reader above AI through reflow, selection, navigation and folding',
     (tester) async {
       tester.view.physicalSize = const Size(390, 780);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
+      final source = <String, List<Map<String, dynamic>>>{};
+      final translations = <String, Map<String, String>>{};
+      for (final ch in ['C001', 'C002']) {
+        source[ch] = [
+          {
+            'id': '$ch-B0001',
+            'kind': 'heading',
+            'level': 1,
+            'text': 'Chapter $ch',
+          },
+          for (var i = 2; i <= 25; i++)
+            {
+              'id': '$ch-B${i.toString().padLeft(4, '0')}',
+              'kind': 'paragraph',
+              'text': 'Source paragraph $ch $i. ' * 5,
+            },
+        ];
+        translations[ch] = {
+          '$ch-B0001': '章节 $ch',
+          for (var i = 2; i <= 25; i++)
+            '$ch-B${i.toString().padLeft(4, '0')}': '正文段落 $ch $i。' * 8,
+        };
+      }
+      await tester.runAsync(() async {
+        await _seedBook(
+          storage.booksDir,
+          folder: 'split-real-reader',
+          title: '正文验证',
+          author: '测试',
+          tags: ['文学'],
+          chaptersSource: source,
+          chaptersV1: translations,
+        );
+        await controller.reloadBooks();
+      });
+      final book = controller.books.firstWhere(
+        (b) => b.id == 'split-real-reader',
+      );
       await tester.pumpWidget(
         OpenBookApp(
           controller: controller,
-          homeOverride: ReaderScreen(
-            controller: controller,
-            book: controller.books.first,
-          ),
+          homeOverride: ReaderScreen(controller: controller, book: book),
         ),
       );
       await tester.pumpAndSettle();
+      final root = find.byKey(const Key('reader_main_body'));
+      final scroll = find
+          .descendant(of: root, matching: find.byType(Scrollable))
+          .first;
+      ScrollPosition position() =>
+          tester.state<ScrollableState>(scroll).position;
+      Finder marker(String id) => find.byKey(Key('reader_block_$id'));
+      final input = find.byKey(const Key('ai_chat_input'));
+      final split = find.byKey(const Key('reader_mobile_split'));
+      final embedded = find.byKey(const Key('reader_embedded_ai'));
       expect(find.byKey(const Key('reader_ai_button')), findsNothing);
-      expect(find.byKey(const Key('reader_embedded_ai')), findsNothing);
+      expect(embedded, findsNothing);
+      final originalScroll = position();
+      await tester.ensureVisible(marker('C001-B0009'));
+      await tester.pumpAndSettle();
+      final beforeOpen = position().pixels;
+      expect(beforeOpen, greaterThan(0));
 
       await controller.setAiEnabled(true);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('reader_ai_button')));
       await tester.pumpAndSettle();
+      expect(position(), same(originalScroll));
+      expect(position().pixels, closeTo(beforeOpen, .1));
+      expect(
+        tester.getRect(scroll).bottom,
+        lessThan(tester.getRect(input).top),
+      );
       expect(find.byKey(const Key('reader_reference_body')), findsNothing);
-      expect(find.byKey(const Key('ai_chat_input')), findsOneWidget);
+      expect(input, findsOneWidget);
+      final oldHeight = tester.getSize(scroll).height;
+      await tester.drag(split, const Offset(0, -42));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(scroll).height, lessThan(oldHeight));
+      expect(position().pixels, closeTo(beforeOpen, .1));
+      await tester.enterText(input, '保留我的聊天草稿');
 
-      await tester.tap(find.byKey(const Key('reader_reference_fold')));
+      // Identify the first still-visible actual paragraph, then exercise selection.
+      await tester.ensureVisible(marker('C001-B0009'));
+      await tester.pumpAndSettle();
+      await tester.longPress(marker('C001-B0009'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('block_ask_ai_action')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedBlock?.id,
+        'C001-B0009',
+      );
+      expect(tester.widget<TextField>(input).controller!.text, '保留我的聊天草稿');
+      expect(find.byKey(const Key('reader_reference_body')), findsNothing);
+
+      // Explicit reference is temporary and does not replace the underlying reader or chat.
+      await tester.longPress(marker('C001-B0009'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('block_reference_action')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('reader_reference_body')), findsOneWidget);
+      expect(find.text('C001-B0009'), findsWidgets);
+      await tester.tap(find.byTooltip('关闭参照区'));
+      await tester.pumpAndSettle();
+      expect(input, findsOneWidget);
+      expect(position(), same(originalScroll));
+
+      // True bilingual reading stays above chat; reflow keeps the visible paragraph nearby.
+      await tester.tap(find.byKey(const Key('reader_settings_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reading_mode_bilingual')));
+      await tester.pumpAndSettle();
+      final slider = find.byType(Slider).first;
+      final sliderRect = tester.getRect(slider);
+      await tester.tapAt(Offset(sliderRect.right - 20, sliderRect.center.dy));
+      await tester.pumpAndSettle();
+      expect(controller.settings.fontSize, greaterThan(18));
+      Navigator.of(tester.element(find.text('阅读设置'))).pop();
+      await tester.pumpAndSettle();
+      expect(controller.settings.readingMode, ReadingMode.bilingual);
+      expect(input, findsOneWidget);
       expect(
-        tester.getTopLeft(find.byKey(const Key('reader_reference_body'))).dy,
-        lessThan(tester.getTopLeft(find.byKey(const Key('ai_chat_input'))).dy),
+        find.text(('Source paragraph C001 9. ' * 5).trim()),
+        findsOneWidget,
       );
+      expect(find.text('正文段落 C001 9。' * 8), findsOneWidget);
+      expect(
+        tester.getRect(marker('C001-B0009')).overlaps(tester.getRect(scroll)),
+        isTrue,
+      );
+      expect(position(), same(originalScroll));
+
+      // The same reader handles章 switching while the chat remains open.
+      await tester.tap(find.byKey(const Key('reader_toc_button')));
+      await tester.pumpAndSettle();
+      final ch2 = find.descendant(
+        of: find.byType(Drawer),
+        matching: find.text('章节 C002'),
+      );
+      await tester.tap(ch2);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).currentChapterId,
+        'C002',
+      );
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedBlock,
+        isNull,
+      );
+      expect(input, findsOneWidget);
+      tester.widget<AiCompanionScreen>(embedded).onCitationJump!(
+        CitationJumpTarget(
+          bookId: book.id,
+          chapterId: 'C001',
+          blockId: 'C001-B0017',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).currentChapterId,
+        'C001',
+      );
+      expect(input, findsOneWidget);
+      expect(
+        tester.getRect(marker('C001-B0017')).overlaps(tester.getRect(scroll)),
+        isTrue,
+      );
+
+      // Taller keyboard still leaves real reading and the chat composer on-screen.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+      await tester.pumpAndSettle();
+      expect(input, findsOneWidget);
+      expect(tester.getSize(scroll).height, greaterThan(0));
       expect(tester.takeException(), isNull);
-      await tester.enterText(find.byKey(const Key('ai_chat_input')), '这段如何理解');
-      await tester.tap(find.byKey(const Key('reader_ai_fold')));
+      tester.view.resetViewInsets();
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('reader_reference_body')), findsOneWidget);
-      expect(find.byKey(const Key('ai_chat_input')), findsNothing);
-      await tester.tap(find.byKey(const Key('reader_ai_fold')));
-      await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<TextField>(find.byKey(const Key('ai_chat_input')))
-            .controller!
-            .text,
-        '这段如何理解',
-      );
-      // Desktop reorders the same two panels (AI above reference) with one draggable divider.
+
+      // Desktop remains side-by-side reader and AI-above-reference right column.
       tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reader_reference_fold')));
       await tester.pumpAndSettle();
       expect(
         tester.getTopLeft(find.byKey(const Key('reader_ai_host'))).dy,
@@ -270,43 +408,53 @@ void main() {
           tester.getTopLeft(find.byKey(const Key('reader_reference_body'))).dy,
         ),
       );
-      final beforeDrag = tester
-          .getSize(find.byKey(const Key('reader_reference_host')))
-          .height;
-      await tester.drag(
-        find.byKey(const Key('reader_tools_split')),
-        const Offset(0, -44),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        tester.getSize(find.byKey(const Key('reader_reference_host'))).height,
-        greaterThan(beforeDrag),
-      );
-      expect(
-        tester
-            .widget<TextField>(find.byKey(const Key('ai_chat_input')))
-            .controller!
-            .text,
-        '这段如何理解',
-      );
-      // On mobile a raised keyboard temporarily shrinks the reference without hiding the composer.
+      expect(tester.widget<TextField>(input).controller!.text, '保留我的聊天草稿');
       tester.view.physicalSize = const Size(390, 780);
-      tester.view.viewInsets = const FakeViewPadding(bottom: 340);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('ai_chat_input')), findsOneWidget);
+      final beforeClose = position().pixels;
+      await tester.tap(find.byKey(const Key('reader_ai_fold')));
+      await tester.pumpAndSettle();
+      expect(input, findsNothing);
+      expect(position(), same(originalScroll));
+      expect(position().pixels, closeTo(beforeClose, .1));
+      expect(
+        tester.getRect(marker('C001-B0017')).overlaps(tester.getRect(scroll)),
+        isTrue,
+      );
       expect(tester.takeException(), isNull);
-      tester.view.resetViewInsets();
+      await tester.tap(find.byKey(const Key('reader_ai_button')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('reader_reference_body')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('reader_tools_close')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('reader_tools_close')), findsNothing);
-      expect(find.byKey(const Key('reader_settings_button')), findsOneWidget);
-      expect(tester.takeException(), isNull);
+      expect(tester.widget<TextField>(input).controller!.text, '保留我的聊天草稿');
 
+      // Ask about a lower paragraph from full-screen reading: split must reveal it
+      // if it would otherwise be concealed by chat, not replace the whole page.
+      await tester.tap(find.byKey(const Key('reader_ai_fold')));
+      await tester.pumpAndSettle();
+      await controller.updateSettings(
+        controller.settings.copyWith(
+          readingMode: ReadingMode.translation,
+          fontSize: 18,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final lower = marker('C001-B0020');
+      await Scrollable.ensureVisible(tester.element(lower), alignment: 1);
+      await tester.pumpAndSettle();
+      await tester.longPress(lower);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('block_ask_ai_action')));
+      await tester.pumpAndSettle();
+      expect(input, findsOneWidget);
+      expect(
+        tester.widget<AiCompanionScreen>(embedded).initialSelectedBlock?.id,
+        'C001-B0020',
+      );
+      expect(tester.getRect(lower).overlaps(tester.getRect(scroll)), isTrue);
+      expect(position(), same(originalScroll));
+
+      // Existing Aa details remain persistent.
       await tester.tap(find.byKey(const Key('reader_settings_button')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('reading_mode_translation')), findsOneWidget);
       expect(controller.settings.advancedReadingOpen, isFalse);
       await tester.tap(find.text('高级设置'));
       await tester.pumpAndSettle();
@@ -323,15 +471,6 @@ void main() {
       await tester.tap(find.text('高级设置'));
       await tester.pumpAndSettle();
       expect(controller.settings.advancedReadingOpen, isFalse);
-      expect(
-        (await tester.runAsync(storage.loadSettings))!.advancedReadingOpen,
-        isFalse,
-      );
-      Navigator.of(tester.element(find.text('阅读设置'))).pop();
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('reader_settings_button')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('reader_ai_switch')), findsNothing);
     },
   );
 

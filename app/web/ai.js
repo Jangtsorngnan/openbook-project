@@ -428,11 +428,15 @@
     }
   }
 
+  let contextStamp='';
   function syncContextStrip() {
     const strip = $('#aiContextStrip');
-    strip.replaceChildren();
     const liveCtx = getReaderContextSafe();
     const ctx = pinnedQuote || liveCtx;
+    const stamp=JSON.stringify([ctx?.book_id,ctx?.book_title,ctx?.chapter_id,ctx?.block_id,!!pinnedQuote,pinnedQuote?.selected_text||pinnedQuote?.translated_text||pinnedQuote?.source_text]);
+    if(stamp===contextStamp)return;
+    contextStamp=stamp;
+    strip.replaceChildren();
     if (!ctx || !ctx.book_id) {
       strip.hidden = true;
       return;
@@ -1209,6 +1213,7 @@
     open: openDrawer,
     close: closeDrawer,
     toggle: toggleDrawer,
+    refreshContext: syncContextStrip,
     askWithContext(ctx) {
       if (!enabled) return;
       if (ctx && ctx.book_id) {

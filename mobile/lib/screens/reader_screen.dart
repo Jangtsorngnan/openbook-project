@@ -37,6 +37,8 @@ class _ReaderScreenState extends State<ReaderScreen>
     with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final FocusNode _focusNode = FocusNode();
+  final GlobalKey _embeddedAiKey = GlobalKey();
+  final GlobalKey _readerBodyKey = GlobalKey();
   final ScrollController _scrollController = ScrollController(
     keepScrollOffset: false,
   );
@@ -52,6 +54,8 @@ class _ReaderScreenState extends State<ReaderScreen>
   int _pageIndex = 0;
   int _totalPages = 1;
   double? _pendingOffset;
+  ({String id, double fraction})? _pendingAnchor;
+  String? _pendingRevealBlockId;
   bool _syncQueued = false;
   bool? _wasPaginated;
   int? _legacyPage;
@@ -64,6 +68,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   TextBlock? _referenceBlock;
   TextBlock? _aiSelectedBlock;
   double _split = .42;
+  double _mobileAiFraction = .48;
   bool _foreground = true;
   bool? _volumeEnabledSent;
   Timer? _saveTimer;
@@ -156,7 +161,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   bool get _canCaptureVolume =>
       _foreground &&
       !_settingsOpen &&
-      !_toolsOpen &&
+      !_toolsVisible &&
       (ModalRoute.of(context)?.isCurrent ?? true) &&
       !(_scaffoldKey.currentState?.isDrawerOpen ?? false) &&
       widget.controller.settings.einkMode &&
@@ -174,6 +179,14 @@ class _ReaderScreenState extends State<ReaderScreen>
     _foreground = state == AppLifecycleState.resumed;
     _syncVolumeKeyChannel();
     if (!_foreground) _persistProgress();
+  }
+
+  @override
+  void didChangeMetrics() {
+    // Capture the last laid-out paragraph before orientation/keyboard changes.
+    if (mounted && _toolsOpen && _scrollController.hasClients) {
+      _rememberReaderAnchor();
+    }
   }
 
   double _step(ScrollPosition position) => position.viewportDimension * .8;
@@ -196,6 +209,22 @@ class _ReaderScreenState extends State<ReaderScreen>
           duration: Duration.zero,
         );
         _jumpKey = null;
+        _pendingAnchor = null;
+        _pendingOffset = null;
+      } else if (_pendingAnchor != null) {
+        final anchor = _pendingAnchor!;
+        _pendingAnchor = null;
+        final block = _renderedReaderBlocks()[anchor.id];
+        final box = _readerBox;
+        if (block != null && box != null) {
+          final delta =
+              block.localToGlobal(Offset.zero).dy -
+              box.localToGlobal(Offset.zero).dy +
+              block.size.height * anchor.fraction;
+          pos.jumpTo(
+            (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent).toDouble(),
+          );
+        }
       } else {
         final pending = _pendingOffset;
         if (pending != null) {
@@ -210,6 +239,26 @@ class _ReaderScreenState extends State<ReaderScreen>
                 .clamp(0.0, pos.maxScrollExtent)
                 .toDouble(),
           );
+        }
+      }
+      // Opening the phone split can hide a just-selected lower paragraph.
+      // Reveal only when it would otherwise fall behind the new chat pane.
+      final revealId = _pendingRevealBlockId;
+      if (revealId != null) {
+        _pendingRevealBlockId = null;
+        final block = _renderedReaderBlocks()[revealId];
+        final box = _readerBox;
+        if (block != null && box != null) {
+          final top = box.localToGlobal(Offset.zero).dy;
+          final start = block.localToGlobal(Offset.zero).dy - top;
+          final end = start + block.size.height;
+          if (start >= pos.viewportDimension - 12 || end <= 8) {
+            pos.jumpTo(
+              (pos.pixels + start - 12)
+                  .clamp(0.0, pos.maxScrollExtent)
+                  .toDouble(),
+            );
+          }
         }
       }
       final step = _step(pos);
@@ -261,6 +310,8 @@ class _ReaderScreenState extends State<ReaderScreen>
     setState(() {
       _referenceBlock = null;
       _aiSelectedBlock = null;
+      _pendingAnchor = null;
+      _pendingRevealBlockId = null;
       _chapterId = chapterId;
       _highlightedBlockId = null;
       _pageIndex = 0;
@@ -280,20 +331,28 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   void _selectEdition(String edition) {
     if (_edition == edition) return;
+    _rememberReaderAnchor();
     setState(() {
       _referenceBlock = null;
       _aiSelectedBlock = null;
       _edition = edition;
+      _pendingRevealBlockId = null;
       _loadTocAndChapter(saveProgress: false);
-      _pendingOffset = _scrollController.hasClients
-          ? _scrollController.offset
-          : 0.0;
+      if (_pendingAnchor == null) {
+        _pendingOffset = _scrollController.hasClients
+            ? _scrollController.offset
+            : 0.0;
+      }
     });
     _scheduleScrollSync();
   }
 
   void _persistProgress() {
-    if (_pendingOffset != null || !_scrollController.hasClients) return;
+    if (_pendingOffset != null ||
+        _pendingAnchor != null ||
+        !_scrollController.hasClients) {
+      return;
+    }
     final offset = _scrollController.offset;
     final prev = _lastPersisted;
     if (prev != null &&
@@ -398,8 +457,112 @@ class _ReaderScreenState extends State<ReaderScreen>
     _showBriefMessage('已复制双语段落');
   }
 
+  bool get _wideReader => MediaQuery.sizeOf(context).width >= 900;
+
+  bool get _toolsVisible =>
+      _toolsOpen &&
+      (_wideReader || (_aiOpen && widget.controller.aiConfig.enabled));
+
+  // Existing block subtree markers make it possible to retain the visible
+  // paragraph through language/font reflow, without a GlobalKey per paragraph
+  // or any work on every scroll event.
+  Map<String, RenderBox> _renderedReaderBlocks() {
+    final result = <String, RenderBox>{};
+    void visit(Element element) {
+      final key = element.widget.key;
+      if (key is ValueKey<String> && key.value.startsWith('reader_block_')) {
+        final render = element.findRenderObject();
+        if (render is RenderBox && render.attached && render.hasSize) {
+          result[key.value.substring('reader_block_'.length)] = render;
+        }
+      } else {
+        element.visitChildElements(visit);
+      }
+    }
+
+    _readerBodyKey.currentContext?.visitChildElements(visit);
+    return result;
+  }
+
+  RenderBox? get _readerBox {
+    final render = _readerBodyKey.currentContext?.findRenderObject();
+    return render is RenderBox && render.attached && render.hasSize
+        ? render
+        : null;
+  }
+
+  ({String id, double fraction})? _visibleReaderAnchor() {
+    final box = _readerBox;
+    if (box == null) return null;
+    final top = box.localToGlobal(Offset.zero).dy;
+    final blocks = _renderedReaderBlocks();
+    String? id;
+    double nearest = double.infinity;
+    double fraction = 0;
+    for (final entry in blocks.entries) {
+      final render = entry.value;
+      final start = render.localToGlobal(Offset.zero).dy;
+      final end = start + render.size.height;
+      final distance = start <= top && end >= top
+          ? 0.0
+          : start > top
+          ? start - top
+          : top - end;
+      if (distance < nearest) {
+        id = entry.key;
+        nearest = distance;
+        fraction = render.size.height <= 0
+            ? 0
+            : ((top - start) / render.size.height).clamp(0.0, 1.0).toDouble();
+      }
+    }
+    return id == null ? null : (id: id, fraction: fraction);
+  }
+
+  TextBlock? _visibleReferenceBlock() {
+    final id = _visibleReaderAnchor()?.id;
+    return _chapter.blocks
+        .where(
+          (b) =>
+              b.id == id &&
+              b.kind != BlockKind.figure &&
+              b.kind != BlockKind.gap,
+        )
+        .firstOrNull;
+  }
+
+  void _rememberReaderAnchor() {
+    if (_pendingOffset != null ||
+        _pendingAnchor != null ||
+        !_scrollController.hasClients) {
+      return;
+    }
+    _pendingAnchor = _visibleReaderAnchor();
+    _scheduleScrollSync();
+  }
+
+  void _updateReadingLayout(AppSettings next) {
+    _rememberReaderAnchor();
+    unawaited(widget.controller.updateSettings(next));
+  }
+
+  void _rememberReaderOffset() {
+    if (_scrollController.hasClients &&
+        _pendingOffset == null &&
+        _pendingAnchor == null) {
+      _pendingOffset = _scrollController.offset;
+      _scheduleScrollSync();
+    }
+  }
+
   void _openTools({bool ai = false, TextBlock? selectedBlock}) {
     if (ai && !widget.controller.aiConfig.enabled) return;
+    if (!_wideReader && !ai) {
+      unawaited(_showReferenceSheet(selectedBlock));
+      return;
+    }
+    final visible = _visibleReferenceBlock();
+    _rememberReaderOffset();
     setState(() {
       _toolsOpen = true;
       _toolsEverOpened = true;
@@ -409,17 +572,158 @@ class _ReaderScreenState extends State<ReaderScreen>
       _aiOpen = ai || _aiOpen;
       if (selectedBlock != null && selectedBlock.kind != BlockKind.figure) {
         _referenceBlock = selectedBlock;
+      } else if (visible != null) {
+        _referenceBlock = visible;
       }
-      if (ai && selectedBlock != null) _aiSelectedBlock = selectedBlock;
+      if (ai && selectedBlock != null) {
+        _aiSelectedBlock = selectedBlock;
+        if (!_wideReader) _pendingRevealBlockId = selectedBlock.id;
+      }
     });
+    if (_pendingRevealBlockId != null) _scheduleScrollSync();
     _syncVolumeKeyChannel();
   }
 
   void _closeTools() {
+    // The reader is never unmounted. A larger viewport may clamp the final
+    // offset at the chapter end, but the same reading position stays visible.
     FocusScope.of(context).unfocus();
+    _rememberReaderOffset();
     setState(() => _toolsOpen = false);
     _syncVolumeKeyChannel();
   }
+
+  TextBlock? get _referenceText {
+    final reference = _referenceBlock;
+    final matches =
+        reference != null &&
+        _chapter.blocks.any((block) => block.id == reference.id);
+    final texts = _chapter.blocks.where(
+      (block) => block.kind != BlockKind.gap && block.kind != BlockKind.figure,
+    );
+    return matches
+        ? reference
+        : texts.where((block) => block.kind != BlockKind.heading).firstOrNull ??
+              texts.firstOrNull;
+  }
+
+  Widget _buildReferenceBody(AppSettings settings, OpenBookPalette palette) {
+    final referenceText = _referenceText;
+    return SingleChildScrollView(
+      key: const Key('reader_reference_body'),
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (referenceText != null) ...[
+            Text(
+              referenceText.id,
+              style: TextStyle(color: palette.inkSecondary, fontSize: 11),
+            ),
+            const SizedBox(height: 8),
+            SelectableText(
+              _referenceOriginal
+                  ? referenceText.sourceText
+                  : referenceText.displayTranslation,
+              style: TextStyle(
+                fontSize: settings.fontSize - 2,
+                height: settings.lineHeight,
+                color: palette.ink,
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () => _copyBilingualBlock(referenceText),
+              icon: const Icon(Icons.copy, size: 14),
+              label: const Text('复制双语'),
+            ),
+          ],
+          if (referenceText == null) const Text('暂无文字'),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showReferenceSheet(TextBlock? selectedBlock) async {
+    final visible =
+        selectedBlock != null && selectedBlock.kind != BlockKind.figure
+        ? selectedBlock
+        : _visibleReferenceBlock();
+    if (visible != null) setState(() => _referenceBlock = visible);
+    _settingsOpen = true;
+    _syncVolumeKeyChannel();
+    final settings = widget.controller.settings;
+    final palette = OpenBookPalette.resolve(
+      context,
+      einkMode: settings.einkMode,
+    );
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: palette.surface,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, updateSheet) => SafeArea(
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  const SizedBox(width: 14),
+                  const Expanded(
+                    child: Text(
+                      '参照区',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('reader_reference_language'),
+                    onPressed: () => updateSheet(
+                      () => _referenceOriginal = !_referenceOriginal,
+                    ),
+                    child: Text(_referenceOriginal ? '原文' : '译文'),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    tooltip: '关闭参照区',
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                  ),
+                ],
+              ),
+              Divider(height: 1, color: palette.border),
+              Expanded(child: _buildReferenceBody(settings, palette)),
+            ],
+          ),
+        ),
+      ),
+    );
+    _settingsOpen = false;
+    if (mounted) _syncVolumeKeyChannel();
+  }
+
+  Widget _buildEmbeddedAi({required bool wide}) => KeyedSubtree(
+    key: _embeddedAiKey,
+    child: AiCompanionScreen(
+      key: const Key('reader_embedded_ai'),
+      controller: widget.controller,
+      currentBook: widget.book,
+      currentChapterId: _chapterId,
+      initialSelectedBlock: _aiSelectedBlock,
+      embedded: true,
+      onCollapse: () {
+        if (wide) {
+          FocusScope.of(context).unfocus();
+          setState(() => _aiOpen = false);
+        } else {
+          _closeTools();
+        }
+      },
+      onCitationJump: (target) {
+        if (wide || target.bookId != widget.book.id) {
+          _closeTools();
+        } else {
+          FocusScope.of(context).unfocus();
+        }
+        _applyCitationJump(target);
+      },
+    ),
+  );
 
   Widget _buildToolsPanel(
     AppSettings settings,
@@ -427,17 +731,6 @@ class _ReaderScreenState extends State<ReaderScreen>
     required bool wide,
   }) {
     final aiEnabled = widget.controller.aiConfig.enabled;
-    final reference = _referenceBlock;
-    final useExplicitReference =
-        reference != null &&
-        _chapter.blocks.any((block) => block.id == reference.id);
-    final texts = _chapter.blocks.where(
-      (block) => block.kind != BlockKind.gap && block.kind != BlockKind.figure,
-    );
-    final referenceText = useExplicitReference
-        ? reference
-        : texts.where((block) => block.kind != BlockKind.heading).firstOrNull ??
-              texts.firstOrNull;
     Widget sectionHeader(
       String title,
       bool open,
@@ -523,44 +816,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                       ),
                     ),
                     if (showReferenceBody)
-                      Expanded(
-                        child: SingleChildScrollView(
-                          key: const Key('reader_reference_body'),
-                          padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (referenceText != null) ...[
-                                Text(
-                                  referenceText.id,
-                                  style: TextStyle(
-                                    color: palette.inkSecondary,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                SelectableText(
-                                  _referenceOriginal
-                                      ? referenceText.sourceText
-                                      : referenceText.displayTranslation,
-                                  style: TextStyle(
-                                    fontSize: settings.fontSize - 2,
-                                    height: settings.lineHeight,
-                                    color: palette.ink,
-                                  ),
-                                ),
-                                TextButton.icon(
-                                  onPressed: () =>
-                                      _copyBilingualBlock(referenceText),
-                                  icon: const Icon(Icons.copy, size: 14),
-                                  label: const Text('复制双语'),
-                                ),
-                              ],
-                              if (referenceText == null) const Text('暂无文字'),
-                            ],
-                          ),
-                        ),
-                      ),
+                      Expanded(child: _buildReferenceBody(settings, palette)),
                   ],
                 );
                 Widget chat = Stack(
@@ -571,22 +827,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                         child: OverflowBox(
                           minHeight: aiExpanded ? null : 420,
                           maxHeight: aiExpanded ? null : 420,
-                          child: AiCompanionScreen(
-                            key: const Key('reader_embedded_ai'),
-                            controller: widget.controller,
-                            currentBook: widget.book,
-                            currentChapterId: _chapterId,
-                            initialSelectedBlock: _aiSelectedBlock,
-                            embedded: true,
-                            onCollapse: () {
-                              FocusScope.of(context).unfocus();
-                              setState(() => _aiOpen = false);
-                            },
-                            onCitationJump: (target) {
-                              _closeTools();
-                              _applyCitationJump(target);
-                            },
-                          ),
+                          child: _buildEmbeddedAi(wide: true),
                         ),
                       ),
                     ),
@@ -669,6 +910,8 @@ class _ReaderScreenState extends State<ReaderScreen>
         _chapterId = nextChapter;
         _referenceBlock = null;
         _aiSelectedBlock = null;
+        _pendingAnchor = null;
+        _pendingRevealBlockId = null;
         _highlightedBlockId = target.blockId;
         _pendingOffset = target.blockId == null ? 0.0 : null;
         _legacyPage = null;
@@ -769,7 +1012,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (_toolsOpen || event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (_toolsVisible || event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final volumeEnabled = _canCaptureVolume;
 
@@ -869,7 +1112,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                               key: const Key('reader_ai_button'),
                               tooltip: '阅读工具',
                               icon: const Icon(Icons.vertical_split_outlined),
-                              onPressed: () => _toolsOpen
+                              onPressed: () => _toolsVisible
                                   ? _closeTools()
                                   : _openTools(ai: ctrl.aiConfig.enabled),
                             ),
@@ -907,42 +1150,104 @@ class _ReaderScreenState extends State<ReaderScreen>
                       final sideWidth = (bounds.maxWidth * .36)
                           .clamp(335.0, 500.0)
                           .toDouble();
+                      final showNarrowAi =
+                          !wide &&
+                          _toolsOpen &&
+                          _aiOpen &&
+                          ctrl.aiConfig.enabled;
+                      final available = bounds.maxHeight - 12;
+                      // Reserve enough of the real reader above the chat.
+                      // With a raised keyboard, the chat can use more space while
+                      // the same reader ScrollController remains mounted.
+                      final minAi = available < 300 ? available * .58 : 180.0;
+                      final maxAi = available < 300
+                          ? available * .82
+                          : available - 110;
+                      final chatHeight = available > 0
+                          ? (available * _mobileAiFraction)
+                                .clamp(minAi, maxAi)
+                                .toDouble()
+                          : 0.0;
                       return Stack(
                         children: [
-                          Padding(
-                            padding: EdgeInsets.only(
-                              right: _toolsOpen && wide ? sideWidth : 0,
-                            ),
-                            child: Column(
-                              children: [
-                                Expanded(
-                                  child: _usePaginatedMode
-                                      ? _buildPaginatedBody(
-                                          settings,
-                                          palette,
-                                          eink,
-                                        )
-                                      : _buildScrollBody(
-                                          settings,
-                                          palette,
-                                          eink,
-                                        ),
-                                ),
-                              ],
+                          KeyedSubtree(
+                            key: _readerBodyKey,
+                            child: Padding(
+                              key: const Key('reader_main_body'),
+                              padding: EdgeInsets.only(
+                                right: _toolsOpen && wide ? sideWidth : 0,
+                                bottom: showNarrowAi ? chatHeight + 12 : 0,
+                              ),
+                              child: Column(
+                                children: [
+                                  Expanded(
+                                    child: _usePaginatedMode
+                                        ? _buildPaginatedBody(
+                                            settings,
+                                            palette,
+                                            eink,
+                                          )
+                                        : _buildScrollBody(
+                                            settings,
+                                            palette,
+                                            eink,
+                                          ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                          if (_toolsEverOpened)
+                          if (_toolsEverOpened &&
+                              (wide || ctrl.aiConfig.enabled))
                             Positioned(
                               left: wide ? bounds.maxWidth - sideWidth : 0,
                               right: 0,
-                              top: 0,
+                              top: wide ? 0 : null,
+                              height: wide
+                                  ? null
+                                  : (showNarrowAi ? chatHeight : 420),
                               bottom: 0,
                               child: Offstage(
-                                offstage: !_toolsOpen,
-                                child: _buildToolsPanel(
-                                  settings,
-                                  palette,
-                                  wide: wide,
+                                offstage: wide ? !_toolsOpen : !showNarrowAi,
+                                child: wide
+                                    ? _buildToolsPanel(
+                                        settings,
+                                        palette,
+                                        wide: true,
+                                      )
+                                    : _buildEmbeddedAi(wide: false),
+                              ),
+                            ),
+                          if (showNarrowAi)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: chatHeight,
+                              height: 12,
+                              child: GestureDetector(
+                                key: const Key('reader_mobile_split'),
+                                behavior: HitTestBehavior.opaque,
+                                onVerticalDragUpdate: (d) {
+                                  _rememberReaderOffset();
+                                  setState(
+                                    () => _mobileAiFraction =
+                                        (_mobileAiFraction -
+                                                d.delta.dy / available)
+                                            .clamp(.25, .8)
+                                            .toDouble(),
+                                  );
+                                },
+                                onDoubleTap: () =>
+                                    setState(() => _mobileAiFraction = .48),
+                                child: ColoredBox(
+                                  color: palette.surface,
+                                  child: Center(
+                                    child: Container(
+                                      width: 32,
+                                      height: 3,
+                                      color: palette.border,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -1240,7 +1545,10 @@ class _ReaderScreenState extends State<ReaderScreen>
       ),
       child: GestureDetector(
         onTap:
-            _toolsOpen && !_usePaginatedMode && block.kind != BlockKind.figure
+            _wideReader &&
+                _toolsOpen &&
+                !_usePaginatedMode &&
+                block.kind != BlockKind.figure
             ? () => setState(() => _referenceBlock = block)
             : null,
         onLongPress: () =>
@@ -1264,7 +1572,10 @@ class _ReaderScreenState extends State<ReaderScreen>
                 });
               }
             : null,
-        child: content,
+        child: KeyedSubtree(
+          key: Key('reader_block_${block.id}'),
+          child: content,
+        ),
       ),
     );
   }
@@ -1633,7 +1944,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                                 ReadingMode.bilingual => '双语对照',
                               }),
                               selected: s.readingMode == mode,
-                              onSelected: (_) => ctrl.updateSettings(
+                              onSelected: (_) => _updateReadingLayout(
                                 s.copyWith(readingMode: mode),
                               ),
                             ),
@@ -1676,7 +1987,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                           );
                           setState(() {
                             _referenceExpanded = value;
-                            if (value) {
+                            if (value && _wideReader) {
                               _toolsOpen = true;
                               _toolsEverOpened = true;
                             } else if (!_aiOpen) {
@@ -1705,7 +2016,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                               max: 28,
                               divisions: 14,
                               onChanged: (v) =>
-                                  ctrl.updateSettings(s.copyWith(fontSize: v)),
+                                  _updateReadingLayout(s.copyWith(fontSize: v)),
                             ),
                           ),
                         ],
@@ -1728,7 +2039,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                               min: 1.3,
                               max: 2.2,
                               divisions: 18,
-                              onChanged: (v) => ctrl.updateSettings(
+                              onChanged: (v) => _updateReadingLayout(
                                 s.copyWith(lineHeight: v),
                               ),
                             ),
@@ -1823,7 +2134,9 @@ class _ReaderScreenState extends State<ReaderScreen>
                               if (!enabled) {
                                 setState(() {
                                   _aiOpen = false;
-                                  if (!_referenceExpanded) _toolsOpen = false;
+                                  if (!_referenceExpanded || !_wideReader) {
+                                    _toolsOpen = false;
+                                  }
                                 });
                               }
                             },

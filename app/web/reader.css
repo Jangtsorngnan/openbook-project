@@ -672,17 +672,21 @@ html.eink-mode.eink-paginated body:not([data-view=desk]) #reader-wrap{
   #panel{position:relative;box-shadow:none}
 }
 @media(max-width:900px){
-  #panel:not([hidden]){display:flex!important;position:fixed;inset:var(--top-h) 0 0;width:100%;height:calc(var(--tools-viewport-height,100dvh) - var(--top-h));max-height:calc(var(--tools-viewport-height,100dvh) - var(--top-h));bottom:auto;z-index:75;box-shadow:none;border-left:0;background:var(--paper)}
-  #auxMobileHead{display:flex;align-items:center;justify-content:space-between;padding:4px 12px;border-bottom:1px solid var(--line);flex:none;color:var(--muted);font-size:12px}
-  #auxMobileHead button{font-size:20px;line-height:1;padding:3px 7px}
+  /* Split the existing scrolling chapter, never replace it with the reference. */
+  body.aux-open #shell{flex-direction:column;height:calc(var(--tools-viewport-height,100dvh) - var(--top-h));bottom:auto}
+  body.aux-open #reader-wrap{flex:1 1 0;min-height:0;height:auto;width:100%;overscroll-behavior:contain}
+  #panel:not([hidden]){display:flex!important;position:relative;inset:auto;width:100%;height:auto;min-height:0;flex:0 0 clamp(210px,var(--aux-ratio,56%),calc(100% - 90px));z-index:4;box-shadow:none;border:0;border-top:1px solid var(--line);background:var(--paper)}
+  #panel.short-tools{flex-basis:clamp(min(205px,calc(100% - 70px)),var(--aux-ratio,56%),calc(100% - 65px))}
   #panel-resizer{display:none}
+  #auxSplit{position:relative;order:0;height:12px;flex:0 0 12px;z-index:5;border-bottom:1px solid var(--line)}
   #referencePane{order:1}
-  #auxSplit{order:2}
-  #aiDrawer{order:3}
+  #aiDrawer{order:2}
+  #refSetting{display:none!important}
   #auxToggle:not([hidden]){display:inline-flex;align-items:center;justify-content:center}
   #aiToggleReader{display:none!important}
+  html.eink-mode.eink-paginated body.aux-open:not([data-view=desk]) #shell{height:calc(var(--tools-viewport-height,100dvh) - var(--top-h) - 44px)}
 }
-@media(max-width:370px){body.aux-open #lang{display:none}#tb-center #auxToggle{padding:4px}}
+@media(max-width:370px){#tb-center #auxToggle{padding:4px}}
 .shelf-search{display:flex;align-items:center;gap:8px}
 #advancedSearch{position:relative;white-space:nowrap;font-size:12px;color:var(--muted)}
 #advancedSearch summary{cursor:pointer}
