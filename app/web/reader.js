@@ -878,7 +878,7 @@ const Reader=(() => {
       check();
       if(missing&&!confirm(missing+' 处缺译，将保留原文。继续导出？'))return;
       const a=document.createElement('a');
-      a.download=book.name+'_'+(bilingual?'双语对照':'中文译本')+'_'+book.edition+(missing?'_部分未译':'')+'.docx';
+      a.download=book.name+'_'+(bilingual?'双语对照':'当前译本')+'_'+book.edition+(missing?'_部分未译':'')+'.docx';
       a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
       dialog.close();
     }catch(err){if(isOpen()){dialog.close();toast(err.message||'无法导出 Word',true)}}

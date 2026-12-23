@@ -41,10 +41,19 @@ class OpenBookParser {
     String selectedEdition,
     List<String> availableEditions, {
     Map<String, String> editionLanguages = const {},
+    String? bookDirPath,
   }) {
     final clean = selectedEdition.trim();
     if (clean.isEmpty) return const <String>[];
 
+    // Rust stores independent snapshots using a marker for the selected edition.
+    // Its presence (not its contents) disables older fallback, including blank
+    // paragraphs intentionally cleared in this snapshot.
+    if (bookDirPath != null &&
+        File(p.join(bookDirPath, '数据', '参考', '版本继承', '$clean.json'))
+            .existsSync()) {
+      return <String>[clean];
+    }
     final targetVersion = parseNumericEditionVersion(clean);
     if (targetVersion == null) {
       return availableEditions.contains(clean)
@@ -328,6 +337,7 @@ class OpenBookParser {
             edition,
             candidates,
             editionLanguages: languages,
+            bookDirPath: bookDir.path,
           ).any(direct.contains),
         )
         .toList();
@@ -399,6 +409,7 @@ class OpenBookParser {
       targetEdition,
       book.editions,
       editionLanguages: book.editionLanguages,
+      bookDirPath: book.dirPath,
     );
     final mergedTranslations = _loadMergedTranslations(
       book.dirPath,

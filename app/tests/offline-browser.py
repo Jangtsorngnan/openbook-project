@@ -74,7 +74,7 @@ class OfflineBrowser(unittest.TestCase):
     def assert_export(self, page, bilingual):
         page.get_by_role("button", name="更多", exact=True).click()
         page.get_by_role("button", name="导出 Word", exact=True).click()
-        label = "双语对照" if bilingual else "中文译本"
+        label = "双语对照" if bilingual else "当前译本"
         with page.expect_download(timeout=15000) as result:
             page.get_by_role("button", name=label, exact=True).click()
         download = result.value

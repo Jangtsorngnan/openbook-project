@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from zipfile import ZipFile
 from playwright.sync_api import expect
 from contract import server, write_json
 from browser_parity import choose_view, open_advanced
@@ -168,6 +169,16 @@ def exercise(binary,automation,root):
                     expect(page.locator('#content')).to_contain_text('日本語の本文です。')
                     expect(page.locator('#content')).not_to_contain_text('中文第一版')
                     expect(page.locator('#branch-chip')).to_have_attribute('title','本书版本（现本 公开版个人稿，底本 V3）')
+                    page.on('dialog',lambda dlg: dlg.accept())
+                    page.get_by_role('button',name='更多',exact=True).click()
+                    page.get_by_role('button',name='导出 Word',exact=True).click()
+                    with page.expect_download() as result:
+                        page.get_by_role('button',name='当前译本',exact=True).click()
+                    download=result.value
+                    assert '当前译本' in download.suggested_filename and '中文译本' not in download.suggested_filename
+                    with ZipFile(download.path()) as document:
+                        assert '日本語の本文です。' in document.read('word/document.xml').decode()
+
                 assert not requests,requests
                 assert not errors,errors
                 ctx.close()
