@@ -63,7 +63,7 @@
     picker.disabled = !selected;
     $('#sourceSearch').disabled = !selected;
     $('#refreshCatalog').disabled = !selected;
-    $('#clearCatalog').disabled = !selected;
+
     $('#removeSource').disabled = !selected;
   }
 
@@ -211,7 +211,7 @@
     },'来源已添加，可刷新目录');
   };
   $('#clearCatalog').onclick=()=>mutate('正在清理…',async()=>{
-    await api(resource()+'/catalog','DELETE');
+    await api('libraries/catalogs','DELETE');
     await loadSources();
     await drawCatalog();
   },'已清理目录缓存');

@@ -187,6 +187,47 @@ impl Library {
         self.root.join("copies")
     }
 
+    /// Called under the process data lock, or while holding the library operation lock.
+    pub fn recover(&self) -> Result<(), ApiError> {
+        let registry = self.registry()?;
+        let live: BTreeSet<_> = registry
+            .copies
+            .values()
+            .map(|copy| copy.generation.as_str())
+            .collect();
+        let root = self.copies_root();
+        if root.ancestors().any(is_symlink) {
+            return Err(ApiError::forbidden("书库缓存目录不能是符号链接"));
+        }
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(disk_error(error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(disk_error)?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if live.contains(name) || !entry.file_type().map_err(disk_error)?.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            let abandoned_stage = name.strip_prefix(".stage-").is_some_and(valid_temp_suffix);
+            let verified_old_copy = name
+                .strip_prefix(".copy-")
+                .and_then(|rest| rest.split_once('-'))
+                .is_some_and(|(receipt, suffix)| {
+                    protocol::is_digest(receipt)
+                        && valid_temp_suffix(suffix)
+                        && unchanged_copy(&path, receipt).is_ok()
+                });
+            if abandoned_stage || verified_old_copy {
+                fs::remove_dir_all(path).map_err(disk_error)?;
+            }
+        }
+        Ok(())
+    }
+
     fn snapshot(&self, record: &Copy) -> Option<PathBuf> {
         if !record.generation.starts_with(".copy-") || !protocol::simple_id(&record.generation) {
             return None;
@@ -292,7 +333,7 @@ impl Library {
         let old_manifest = old_snapshot
             .as_deref()
             .zip(previous.as_ref())
-            .map(|(path, copy)| unchanged_copy(path, copy))
+            .map(|(path, copy)| unchanged_copy(path, &copy.receipt))
             .transpose()?;
         if previous
             .as_ref()
@@ -325,7 +366,7 @@ impl Library {
         }
         fs::create_dir_all(&root).map_err(disk_error)?;
         let stage = tempfile::Builder::new()
-            .prefix(".copy-")
+            .prefix(".stage-")
             .tempdir_in(&root)
             .map_err(disk_error)?;
         let book = stage.path().join("book");
@@ -364,17 +405,24 @@ impl Library {
         let receipt =
             serde_json::to_vec(&manifest).map_err(|_| ApiError::internal("无法保存书籍清单"))?;
         atomic_write_bytes(&stage.path().join("manifest.json"), &receipt).map_err(disk_error)?;
-        let generation = stage
+        let receipt = digest(&receipt);
+        let suffix = stage
             .path()
             .file_name()
-            .expect("temporary directory name")
-            .to_string_lossy()
-            .into_owned();
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(".stage-"))
+            .expect("temporary directory name");
+        let generation = format!(".copy-{receipt}-{suffix}");
+        let target = root.join(&generation);
 
         let _guard = self
             .files
             .write()
             .map_err(|_| ApiError::internal("书库缓存暂不可用"))?;
+        if let Some((old, copy)) = old_snapshot.as_deref().zip(previous.as_ref()) {
+            unchanged_copy(old, &copy.receipt)?;
+        }
+        fs::rename(stage.path(), &target).map_err(disk_error)?;
         registry.copies.insert(
             key.clone(),
             Copy {
@@ -384,12 +432,14 @@ impl Library {
                 generation,
                 revision: entry.locator.sha256.clone(),
                 edition: manifest.edition,
-                receipt: digest(&receipt),
+                receipt,
                 bytes: manifest.bytes,
             },
         );
-        self.save(registry)?;
-        let _ = stage.keep();
+        if let Err(error) = self.save(registry) {
+            let _ = fs::remove_dir_all(&target);
+            return Err(error);
+        }
         if let Some(old) = old_snapshot {
             if let Err(error) = fs::remove_dir_all(old) {
                 tracing::warn!("清理旧书籍副本失败: {error}");
@@ -406,7 +456,7 @@ impl Library {
         let record = registry.copies.remove(key);
         let snapshot = record.as_ref().and_then(|record| self.snapshot(record));
         if let Some((path, copy)) = snapshot.as_deref().zip(record.as_ref()) {
-            unchanged_copy(path, copy)?;
+            unchanged_copy(path, &copy.receipt)?;
         }
         self.save(registry)?;
         if let Some(path) = snapshot {
@@ -416,11 +466,15 @@ impl Library {
     }
 }
 
+fn valid_temp_suffix(value: &str) -> bool {
+    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 fn modified_copy() -> ApiError {
     ApiError::conflict("下载目录含手动修改。请先将其中的书稿另存到本机书库")
 }
 
-fn unchanged_copy(snapshot: &Path, copy: &Copy) -> Result<Manifest, ApiError> {
+fn unchanged_copy(snapshot: &Path, expected_receipt: &str) -> Result<Manifest, ApiError> {
     fn verify(
         dir: &Path,
         book: &Path,
@@ -456,7 +510,7 @@ fn unchanged_copy(snapshot: &Path, copy: &Copy) -> Result<Manifest, ApiError> {
         return Err(modified_copy());
     }
     let bytes = fs::read(&manifest_path).map_err(disk_error)?;
-    if digest(&bytes) != copy.receipt {
+    if digest(&bytes) != expected_receipt {
         return Err(modified_copy());
     }
     let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| modified_copy())?;
@@ -707,6 +761,37 @@ fn clear_file(path: PathBuf) -> Result<(), ApiError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(disk_error(error)),
     }
+}
+
+pub async fn clear_catalogs(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    reply((|| {
+        let library = enabled(&state, peer, &headers)?;
+        let _operation = library.busy()?;
+        let root = library.root.join("catalogs");
+        if root.ancestors().any(is_symlink) {
+            return Err(ApiError::forbidden("书库缓存目录不能是符号链接"));
+        }
+        match fs::read_dir(&root) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(disk_error)?;
+                    if entry.file_name().to_str().is_some_and(protocol::is_digest)
+                        && entry.file_type().map_err(disk_error)?.is_file()
+                    {
+                        clear_file(entry.path())?;
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(disk_error(error)),
+        }
+        library.recover()?;
+        Ok(json!({"ok":true}))
+    })())
 }
 
 pub async fn clear_catalog(

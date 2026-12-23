@@ -234,7 +234,7 @@ function drawShelf(){
     if(b.library_source)controls.append(el('small',b.library_source));
     if(b.unavailable)controls.append(el('small','副本暂不可用'));
     if(libraryDownloadEnabled&&/^r[a-f0-9]{64}$/.test(b.id)){
-      const source=el('button','下载副本','offline-book');
+      const source=el('button','已下载','offline-book');
       source.type='button';
       source.onclick=()=>openLibrarySources(true);
       controls.append(source);

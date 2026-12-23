@@ -516,7 +516,11 @@ async fn main() {
             Arc::get_mut(&mut state).expect("new state").ai_private_local_mode = listener.local_addr().is_ok_and(|addr| addr.ip().is_loopback()) && env::var("OBL_AI_LOCAL_ONLY").is_ok_and(|v| v == "1");
             if !site_only && !direct && listener.local_addr().is_ok_and(|addr| addr.ip().is_loopback()) {
                 let state = Arc::get_mut(&mut state).expect("new state");
-                state.library = Some(openbook_server::library::Library::new(&state.data_dir));
+                let library = openbook_server::library::Library::new(&state.data_dir);
+                if let Err(error) = library.recover() {
+                    tracing::warn!("书库缓存恢复失败: {}", error.detail);
+                }
+                state.library = Some(library);
             }
             let router = build_router(state);
 

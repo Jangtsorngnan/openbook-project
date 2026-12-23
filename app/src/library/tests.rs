@@ -235,6 +235,17 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
     );
     api.delete(&format!("{prefix}/catalog")).await;
     api.delete(prefix).await;
+    let library = state.library.as_ref().unwrap();
+    let abandoned = library.copies_root().join(".stage-A1b2C3");
+    fs::create_dir(&abandoned).unwrap();
+    fs::write(abandoned.join("partial"), "download interrupted").unwrap();
+    api.delete("/api/libraries/catalogs").await;
+    assert!(!abandoned.exists());
+    assert_eq!(
+        api.get(&format!("{}/catalog", sources[1])).await["cached"],
+        false
+    );
+    assert!(api.get(&paths[1]).await.to_string().contains('乙'));
     assert!(api.get(&paths[0]).await.to_string().contains("新版"));
     server.abort();
     let remove_path = format!("/api/libraries/copies/{}", ids[0]);

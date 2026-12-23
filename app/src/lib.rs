@@ -252,6 +252,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/logout", post(routes::post_logout))
         .route("/api/books", get(routes::get_books))
         .route("/api/libraries", get(library::list).post(library::add_source))
+        .route("/api/libraries/catalogs", axum::routing::delete(library::clear_catalogs))
         .route("/api/libraries/copies/{book}", axum::routing::delete(library::remove_copy))
         .route("/api/libraries/{source}", axum::routing::delete(library::remove_source))
         .route("/api/libraries/{source}/catalog",
