@@ -1,23 +1,10 @@
 import 'book_models.dart';
 
-enum ReadingMode {
-  translation,
-  original,
-  bilingual,
-}
+enum ReadingMode { translation, original, bilingual }
 
-enum SearchMode {
-  exact,
-  semantic,
-}
+enum SearchMode { exact, semantic }
 
-enum ExactSearchField {
-  all,
-  title,
-  author,
-  isbn,
-  content,
-}
+enum ExactSearchField { metadata, all, title, author, isbn, tag, content }
 
 class ReadingProgress {
   const ReadingProgress({
@@ -58,14 +45,14 @@ class ReadingProgress {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'bookId': bookId,
-        'chapterId': chapterId,
-        'edition': edition,
-        'pageIndex': pageIndex,
-        'scrollOffset': scrollOffset,
-        'blockId': blockId,
-        'updatedAt': updatedAt.toIso8601String(),
-      };
+    'bookId': bookId,
+    'chapterId': chapterId,
+    'edition': edition,
+    'pageIndex': pageIndex,
+    'scrollOffset': scrollOffset,
+    'blockId': blockId,
+    'updatedAt': updatedAt.toIso8601String(),
+  };
 
   factory ReadingProgress.fromJson(Map<String, dynamic> json) {
     return ReadingProgress(
@@ -75,7 +62,8 @@ class ReadingProgress {
       pageIndex: (json['pageIndex'] as num?)?.toInt() ?? 0,
       scrollOffset: (json['scrollOffset'] as num?)?.toDouble() ?? 0.0,
       blockId: json['blockId']?.toString(),
-      updatedAt: DateTime.tryParse((json['updatedAt'] ?? '').toString()) ??
+      updatedAt:
+          DateTime.tryParse((json['updatedAt'] ?? '').toString()) ??
           DateTime.fromMillisecondsSinceEpoch(0),
     );
   }
@@ -85,8 +73,11 @@ class AppSettings {
   const AppSettings({
     this.fontSize = 18.0,
     this.lineHeight = 1.65,
-    this.readingMode = ReadingMode.bilingual,
+    this.readingMode = ReadingMode.translation,
     this.einkMode = false,
+    this.darkThemeEnabled = false,
+    this.advancedReadingOpen = false,
+    this.referenceEnabled = false,
     this.einkPaginated = true,
     this.volumeKeysEnabled = false,
     this.einkFullRefreshEvery = 0,
@@ -97,6 +88,9 @@ class AppSettings {
   final double lineHeight;
   final ReadingMode readingMode;
   final bool einkMode;
+  final bool darkThemeEnabled;
+  final bool advancedReadingOpen;
+  final bool referenceEnabled;
   final bool einkPaginated;
   final bool volumeKeysEnabled;
   final int einkFullRefreshEvery;
@@ -109,6 +103,9 @@ class AppSettings {
     double? lineHeight,
     ReadingMode? readingMode,
     bool? einkMode,
+    bool? darkThemeEnabled,
+    bool? advancedReadingOpen,
+    bool? referenceEnabled,
     bool? einkPaginated,
     bool? volumeKeysEnabled,
     int? einkFullRefreshEvery,
@@ -119,6 +116,9 @@ class AppSettings {
       lineHeight: lineHeight ?? this.lineHeight,
       readingMode: readingMode ?? this.readingMode,
       einkMode: einkMode ?? this.einkMode,
+      darkThemeEnabled: darkThemeEnabled ?? this.darkThemeEnabled,
+      advancedReadingOpen: advancedReadingOpen ?? this.advancedReadingOpen,
+      referenceEnabled: referenceEnabled ?? this.referenceEnabled,
       einkPaginated: einkPaginated ?? this.einkPaginated,
       volumeKeysEnabled: volumeKeysEnabled ?? this.volumeKeysEnabled,
       einkFullRefreshEvery: einkFullRefreshEvery ?? this.einkFullRefreshEvery,
@@ -127,30 +127,43 @@ class AppSettings {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'fontSize': fontSize,
-        'lineHeight': lineHeight,
-        'readingMode': readingMode.name,
-        'einkMode': einkMode,
-        'einkPaginated': einkPaginated,
-        'volumeKeysEnabled': volumeKeysEnabled,
-        'einkFullRefreshEvery': einkFullRefreshEvery,
-        'semanticServerUrl': semanticServerUrl,
-      };
+    'fontSize': fontSize,
+    'lineHeight': lineHeight,
+    'readingMode': readingMode.name,
+    'einkMode': einkMode,
+    'darkThemeEnabled': darkThemeEnabled,
+    'advancedReadingOpen': advancedReadingOpen,
+    'referenceEnabled': referenceEnabled,
+    'einkPaginated': einkPaginated,
+    'volumeKeysEnabled': volumeKeysEnabled,
+    'einkFullRefreshEvery': einkFullRefreshEvery,
+    'semanticServerUrl': semanticServerUrl,
+  };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
-    final modeName = (json['readingMode'] ?? 'bilingual').toString();
+    final modeName = (json['readingMode'] ?? 'translation').toString();
     final mode = ReadingMode.values.firstWhere(
       (m) => m.name == modeName,
-      orElse: () => ReadingMode.bilingual,
+      orElse: () => ReadingMode.translation,
     );
     return AppSettings(
-      fontSize: ((json['fontSize'] as num?)?.toDouble() ?? 18.0).clamp(13.0, 30.0),
-      lineHeight: ((json['lineHeight'] as num?)?.toDouble() ?? 1.65).clamp(1.2, 2.4),
+      fontSize: ((json['fontSize'] as num?)?.toDouble() ?? 18.0).clamp(
+        13.0,
+        30.0,
+      ),
+      lineHeight: ((json['lineHeight'] as num?)?.toDouble() ?? 1.65).clamp(
+        1.2,
+        2.4,
+      ),
       readingMode: mode,
       einkMode: json['einkMode'] == true,
+      darkThemeEnabled: json['darkThemeEnabled'] == true,
+      advancedReadingOpen: json['advancedReadingOpen'] == true,
+      referenceEnabled: json['referenceEnabled'] == true,
       einkPaginated: json['einkPaginated'] != false,
       volumeKeysEnabled: json['volumeKeysEnabled'] == true,
-      einkFullRefreshEvery: (json['einkFullRefreshEvery'] as num?)?.toInt() ?? 0,
+      einkFullRefreshEvery:
+          (json['einkFullRefreshEvery'] as num?)?.toInt() ?? 0,
       semanticServerUrl: (json['semanticServerUrl'] ?? '').toString().trim(),
     );
   }
@@ -171,11 +184,11 @@ class GitRepoSource {
       'https://github.com/Jangtsorngnan/openbook-library';
 
   static GitRepoSource defaultPreset() => const GitRepoSource(
-        id: 'default-openbook-library',
-        name: 'OpenBook 官方书库',
-        url: defaultRepoUrl,
-        branch: 'main',
-      );
+    id: 'default-openbook-library',
+    name: 'OpenBook 官方书库',
+    url: defaultRepoUrl,
+    branch: 'main',
+  );
 
   final String id;
   final String name;
@@ -206,14 +219,14 @@ class GitRepoSource {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'name': name,
-        'url': url,
-        'branch': branch,
-        'token': token,
-        'lastSyncedAt': lastSyncedAt?.toIso8601String(),
-        'lastBookCount': lastBookCount,
-      };
+    'id': id,
+    'name': name,
+    'url': url,
+    'branch': branch,
+    'token': token,
+    'lastSyncedAt': lastSyncedAt?.toIso8601String(),
+    'lastBookCount': lastBookCount,
+  };
 
   factory GitRepoSource.fromJson(Map<String, dynamic> json) {
     return GitRepoSource(
@@ -232,14 +245,7 @@ class GitRepoSource {
   }
 }
 
-enum SyncStage {
-  idle,
-  downloading,
-  extracting,
-  applying,
-  done,
-  error,
-}
+enum SyncStage { idle, downloading, extracting, applying, done, error }
 
 class SyncProgress {
   const SyncProgress({
@@ -251,11 +257,11 @@ class SyncProgress {
   });
 
   const SyncProgress.idle()
-      : stage = SyncStage.idle,
-        message = '',
-        receivedBytes = 0,
-        totalBytes = 0,
-        fraction = null;
+    : stage = SyncStage.idle,
+      message = '',
+      receivedBytes = 0,
+      totalBytes = 0,
+      fraction = null;
 
   final SyncStage stage;
   final String message;

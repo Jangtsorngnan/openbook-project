@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import zipfile
+from browser_parity import choose_view, open_advanced
 from playwright.sync_api import expect
 from contract import server, write_json, PNG, IMAGE
 
@@ -109,7 +110,7 @@ def exercise(binary, automation, root):
             expect(fig.locator('.fig-removed')).to_be_hidden()
             assert src.read_bytes()==original
             assert (book/'数据/资源'/IMAGE).read_bytes()==PNG
-            page.locator('button[data-view="pure"]').click()
+            choose_view(page, 'pure')
             expect(page.locator('#content .blk-figure img')).to_be_visible()
             expect(page.locator('#content .figure-actions')).to_have_count(0)
         finally:

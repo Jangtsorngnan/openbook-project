@@ -40,6 +40,15 @@ function toggleEinkPagination(){
 }
 
 const url=(b,c)=>'#/read/'+b+'/'+c;
+function notifyAiState(){
+  window.dispatchEvent(new CustomEvent('openbook:state',{detail:{books:library.slice(),shelf,admin}}));
+}
+window.OpenBookShelf={
+  getBooks:()=>library.slice(),
+  getShelf:()=>shelf,
+  isAdmin:()=>admin,
+  notify:message
+};
 function message(text){
   $('#notice').textContent=text;$('#notice').hidden=false;
   clearTimeout(timer);timer=setTimeout(()=>$('#notice').hidden=true,2900);
@@ -89,8 +98,9 @@ const relatedTerms = [
   ['传记','自传','回忆录'],
   ['语法','文法'],
 ];
-function matchesBook(book,query){
-  const fields=[book.title,book.author,book.public_source,...(book.public_tags||[]),...privateTags(book)].map(normalizeTerm);
+function matchesBook(book,query,selected='all'){
+  const fieldsByType={title:[book.title],author:[book.author],source:[book.public_source],tags:[...(book.public_tags||[]),...privateTags(book)]};
+  const fields=(fieldsByType[selected]||Object.values(fieldsByType).flat()).map(normalizeTerm);
   const contains=word=>fields.some(field=>field.includes(word));
   return query.split(/[\s,，、]+/).every(word=>{
     if(contains(word))return true;
@@ -107,7 +117,7 @@ function searchShelf(){
   semanticIds=[];
   drawShelf();
   const query=$('#search').value.trim();
-  if(!query||query.length>500||shelf!=='site'||shelfOffline)return;
+  if(!query||query.length>500||shelf!=='site'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
   searchTimer=setTimeout(async()=>{
     try{
       const status=await api('search/status');
@@ -138,7 +148,8 @@ function drawShelf(){
   const books=library.filter(book=>!!book.local===(shelf==='local'));
   const query=normalizeTerm($('#search').value),grid=$('#grid');
   grid.replaceChildren();
-  const results=query?books.filter(book=>matchesBook(book,query))
+  const selected=$('#advancedSearch').open?$('#searchField').value:'all';
+  const results=query?books.filter(book=>matchesBook(book,query,selected))
     .sort((a,b)=>bookRank(a,query)-bookRank(b,query)):books;
   if(query && shelf==='site'){
     for(const id of semanticIds){
@@ -232,7 +243,7 @@ async function route(){
       if(!await Reader.hide())return;
       if(kind==='read')history.replaceState(null,'','#/');
       renderedHash=location.hash;
-      $('#shelf').hidden=false;document.title='OpenBook Project';searchShelf();scrollTo(0,0);return;
+      $('#shelf').hidden=false;document.title='OpenBook Project';searchShelf();notifyAiState();scrollTo(0,0);return;
     }
     shelf=active.local?'local':'site';
     const next=await api('book/'+id+(active.local?'?edition='+encodeURIComponent(editionOf(active)):''));
@@ -250,6 +261,7 @@ async function route(){
     }
     document.title=next.title+' · OpenBook Project';
     $('#notice').hidden=true;
+    notifyAiState();
   }catch(e){if(current===ticket)message(e.message)}
   finally{
     if(current===ticket&&!redirecting){
@@ -275,6 +287,8 @@ $('#shelves').onclick=e=>{
   shelf=e.target.dataset.shelf;$('#search').value='';searchShelf();
 };
 $('#search').oninput=searchShelf;
+$('#searchField').onchange=$('#semanticSearch').onchange=searchShelf;
+$('#advancedSearch').addEventListener('toggle',searchShelf);
 $('#einkToggleReader')?.addEventListener('click',toggleEinkMode);
 $('#einkScrollToggle')?.addEventListener('click',toggleEinkPagination);
 window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());route()};

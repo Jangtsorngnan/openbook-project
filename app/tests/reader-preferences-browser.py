@@ -3,6 +3,7 @@ import json
 import os
 import re
 from zipfile import ZipFile
+from browser_parity import choose_view, open_advanced
 from playwright.sync_api import expect
 from contract import direct_fixture, server, write_json
 
@@ -11,6 +12,7 @@ def verify_preferences_layout(page):
     # Wait for the responsive mode switch and dialog rendering before measuring.
     expect(page.locator('#preferences')).to_be_visible()
     expect(page.locator('#desk-display-settings')).to_be_visible()
+    open_advanced(page)
     # Native radio/checkboxes must not inherit full-width text input styles.
     for label in page.locator('#desk-display-settings :is(.radio-card,.check-line)').all():
         expect(label).to_be_visible()
@@ -31,7 +33,7 @@ def verify_issue_link(page, origin):
     assert 'noopener' in issue.get_attribute('rel')
     for width in (1440,420,320):
         page.set_viewport_size({'width':width,'height':740})
-        for item in page.locator('#shelfBar .bar-actions > *').all():
+        for item in page.locator('#shelfBar .bar-actions > *:visible').all():
             b=item.bounding_box()
             assert b and b['x']>=0 and b['x']+b['width']<=width+1, (width,b)
         assert page.locator('#shelfBar').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
@@ -50,8 +52,7 @@ def verify_issue_link(page, origin):
 def desk_fonts(page, width):
     paragraph=page.locator('#content .blk[data-id="C001-P001"]')
     page.set_viewport_size({"width":width,"height":800})
-    if width<720: page.locator("#compact").select_option("desk")
-    else: page.locator('button[data-view="desk"]').click()
+    choose_view(page,"desk")
     expect(page.locator('body')).to_have_attribute('data-view','desk')
     sizes={}
     for size in ("16","21"):
@@ -95,7 +96,7 @@ def exercise(binary, automation, root):
             page.on('request',lambda req:writes.append(req.method) if '/api/' in req.url and req.method!='GET' else None)
             verify_issue_link(page,origin)
             page.goto(origin+'/#/read/one/C001')
-            page.locator('[data-view=pure]').click()
+            choose_view(page, 'pure')
             page.locator('#mode-en').click()
             page.locator('#size').click()
             page.locator('#larger').click()
@@ -122,9 +123,10 @@ def exercise(binary, automation, root):
             page.locator('#btn-library').click()
             page.locator('#grid a').filter(has_text='第二本').click()
             read_state()
-            page.locator('[data-view=desk]').click()
+            choose_view(page, 'desk')
             page.locator('#size').click()
-            controls={'set-font':'16','set-ws-font':'18','set-expand-up':'2','set-expand-down':'3','set-offset':'8'}
+            open_advanced(page)
+            controls={'set-font':'16','set-ws-font':'18','set-offset':'8'}
             switches=['set-notes-open','set-sentence-locate','set-autosave']
             for key,val in controls.items(): page.locator('#'+key).select_option(val)
             for key in switches: page.locator('#'+key).uncheck()
@@ -135,6 +137,7 @@ def exercise(binary, automation, root):
             page.locator('#settings-submit').click()
             def desk_state():
                 page.locator('#size').click()
+                open_advanced(page)
                 for key,val in controls.items(): expect(page.locator('#'+key)).to_have_value(val)
                 for key in switches: expect(page.locator('#'+key)).not_to_be_checked()
                 expect(page.locator('#set-en')).to_be_checked()
@@ -154,7 +157,7 @@ def exercise(binary, automation, root):
             expect(page.locator('#desk-display-settings')).to_be_hidden()
             page.locator('#preferences button[aria-label=关闭]').click()
             read_state()
-            page.locator('#compact').select_option('parallel')
+            choose_view(page, 'parallel')
             expect(page.locator('#content .pair').first).to_have_css('font-size','21px')
             page.reload()
             expect(page.locator('body')).to_have_attribute('data-view','parallel')
@@ -207,11 +210,11 @@ def local_editions(binary,automation,root):
             page.locator('#preferences button[aria-label=关闭]').click()
             assert page.evaluate("JSON.parse(localStorage.getItem('reader.settings.global')).target===undefined")
             for mode in ('pure','parallel'):
-                page.locator(f'button[data-view="{mode}"]').click()
+                choose_view(page, mode)
                 expect(page.locator('#content')).to_contain_text('二版正文')
                 expect(label).to_contain_text('二版分部')
                 expect(page.locator('#toc-list .active')).to_contain_text('二版章名')
-            page.locator('button[data-view=desk]').click()
+            choose_view(page, 'desk')
             expect(label).to_contain_text('一版分部')
             page.locator('#branch-chip').click()
             page.locator('#set-base').select_option('V1')

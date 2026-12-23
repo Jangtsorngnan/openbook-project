@@ -63,6 +63,10 @@ void main() {
 
       expect(find.text('OpenBook'), findsOneWidget);
       expect(find.text('山谷来信'), findsWidgets);
+      expect(find.text('文学 (1)'), findsNothing);
+      expect(find.byKey(const Key('tag_chip_历史')), findsNothing);
+      await tester.tap(find.byKey(const Key('advanced_search_toggle')));
+      await tester.pump();
       expect(find.text('文学 (1)'), findsOneWidget);
       expect(find.text('历史 (0)'), findsOneWidget);
 
@@ -75,7 +79,10 @@ void main() {
       await tester.pump();
       expect(find.text('山谷来信'), findsWidgets);
 
-      // Offline exact content search.
+      // Offline exact content search appears only under Advanced; default searches book metadata.
+      await tester.ensureVisible(find.byKey(const Key('exact_field_content')));
+      await tester.tap(find.byKey(const Key('exact_field_content')));
+      await tester.pump();
       await tester.enterText(find.byKey(const Key('search_input')), 'piano');
       await tester.pump();
       expect(find.textContaining('离线精确命中'), findsOneWidget);
@@ -152,8 +159,10 @@ void main() {
       final v1 = <String, String>{
         'C001-B0001': '第一章 墨水屏分页测试',
         for (var i = 2; i <= 18; i++)
-          'C001-B${i.toString().padLeft(4, '0')}':
-              '第 $i 段中文测试正文，用于验证软件墨水屏模式在手机竖屏视口下能够准确按高度分页并通过左右点击翻页。',
+          'C001-B${i.toString().padLeft(4, '0')}': List.filled(
+            i == 2 ? 80 : 1,
+            '第 $i 段中文测试正文，用于验证软件墨水屏模式在手机竖屏视口下能够准确按高度分页并通过左右点击翻页。',
+          ).join(' '),
       };
       File(p.join(dataDir.path, '原文', 'C001.json'))
           .writeAsStringSync(jsonEncode(blocks));
@@ -251,7 +260,8 @@ void main() {
       // Tap center 40% -> reveals toolbar.
       await tester.tapAt(tapAreaRect.center);
       await tester.pump();
-      expect(find.byKey(const Key('reading_mode_translation')), findsOneWidget);
+      expect(find.byKey(const Key('reading_mode_translation')), findsNothing);
+      expect(find.byKey(const Key('reader_settings_button')), findsOneWidget);
 
       // Keyboard ArrowRight turns page cleanly.
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);

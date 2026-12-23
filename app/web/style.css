@@ -43,10 +43,10 @@ dialog input:not([type=checkbox]):not([type=radio]),textarea{background:#fffefb;
 .options{padding:3px;border-radius:10px;background:#eceee9;gap:2px;font-size:13px}
 .options button{padding:5px 10px}
 output{min-width:50px;text-align:center;font-size:15px}
-#numbers{appearance:none;cursor:pointer;margin:0;width:44px;height:26px;padding:3px;background:#d0d6d0;border:0;border-radius:14px}
-#numbers:checked{background:var(--green)}
-#numbers:before{content:"";display:block;width:20px;height:20px;background:white;border-radius:50%}
-#numbers:checked:before{margin-left:18px}
+#preferences input[role=switch]{appearance:none;cursor:pointer;margin:0;width:44px;height:26px;padding:3px;background:#d0d6d0;border:0;border-radius:14px}
+#preferences input[role=switch]:checked{background:var(--green)}
+#preferences input[role=switch]:before{content:"";display:block;width:20px;height:20px;background:white;border-radius:50%}
+#preferences input[role=switch]:checked:before{margin-left:18px}
 
 #shelves{display:flex;padding:3px;border-radius:11px;background:#e9ede6;gap:2px;font-size:13px}
 #shelves button{color:#637468;min-width:68px;padding:5px 14px}
