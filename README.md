@@ -12,8 +12,9 @@
 
 <p align="center"><img src="docs/screenshots/bookshelf.png" width="840" alt="公版书库，两本书的封面与书名"></p>
 <details>
-<summary>工作台预览</summary>
+<summary>工作台与手机阅读预览</summary>
 <p align="center"><img src="docs/screenshots/workbench.png" width="1080" alt="原文和译文校订工作台"></p>
+<p align="center"><img src="docs/screenshots/mobile-reading.png" width="320" alt="手机网页端纯读模式"></p>
 </details>
 
 ## 开始使用
