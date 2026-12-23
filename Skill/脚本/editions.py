@@ -1,7 +1,7 @@
 """新版本以独立文件继承底本。待修段与已完成段分开记录。"""
 import hashlib
 from pathlib import Path
-from book_layout import version_dir
+from book_layout import version_dir, edition_language
 from book_records import read_json
 
 
@@ -39,7 +39,10 @@ def finish(book, version, keys):
 
 def inherit(book, version, base, include_equal=False):
     """新建时复制。补齐旧版时只填缺章、缺键及空值。"""
-    from library import atomic, dump
+    from library import atomic, dump, config
+    info = config(book)
+    if edition_language(info, version) != edition_language(info, base):
+        raise ValueError("不同语言译本不可继承；请从原文建立新译本")
     dest, src = version_dir(book, version), version_dir(book, base)
     path = record(book, version)
     if dest.resolve() == src.resolve() or path.exists():

@@ -63,3 +63,18 @@ test('reader settings has a labelled gear and preserves the existing dialog trig
   assert.doesNotMatch(trigger,/>Aa</);
   assert.match(src,/\$\('#size'\)\.onclick=\(\)=>\{[\s\S]*?\$\('#preferences'\)\.showModal\(\)/);
 });
+
+test('language groups use metadata only, distinguish empty and legacy editions',()=>{
+  const scope=vm.createContext({});vm.runInContext(src.slice(src.indexOf('const BookLanguages='),src.indexOf('const Reader='))+';globalThis.L=BookLanguages;',scope);
+  const L=scope.L,book={source_language:'en',translation_languages:['zh','ja','de','zh'],editions:['V1','V2','V3','V4','V5'],edition_languages:{V1:'zh',V2:'zh',V3:'ja',V4:'fr'}};
+  assert.equal(L.cardText(book).text,'原 英 · 译 中 日');assert.equal(L.cardText(book).extra,1);
+  assert.equal(L.cardText({...book,edition:'V3'}).text,'原 英 · 译 日 中');
+  assert.ok(!L.cardText(book,Infinity).text.includes('法'));
+  assert.equal(L.cardText({source_language:'zh',translation_languages:['zh']}).text,'原/译 中');
+  assert.equal(L.cardText({source_language:'en',edition_languages:{V1:'zh'},editions:['V1']}).text,'原 英');
+  assert.equal(L.cardText({source_language:'unknown',edition:'V1',count:2}).text,'');
+  assert.equal(L.cardText({source_language:'English',translation_languages:['中文']}).text,'原 英 · 译 中');
+  const groups=L.groups(book);assert.deepEqual(Array.from(groups.get('zh')),['V1','V2']);assert.deepEqual(Array.from(groups.get('fr')),['V4']);assert.deepEqual(Array.from(groups.get('')),['V5']);
+  assert.ok(L.matches(book,'en'));assert.ok(L.matches(book,'ja'));assert.ok(!L.matches(book,'fr'));assert.ok(!L.matches({},'en'));assert.ok(L.matches({},''));
+  assert.ok(L.sameLanguage(book,'V1','V2'));assert.ok(!L.sameLanguage(book,'V1','V3'));assert.ok(!L.sameLanguage(book,'V1','V5'));assert.ok(L.sameLanguage(book,'V1','我的稿'));
+});

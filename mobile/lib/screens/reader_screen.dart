@@ -2097,6 +2097,10 @@ class _ReaderScreenState extends State<ReaderScreen>
             final s = ctrl.settings;
             final eink = s.einkMode;
             final palette = OpenBookPalette.resolve(context, einkMode: eink);
+            final activeLanguage = widget.book.editionLanguages[_edition] ?? '';
+            final languageEditions = widget.book.editionsForLanguage(
+              activeLanguage,
+            );
 
             return SafeArea(
               child: Padding(
@@ -2153,22 +2157,54 @@ class _ReaderScreenState extends State<ReaderScreen>
                             ),
                         ],
                       ),
-                      if (widget.book.editions.isNotEmpty)
+                      if (widget.book.editions.isNotEmpty) ...[
+                        Row(
+                          children: [
+                            const Expanded(child: Text('译文语言')),
+                            DropdownButton<String>(
+                              key: const Key('language_selector_button'),
+                              value: activeLanguage,
+                              onChanged: (language) {
+                                if (language == null ||
+                                    language == activeLanguage)
+                                  return;
+                                final choices = widget.book.editionsForLanguage(
+                                  language,
+                                );
+                                if (choices.isEmpty) return;
+                                final selected =
+                                    choices.contains(widget.book.defaultEdition)
+                                    ? widget.book.defaultEdition
+                                    : choices.last;
+                                _selectEdition(selected);
+                                Navigator.of(context).pop();
+                              },
+                              items: widget.book.languageGroups
+                                  .map(
+                                    (language) => DropdownMenuItem(
+                                      value: language,
+                                      child: Text(bookLanguageLabel(language)),
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
+                          ],
+                        ),
                         Row(
                           children: [
                             const Expanded(child: Text('版次')),
                             DropdownButton<String>(
                               key: const Key('edition_selector_button'),
-                              value: widget.book.editions.contains(_edition)
+                              value: languageEditions.contains(_edition)
                                   ? _edition
-                                  : widget.book.editions.first,
+                                  : languageEditions.firstOrNull,
                               onChanged: (ed) {
                                 if (ed != null) {
                                   _selectEdition(ed);
                                   Navigator.of(context).pop();
                                 }
                               },
-                              items: widget.book.editions
+                              items: languageEditions
                                   .map(
                                     (ed) => DropdownMenuItem(
                                       value: ed,
@@ -2179,6 +2215,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                             ),
                           ],
                         ),
+                      ],
                       SwitchListTile(
                         key: const Key('reader_reference_switch'),
                         contentPadding: EdgeInsets.zero,

@@ -159,3 +159,13 @@ html.eink-mode #notice{
   color:#ffffff !important;
   border:1px solid #000000 !important;
 }
+
+/* Shelf metadata stays one compact line. Only an explicit expansion may wrap. */
+.card .meta{display:flex;flex-wrap:nowrap;gap:3px 6px;align-items:center;min-width:0}
+.card .meta .book-author{margin-right:0;min-width:1em;flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .meta .book-languages{display:inline-flex;flex:0 0 auto;align-items:center;gap:3px;white-space:nowrap;color:var(--muted);max-width:100%}
+.card .meta .book-languages.expanded{white-space:normal;flex:0 1 auto;flex-wrap:wrap}
+.card .meta .language-label{min-width:0;overflow-wrap:anywhere}
+.card .meta .language-more{font:inherit;color:var(--green);padding:0 3px;border:1px solid var(--line);border-radius:4px;line-height:1.35}
+.card .meta:has(.book-languages.expanded){flex-wrap:wrap}
+@media(max-width:390px){.card .meta{font-size:10px;gap:3px}.card .meta .book-languages{gap:2px}.card .meta .language-more{padding:0 2px}}

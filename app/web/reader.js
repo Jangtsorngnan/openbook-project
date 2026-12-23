@@ -1,4 +1,73 @@
 'use strict';
+// Shared language display and edition grouping. Language means an explicit
+// metadata value, never a guess from the title, text, or V-number.
+const BookLanguages=(()=>{
+  const aliases={中文:'zh',汉语:'zh',Chinese:'zh',chinese:'zh',英语:'en',English:'en',english:'en',日语:'ja',日本語:'ja',Japanese:'ja',japanese:'ja',法语:'fr',德语:'de',韩语:'ko',俄语:'ru',西班牙语:'es'};
+  const short={zh:'中',en:'英',ja:'日',fr:'法',de:'德',ko:'韩',ru:'俄',es:'西',pt:'葡',it:'意',ar:'阿',hi:'印',la:'拉',el:'希',nl:'荷',pl:'波',tr:'土',vi:'越',th:'泰',id:'印尼',uk:'乌',sv:'瑞',no:'挪',da:'丹',fi:'芬',he:'希伯',fa:'波斯',cs:'捷',ro:'罗',hu:'匈'};
+  const code=value=>{
+    if(typeof value!=='string')return '';
+    const raw=value.trim(),alias=Object.hasOwn(aliases,raw)?aliases[raw]:raw;
+    const v=alias.toLowerCase().replaceAll('_','-');
+    if(['und','zxx','mul','unknown','none'].includes(v))return '';
+    return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(v)&&v.length<=35?v:'';
+  };
+  const label=value=>{
+    const v=code(value);
+    if(!v)return '未标注';
+    if(['zh-hans','zh-cn','zh-sg'].includes(v))return '简中';
+    if(['zh-hant','zh-tw','zh-hk','zh-mo'].includes(v))return '繁中';
+    const base=v.split('-')[0];
+    return short[base]||base.toUpperCase();
+  };
+  let names;
+  try{names=new Intl.DisplayNames(['zh-CN'],{type:'language'});}catch{}
+  const full=value=>{const v=code(value);if(!v)return '未标注语言';try{return names?.of(v)||label(v)}catch{return label(v)}};
+  const editionMap=book=>{
+    const map=new Map();
+    for(const ed of book?.editions||[]){
+      const lang=code(Object.hasOwn(book?.edition_languages||{},ed)?book.edition_languages[ed]:null);
+      map.set(ed,lang);
+    }
+    return map;
+  };
+  const groups=book=>{
+    const map=editionMap(book),groups=new Map();
+    for(const [ed,lang] of map){if(!groups.has(lang))groups.set(lang,[]);groups.get(lang).push(ed)}
+    return groups;
+  };
+  const catalog=book=>{
+    const source=code(book?.source_language);
+    const langs=Array.isArray(book?.translation_languages)?book.translation_languages:[];
+    const translations=[...new Set(langs.map(code).filter(Boolean))];
+    const current=code(Object.hasOwn(book?.edition_languages||{},book?.edition)?book.edition_languages[book.edition]:null);
+    // The default readable translation is the most useful visible language.
+    const index=translations.indexOf(current);
+    if(index>0){translations.splice(index,1);translations.unshift(current)}
+    return {source,translations};
+  };
+  const cardText=(book,max=2)=>{
+    const {source,translations}=catalog(book);
+    const uniqueLabels=[...new Set(translations.map(label))];
+    if(source&&uniqueLabels.length===1&&uniqueLabels[0]===label(source))return {text:'原/译 '+label(source),extra:0,full:'原文：'+full(source)+'；译文：'+translations.map(full).join('、')};
+    const labels=uniqueLabels.slice(0,max),extra=Math.max(0,uniqueLabels.length-max);
+    return {
+      text:[source?'原 '+label(source):'',labels.length?'译 '+labels.join(' '):''].filter(Boolean).join(' · '),
+      extra,full:[source?'原文：'+full(source):'',translations.length?'译文：'+translations.map(full).join('、'):''].filter(Boolean).join('；')
+    };
+  };
+  const matches=(book,language)=>{
+    if(!language)return true;
+    const {source,translations}=catalog(book);
+    return source===language||translations.includes(language);
+  };
+  const sameLanguage=(book,a,b)=>{
+    const map=editionMap(book);
+    // A new personal draft inherits its chosen base; two existing versions
+    // must not silently inherit across known/unknown language boundaries.
+    return !map.has(a)||!map.has(b)||map.get(a)===map.get(b);
+  };
+  return {code,label,full,editionMap,groups,catalog,cardText,matches,sameLanguage};
+})();
 const Reader=(() => {
   const $ = s => document.querySelector(s);
   const content = $('#content');
@@ -210,7 +279,8 @@ const Reader=(() => {
     const baseEntry = state.base ? state.raw.versions[state.base]?.[ch.code] : null;
     const baseMap = baseEntry ? { ...baseEntry.map } : {};
     const tgtEntry = state.raw.versions[state.target]?.[ch.code] || null;
-    const workMap = tgtEntry ? { ...baseMap, ...tgtEntry.map } : { ...baseMap };
+    const sameLanguage=BookLanguages.sameLanguage(state.book,state.base,state.target);
+    const workMap = tgtEntry ? (sameLanguage?{...baseMap,...tgtEntry.map}:{...tgtEntry.map}) : {...baseMap};
     ch.baseMap = baseMap;
     ch.workMap = workMap;
     applyDrafts(ch);
@@ -227,8 +297,8 @@ const Reader=(() => {
     const base = s.base && state.versions.includes(s.base)
       ? s.base : (state.versions.length ? state.versions[state.versions.length - 1] : null);
     let target = String(s.target || '').trim();
-    if (!target || target.toLowerCase() === base?.toLowerCase()) target = suggestTarget(base);
-    if(state.book.local&&base&&base!==state.book.edition){
+    if (!target || target.toLowerCase() === base?.toLowerCase() || !BookLanguages.sameLanguage(state.book,base,target)) target = suggestTarget(base);
+    if(state.book.canChoose&&base&&base!==state.book.edition){
       state.book.edition=base;state.book.path=state.book.id+'@'+base;
       setPref('obl.edition.'+state.book.id,base);
       for(const ch of state.chapters)for(const b of ch.blocks)b.translated=b.versions?.[base]||'';
@@ -241,7 +311,7 @@ const Reader=(() => {
     state.fontSize = +s.fontSize || 17.5;
     state.panelFontSize = +s.wsFont || 14;
     state.autoSave = s.autoSave !== false;
-    const allVers = state.versions.filter(v => v !== target);
+    const allVers = cycleEditions(base).filter(v => v !== target);
     state.cycleVersions = allVers.slice();
     const allSteps = ['current', 'source', ...allVers];
     state.switchButtons = Array.isArray(s.switchButtons)
@@ -307,7 +377,7 @@ const Reader=(() => {
     $('#lang').hidden=pairMode();
     $('#mode-zh').textContent=asReader()?'译文':'现译';
     $('#size').hidden=false;
-    $('#branch-chip').hidden=asReader();
+    $('#branch-chip').hidden=asReader()&&state.versions.length<2;
     $('#lock').hidden=asReader()||!small.matches;
     $('#focus-state').hidden=true;
     syncAuxPanels();
@@ -395,6 +465,7 @@ const Reader=(() => {
     const fallback=!text&&!pairMode();
     el.className='read-cell '+(source||fallback?'side-source':'side-translation')+' '+b.kind;
     if(!text&&!fallback)el.classList.add('empty');
+    if(!source&&fallback)el.title='此段暂无译文，显示原文';
     setRichText(el,text||(fallback?b.text:'—'));
     return el;
   }
@@ -673,7 +744,11 @@ const Reader=(() => {
       const id=state.focusId;
       if(id&&!protectedText()&&confirm('用底本替换本段的个人修改？'))restoreBase(id);
     };
-    $('#exportWord').onclick=()=>$('#word-dialog').showModal();
+    $('#exportWord').onclick=()=>{
+      wordSession++;
+      wordBusy(false);
+      $('#word-dialog').showModal();
+    };
     $('#word-translation').onclick=()=>exportWord(false);
     $('#word-parallel').onclick=()=>exportWord(true);
     $('#exportDraft').onclick=exportDrafts;
@@ -752,13 +827,18 @@ const Reader=(() => {
     }finally{bitmap.close()}
   }
 
+  let wordSession=0;
+  function wordBusy(busy){
+    $('#word-translation').disabled=$('#word-parallel').disabled=busy;
+    if(!busy)$('#word-progress').textContent='';
+  }
   async function exportWord(bilingual){
     const dialog=$('#word-dialog'),progress=$('#word-progress'),book=state.book,series=draftKey();
-    const buttons=[$('#word-translation'),$('#word-parallel')];
+    const session=wordSession,isOpen=()=>session===wordSession&&dialog.open;
     const check=()=>{
-      if(!dialog.open||book!==state.book||series!==draftKey())throw Error('已取消');
+      if(!isOpen()||book!==state.book||series!==draftKey())throw Error('已取消');
     };
-    buttons.forEach(b=>b.disabled=true);
+    wordBusy(true);
     try{
       await flushAll();
       if(state.chapters.some(c=>c.error||c.dirty))throw Error('请先处理未保存的修改');
@@ -801,8 +881,8 @@ const Reader=(() => {
       a.download=book.name+'_'+(bilingual?'双语对照':'中文译本')+'_'+book.edition+(missing?'_部分未译':'')+'.docx';
       a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
       dialog.close();
-    }catch(err){if(dialog.open){dialog.close();toast(err.message||'无法导出 Word',true)}}
-    finally{buttons.forEach(b=>b.disabled=false);progress.textContent=''}
+    }catch(err){if(isOpen()){dialog.close();toast(err.message||'无法导出 Word',true)}}
+    finally{if(session===wordSession)wordBusy(false)}
   }
 
   async function exportDrafts(){
@@ -872,7 +952,7 @@ const Reader=(() => {
     }catch(err){toast(err.message,true)}finally{$('#publishEdit').disabled=false}
   }
   function requestChapter(book,code){
-    const edition=book.local?'?edition='+encodeURIComponent(book.edition):'';
+    const edition=(book.local||book.canChoose||directView)?'?edition='+encodeURIComponent(book.edition):'';
     return api('book/'+book.id+'/chapter/'+code+edition);
   }
 
@@ -1030,9 +1110,12 @@ const Reader=(() => {
     }
     for(const c of notes){if(!started())return false;await fetchChapter(c)}
     if(token!==navigation||!started())return false;
-    state.book={name:book.title,author:book.author,id:book.id,local:book.local,edition:book.edition,path:book.id+'@'+book.edition};
+    const canChoose=!!(book.local||directView);
+    state.versions=canChoose&&Array.isArray(book.editions)&&book.editions.length?book.editions:[book.edition];
+    state.book={name:book.title,author:book.author,id:book.id,local:book.local,canChoose,edition:book.edition,
+      path:book.id+'@'+book.edition,editions:state.versions,source_language:book.source_language,
+      edition_languages:book.edition_languages,translation_languages:book.translation_languages};
     state.current=null;state.focusId=activeRead=null;state.blockById=new Map();state.blockChapter=new Map();
-    state.versions=book.local?book.editions:[book.edition];
     state.raw={versions:Object.fromEntries(state.versions.map(v=>[v,Object.create(null)])),images:new Map()};
     state.booksRoot='当前浏览器';state.settingsReady=false;
     state.chapters=book.toc.map(c=>{
@@ -1110,7 +1193,7 @@ const Reader=(() => {
     if (state.book) {
       chip.replaceChildren();
       chip.appendChild(document.createTextNode('版本'));
-      chip.title = `本书版本（现本 ${state.target}${state.base ? '，底本 ' + state.base : ''}）`;
+      chip.title = asReader()?`本书译文版本（${state.book.edition}）`:`本书版本（现本 ${state.target}${state.base ? '，底本 ' + state.base : ''}）`;
     } else {
       chip.textContent = '版本';
       chip.title = '本书版本设置';
@@ -1682,7 +1765,11 @@ const Reader=(() => {
     }));
   }
   function positionToggleForFocus() {
-    if(asReader()){if(activeRead)selectPair(entry(activeRead));return}
+    if(asReader()){
+      if(pairMode()&&activeRead)selectPair(entry(activeRead));
+      if(!pairMode())syncReadActions();
+      return;
+    }
     const id = state.focusId;
     if (!id) { quickBar.hidden = true; copyBar.hidden = true; return; }
     updateTogglePosition(blockEl(id));
@@ -2022,6 +2109,7 @@ const Reader=(() => {
   readerWrap.addEventListener('scroll', () => {
     closeCopyMenu();scheduleAiContext();
     if(asReader()){
+      syncReadActions();syncCopyControls();
       if(referenceEnabled()&&!panelEl.hidden){clearTimeout(readRefTimer);readRefTimer=setTimeout(()=>{readRefId=null;syncReadReference()},150)}
       if(readingPositionReady){clearTimeout(readingPositionTimer);readingPositionTimer=setTimeout(saveReadingPosition,160)}
       return;
@@ -2045,7 +2133,8 @@ const Reader=(() => {
     if(asReader()){
       const row=e.target.closest('.passage');
       if(row){
-        window.OpenBookAI?.focusContext();if(!pairMode())activeRead=row.dataset.id;
+        window.OpenBookAI?.focusContext();if(!pairMode()){activeRead=row.dataset.id;syncReadActions();}
+        syncCopyControls();
         if(referenceEnabled())syncReadReference(row.dataset.id);
         scheduleAiContext();
       }return;
@@ -2305,42 +2394,57 @@ const Reader=(() => {
     updateSaveStatus();
     persistSettings();
   }
+  function cycleEditions(base){
+    return state.book?.canChoose&&!state.book.local?[base].filter(Boolean):state.versions;
+  }
+  function editionChoices(lang, preferred){
+    const groups=BookLanguages.groups(state.book);
+    const choices=$('#set-language-field').hidden?state.versions:(groups.get(lang)||[]);
+    const select=$('#set-base');
+    select.replaceChildren();
+    for(const v of choices){
+      const o=document.createElement('option');o.value=v;o.textContent=v;select.append(o);
+    }
+    if(!choices.length){const o=document.createElement('option');o.value='';o.textContent='无（从原文开始）';select.append(o);}
+    select.value=choices.includes(preferred)?preferred:choices[0]||'';
+  }
   function openSettingsDialog() {
     if (!state.book) return;
-    $('#settings-title').textContent = '本书版本 · ' + state.book.name;
-    $('#settings-submit').textContent = '保存版本设置';
-    const baseSel = $('#set-base');
-    baseSel.replaceChildren();
-    if (state.versions.length) {
-      for (const v of state.versions) {
-        const o = document.createElement('option');
-        o.value = v;
-        o.textContent = v;
-        baseSel.appendChild(o);
-      }
-    } else {
-      const o = document.createElement('option');
-      o.value = '';
-      o.textContent = '无（从原文开始）';
-      baseSel.appendChild(o);
+    const reading=asReader(),dlg=$('#settings-dialog');
+    dlg.classList.toggle('reading-version',reading);
+    $('#settings-title').textContent=(reading?'译文版本 · ':'本书版本 · ')+state.book.name;
+    $('#settings-submit').textContent=reading?'确定':'保存版本设置';
+    document.querySelector('label[for=set-base]').textContent=reading?'译文版本':'底本（只读）';
+    const chosen=reading?state.book.edition:state.base;
+    const grouped=BookLanguages.groups(state.book),language=$('#set-language');
+    language.replaceChildren();
+    const known=[...grouped.keys()].some(Boolean);
+    $('#set-language-field').hidden=!known;
+    for(const [lang] of grouped){
+      const option=document.createElement('option');option.value=lang;option.textContent=BookLanguages.full(lang);language.append(option);
     }
-    baseSel.value = state.base || (state.versions.length ? state.versions[state.versions.length - 1] : '');
-    $('#set-target').value = state.target || suggestTarget(baseSel.value);
-    $('#set-ref-follow').checked = state.refFollow !== false;
-    $('#settings-msg').hidden = true;
+    language.value=BookLanguages.editionMap(state.book).get(chosen)||'';
+    editionChoices(language.value,chosen);
+    $('#set-target').value=state.target||suggestTarget($('#set-base').value);
+    $('#set-ref-follow').checked=state.refFollow!==false;
+    $('#settings-msg').hidden=true;
     renderCycleChoices(state.switchButtons);
     renderAttachChoices(state.refAttach);
     syncRefControls();
-    $('#settings-dialog').showModal();
-    setTimeout(() => { const t = $('#set-target'); t.focus(); t.select(); }, 30);
+    dlg.showModal();
+    if(!reading)setTimeout(()=>{const t=$('#set-target');t.focus();t.select()},30);
+    else (known?language:$('#set-base')).focus();
   }
   function renderCycleChoices(selected) {
     const box = $('#set-cycle');
     box.replaceChildren();
     const target = $('#set-target').value.trim();
-    const vers = state.versions.filter(v => v !== target);
     const base = $('#set-base').value;
-    const items = [['current', '现本'], ['source', '原文'], ...vers.map(v => [v, v + (v === base ? '（底本）' : '')])];
+    const vers = cycleEditions(base).filter(v => v !== target);
+    const items = [['current', '现本'], ['source', '原文'], ...vers.map(v => {
+      const lang=BookLanguages.editionMap(state.book).get(v);
+      return [v,v+(lang?' · '+BookLanguages.label(lang):'')+(v===base?'（底本）':'')];
+    })];
     const fallback = defaultSwitchButtons($('#set-base').value || null, target);
     const sel = new Set(Array.isArray(selected) ? selected : fallback);
     for (const [val, label] of items) {
@@ -2364,7 +2468,7 @@ const Reader=(() => {
     const cur = selected !== undefined ? selected : sel.value;
     const checked = selectedSwitchButtons();
     const target = $('#set-target').value.trim();
-    const opts = ['current', 'source', ...state.versions.filter(v => v !== target)].filter(x => checked.includes(x));
+    const opts = ['current', 'source', ...cycleEditions($('#set-base').value).filter(v => v !== target)].filter(x => checked.includes(x));
     sel.replaceChildren();
     const none = document.createElement('option');
     none.value = '';
@@ -2387,7 +2491,33 @@ const Reader=(() => {
     renderAttachChoices($('#set-ref-attach').value || '');
   }
   $('#set-cycle').addEventListener('change', () => syncRefControls());
-  $('#set-base').addEventListener('change', () => { renderCycleChoices(selectedSwitchButtons()); syncRefControls(); });
+  function baseChanged(){
+    const base=$('#set-base').value,target=$('#set-target');
+    if(!asReader()&&(!BookLanguages.sameLanguage(state.book,base,target.value)||target.value===base)){
+      const saved=readJSON(KEY.bookSettings(state.book.id+'@'+base),{})?.target;
+      target.value=saved&&saved!==base&&BookLanguages.sameLanguage(state.book,base,saved)?saved:suggestTarget(base);
+    }
+    const chosen=selectedSwitchButtons().filter(x=>x==='current'||x==='source'||cycleEditions(base).includes(x));
+    if(base&&!chosen.includes(base))chosen.push(base);
+    renderCycleChoices(chosen);syncRefControls();
+  }
+  $('#set-language').addEventListener('change',()=>{editionChoices($('#set-language').value,$('#set-base').value);baseChanged()});
+  $('#set-base').addEventListener('change',baseChanged);
+  async function switchReaderEdition(edition,settings){
+    if(!state.book.canChoose||!state.versions.includes(edition))return;
+    if(!await leaveDraft())return;
+    const previous=state.book.edition,id=state.book.id,chapter=state.current.code;
+    const anchor=anchorBlock(),scrollTop=readerWrap.scrollTop;
+    if(asReader())writeJSON('reader.position.'+JSON.stringify([id,edition,chapter]),{
+      id:anchor?.dataset.id||null,dy:anchor?anchor.getBoundingClientRect().top-readerWrap.getBoundingClientRect().top:0,y:scrollTop
+    });
+    else if(state.focusId)writeJSON(KEY.focus(id+'@'+edition),{code:chapter,id:state.focusId,scrollTop});
+    if(settings)writeJSON(KEY.bookSettings(id+'@'+edition),settings);
+    setPref('obl.edition.'+id,edition);
+    $('#settings-dialog').close();
+    await route();
+    if(state.book?.id===id&&state.book.edition!==edition)setPref('obl.edition.'+id,previous);
+  }
   $('#set-target').addEventListener('input', () => { renderCycleChoices(selectedSwitchButtons()); syncRefControls(); });
   $('#settings-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -2395,10 +2525,17 @@ const Reader=(() => {
     const target = $('#set-target').value.trim();
     const msg = $('#settings-msg');
     const fail = t => { msg.hidden = false; msg.textContent = t; };
+    if(asReader()){
+      if(base&&base!==state.book.edition)await switchReaderEdition(base);
+      else $('#settings-dialog').close();
+      return;
+    }
     if (!target) return fail('请填写现本名称。');
     if (!/^[A-Za-z0-9_\-\u4e00-\u9fa5][A-Za-z0-9_\-\u4e00-\u9fa5.]*$/.test(target)) return fail('版本名只能含中文、字母、数字、下划线、短横线、点。');
     if (['原文','参考','资源','源文件','工作','交付','清洗','对照','脚本','备份','术语库','索引'].includes(target)) return fail('该名称已保留。');
     if (base && target.toLowerCase() === base.toLowerCase()) return fail('现本名称不能和底本相同。');
+    if(!BookLanguages.sameLanguage(state.book,base,target))return fail('不同语言的已有译本不能互作底本和现本，请选择同语言译本或新的校订稿。');
+    if(state.book.canChoose&&!state.book.local&&state.versions.includes(target))return fail('公开只读书库的已有译本请作为底本选择，个人现本请使用新名称。');
     const pickedBtns = selectedSwitchButtons();
     if (!pickedBtns.length) return fail('至少勾选一个参与按钮。');
     if ($('#set-ref-follow').checked && !(pickedBtns.includes('current') && pickedBtns.includes('source'))) {
@@ -2412,6 +2549,7 @@ const Reader=(() => {
       refMode: state.refMode,
       refAttach: $('#set-ref-attach').value || '',
     };
+    if(state.book.canChoose&&!state.book.local&&base!==state.book.edition){await switchReaderEdition(base,s);return;}
     await flushAll();
     if(state.chapters.some(ch=>ch.error))return fail('请先导出未保存的修改');
     state.settingsReady = false;
@@ -2894,16 +3032,24 @@ const Reader=(() => {
     const within=pane=>pane.contains(range.startContainer)&&pane.contains(range.endContainer);
     return within(content)||within(wsList)?range:null;
   }
+  function syncReadActions(){
+    if(!active||!asReader()||pairMode())return;
+    const row=entry(activeRead),wrap=readerWrap.getBoundingClientRect(),r=row?.getBoundingClientRect();
+    const visible=!!row?.matches('.passage')&&r.bottom>wrap.top&&r.top<wrap.bottom;
+    copyBar.hidden=!visible;
+    if(visible)copyBar.style.top=(row.offsetTop+4)+'px';
+  }
   function syncCopyControls(){
     const range=readingRange(),ready=!!range;
     if(range&&content.contains(range.startContainer)){
       const node=range.startContainer,row=(node.nodeType===1?node:node.parentElement)?.closest('.passage');
       if(pairMode())selectPair(row);
+      else if(asReader()&&row){activeRead=row.dataset.id;syncReadActions();}
       if(asReader()&&row&&referenceEnabled())syncReadReference(row.dataset.id);
     }
     for(const btn of quickSelection)btn.disabled=!ready;
     selectionTools.hidden=!ready&&menuTrigger!==selectionTools;
-    if(selectionAskAi)selectionAskAi.hidden=!ready||!document.documentElement.classList.contains("ai-enabled");
+    if(selectionAskAi)selectionAskAi.hidden=!(ready||(small.matches&&!!getFocus()))||!document.documentElement.classList.contains("ai-enabled");
   }
   function selectionInfo(){
     const range=readingRange();
@@ -2943,7 +3089,7 @@ const Reader=(() => {
   }
   function copyData(){
     const selection=selectionInfo();
-    const ids=selection?selection.ids:[getFocus()].filter(Boolean);
+    const ids=selection?selection.ids:[visibleTextBlock(getFocus())?.dataset.id||getFocus()].filter(Boolean);
     const rows=ids.map(id=>{
       const block=state.blockById.get(id),ch=state.blockChapter.get(id);
       if(!block||!ch)return null;
@@ -3010,7 +3156,7 @@ const Reader=(() => {
     menuData=data;menuTrigger=trigger;
     const item=act=>copyMenu.querySelector('[data-copy="'+act+'"]');
     item('selection').hidden=!selection;
-    item('para').hidden=!!selection;
+    item('para').hidden=!rows.length;
     item('other').hidden=!selection||selection.source==null;
     item('other').textContent=selection?.source?'选文＋译文':'选文＋原文';
     item('context').hidden=!selection;

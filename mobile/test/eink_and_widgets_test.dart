@@ -63,6 +63,9 @@ void main() {
 
       expect(find.text('OpenBook'), findsOneWidget);
       expect(find.text('山谷来信'), findsWidgets);
+      expect(find.text('原 英 · 译 中'), findsOneWidget);
+      expect(find.textContaining('章'), findsNothing);
+      expect(find.text('V1'), findsNothing);
       expect(find.text('文学 (1)'), findsNothing);
       expect(find.byKey(const Key('tag_chip_历史')), findsNothing);
       await tester.tap(find.byKey(const Key('advanced_search_toggle')));
@@ -101,6 +104,8 @@ void main() {
       await tester.pumpAndSettle();
 
       // Edit local book metadata & tags -> written back to 数据/项目.json.
+      await tester.longPress(find.byKey(const Key('book_card_山谷来信')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('edit_meta_山谷来信')));
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -116,6 +121,100 @@ void main() {
 
       expect(controller.books.first.author, '山谷作者');
       expect(controller.books.first.isbn, '978-7-100-99999-1');
+    },
+  );
+
+  testWidgets(
+    'Bookshelf expands additional languages; reader groups versions by language',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final data = Directory(p.join(storage.booksDir.path, '多语测试', '数据'));
+      Directory(p.join(data.path, '原文')).createSync(recursive: true);
+      File(p.join(data.path, '项目.json')).writeAsStringSync(
+        jsonEncode({
+          'title': '多语测试',
+          'author': '作者',
+          'edition': 'V2',
+          'source_language': 'en',
+          'target_language': 'zh',
+          'edition_languages': {'V3': 'ja', 'V4': 'fr'},
+        }),
+      );
+      File(p.join(data.path, '原文', 'C001.json')).writeAsStringSync(
+        jsonEncode({
+          'blocks': [
+            {
+              'id': 'C001-B0001',
+              'kind': 'paragraph',
+              'text': 'Original sentence',
+            },
+          ],
+        }),
+      );
+      for (final entry in {
+        'V1': '早版译文',
+        'V2': '最新中文',
+        'V3': '日本語翻訳',
+        'V4': 'Traduction française',
+      }.entries) {
+        Directory(p.join(data.path, entry.key)).createSync();
+        File(p.join(data.path, entry.key, 'C001.json'))
+            .writeAsStringSync(jsonEncode({'C001-B0001': entry.value}));
+      }
+      await tester.runAsync(() => controller.reloadBooks());
+      await tester.pumpWidget(OpenBookApp(controller: controller));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('book_more_languages_多语测试')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('book_more_languages_多语测试')));
+      await tester.pumpAndSettle();
+      expect(find.text('原 英 · 译 法 日 中'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('shelf_language_filter')), findsNothing);
+      await tester.tap(find.byKey(const Key('advanced_search_toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('shelf_language_filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('日').last);
+      await tester.pumpAndSettle();
+      expect(controller.selectedLanguage, 'ja');
+      expect(find.byKey(const Key('book_card_山谷来信')), findsNothing);
+      expect(find.byKey(const Key('book_card_多语测试')), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('search_input')), '山谷');
+      await tester.pumpAndSettle();
+      expect(controller.exactHits, isEmpty);
+      await tester.tap(find.byKey(const Key('clear_search_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('shelf_language_filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('不限').last);
+      await tester.pumpAndSettle();
+      expect(controller.selectedLanguage, isNull);
+      await tester.tap(find.byKey(const Key('advanced_search_toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('book_card_多语测试')));
+      await tester.pumpAndSettle();
+      expect(find.text('最新中文'), findsWidgets);
+      await tester.tap(find.byKey(const Key('reader_settings_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('edition_selector_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('V1'), findsOneWidget);
+      expect(find.text('V3'), findsNothing);
+      await tester.tap(find.text('V1'));
+      await tester.pumpAndSettle();
+      expect(find.text('早版译文'), findsWidgets);
+      await tester.tap(find.byKey(const Key('reader_settings_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('language_selector_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('日'));
+      await tester.pumpAndSettle();
+      expect(find.text('日本語翻訳'), findsWidgets);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -413,14 +512,18 @@ void main() {
         findsOneWidget,
       );
       expect(find.byKey(const Key('sync_now_button')), findsOneWidget);
-      final remove = find.byKey(const Key('delete_repo_default-openbook-public-library'));
+      final remove = find.byKey(
+        const Key('delete_repo_default-openbook-public-library'),
+      );
       expect(remove, findsOneWidget);
       await tester.tap(remove);
       await tester.pumpAndSettle();
       expect(controller.repos, isEmpty);
       expect(controller.activeRepo, isNull);
       expect(find.text('暂无已保存书库源，可新增配置。'), findsOneWidget);
-      final urlField = tester.widget<TextField>(find.byKey(const Key('git_repo_url_input')));
+      final urlField = tester.widget<TextField>(
+        find.byKey(const Key('git_repo_url_input')),
+      );
       expect(urlField.controller!.text, isEmpty);
       expect(controller.books, isNotEmpty);
       await tester.runAsync(() async {

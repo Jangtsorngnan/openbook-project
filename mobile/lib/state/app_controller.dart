@@ -36,6 +36,7 @@ class AppController extends ChangeNotifier {
   String _activeRepoId = '';
 
   final Set<String> _selectedTags = <String>{};
+  String? _selectedLanguage;
   SearchMode _searchMode = SearchMode.exact;
   ExactSearchField _exactField = ExactSearchField.metadata;
   String _searchQuery = '';
@@ -56,6 +57,14 @@ class AppController extends ChangeNotifier {
   Map<String, ReadingProgress> get progressMap => _progressMap;
   List<GitRepoSource> get repos => _repos;
   Set<String> get selectedTags => Set<String>.unmodifiable(_selectedTags);
+  String? get selectedLanguage => _selectedLanguage;
+  List<String> get availableLanguages =>
+      _books.expand((book) => book.readableLanguages).toSet().toList()..sort();
+  List<BookSummary> get _languageBooks => _selectedLanguage == null
+      ? _books
+      : _books
+            .where((book) => book.readableLanguages.contains(_selectedLanguage))
+            .toList();
   SearchMode get searchMode => _searchMode;
   ExactSearchField get exactField => _exactField;
   String get searchQuery => _searchQuery;
@@ -82,7 +91,7 @@ class AppController extends ChangeNotifier {
   Map<String, int> get presetTagCounts => SearchService.countPresetTags(_books);
 
   List<BookSummary> get filteredBooks =>
-      SearchService.filterByTags(_books, _selectedTags);
+      SearchService.filterByTags(_languageBooks, _selectedTags);
 
   ReadingProgress? progressFor(String bookId) => _progressMap[bookId];
 
@@ -104,6 +113,8 @@ class AppController extends ChangeNotifier {
 
   Future<void> reloadBooks() async {
     _books = await storage.listBooks();
+    if (!availableLanguages.contains(_selectedLanguage))
+      _selectedLanguage = null;
     if (_searchQuery.trim().isNotEmpty && _searchMode == SearchMode.exact) {
       _runExactSearchNow();
     }
@@ -193,9 +204,20 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setLanguage(String? language) {
+    if (language != null && !availableLanguages.contains(language)) return;
+    if (_selectedLanguage == language) return;
+    _selectedLanguage = language;
+    if (_searchQuery.trim().isNotEmpty && _searchMode == SearchMode.exact) {
+      _runExactSearchNow();
+    }
+    notifyListeners();
+  }
+
   void setSearchMode(SearchMode mode) {
     if (_searchMode == mode) return;
     _searchMode = mode;
+    if (mode == SearchMode.semantic) _selectedLanguage = null;
     _searchError = null;
     if (_searchQuery.trim().isNotEmpty) {
       if (mode == SearchMode.exact) {
@@ -244,7 +266,7 @@ class AppController extends ChangeNotifier {
 
   void _runExactSearchNow() {
     _exactHits = searchService.searchExact(
-      books: _books,
+      books: _languageBooks,
       query: _searchQuery,
       field: _exactField,
       selectedTags: _selectedTags,
@@ -346,6 +368,8 @@ class AppController extends ChangeNotifier {
       );
       await saveRepo(updatedSource);
       _books = await storage.listBooks();
+      if (!availableLanguages.contains(_selectedLanguage))
+        _selectedLanguage = null;
       _lastSyncResult = result;
       if (_searchQuery.trim().isNotEmpty && _searchMode == SearchMode.exact) {
         _runExactSearchNow();

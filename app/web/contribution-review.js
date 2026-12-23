@@ -106,8 +106,11 @@ const ContributionReview = (() => {
           if(!reason)selected.push({check,patch:{id:patch.id,previous:patch.previous,text:patch.text}});
         }
         list.replaceChildren(fragment);
+        const imageStatus=p.format.endsWith('/1')?'旧版改稿包仅含文字':
+          p.imagesUnavailable===true?'导出时未能读取插图改动，仅含文字':
+          '插图改动 '+(Array.isArray(p.images)?p.images.length:0)+' 项';
         status.textContent='本章 '+edits.length+' 项，其他章 '+(p.changes.length-edits.length)
-          +' 项，插图改动 '+(Array.isArray(p.images)?p.images.length:0)+' 项。仅勾选需要合入的本章文字。';
+          +' 项，'+imageStatus+'。仅勾选需要合入的本章文字。';
         updateButtons();
       }catch(err){
         if(id!==ticket||!ready())return;

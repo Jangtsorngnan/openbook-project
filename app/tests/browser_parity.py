@@ -62,6 +62,41 @@ def create_offline_fixture(data):
     write_json(data/"account.json",{"salt":salt.hex(),"hash":digest.hex()})
 
 
+def revision_image_status(binary, automation, root):
+    """Review must distinguish unknown image changes from a known empty list."""
+    data=root/'revision-review'
+    create_offline_fixture(data)
+    with server(root,data,binary) as port, automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'),args=['--no-sandbox']) as browser:
+        origin=f'http://127.0.0.1:{port}'
+        page=browser.new_page(service_workers='block')
+        login=page.request.post(origin+'/api/login',headers={'X-OBL':'1'},data={'password':'offline-regression-fixture'})
+        assert login.ok
+        page.goto(origin+'/?mode=desk#/read/test/C001')
+        page.locator('#content .blk').first.wait_for()
+        page.locator('#more').click()
+        page.get_by_role('button',name='核对改稿').click()
+        dialog=page.get_by_role('dialog',name='核对改稿 · C001')
+        book=data/'books/test/数据'
+        tr=book/'V1/C001.json'
+        before=tr.read_bytes()
+        change={'chapter':'C001','id':'C001-P001','previous':json.loads(before)['C001-P001'],'text':'我建议这样译。'}
+        for version,extra,expected in [
+            (2,{'images':[],'imagesUnavailable':True},'导出时未能读取插图改动'),
+            (2,{'images':[]},'插图改动 0 项'),
+            (2,{'images':[{'chapter':'C001','id':'C001-figure','original':IMAGE,'action':'delete'}]},'插图改动 1 项'),
+            (1,{},'旧版改稿包仅含文字'),
+        ]:
+            payload={'format':f'open-book-library/revisions/{version}','book':{'id':'test','edition':'V1'},'changes':[change],**extra}
+            dialog.get_by_label('选择改稿包').set_input_files({'name':f'改稿{version}.json','mimeType':'application/json','buffer':json.dumps(payload).encode()})
+            expect(dialog.locator('[aria-live]')).to_contain_text(expected)
+            check=dialog.get_by_role('checkbox')
+            expect(check).to_be_enabled()
+            check.check()
+            expect(dialog.get_by_role('button',name='合入选中段落')).to_be_enabled()
+        assert tr.read_bytes()==before and (book/'资源'/IMAGE).read_bytes()==PNG
+    print('PASS revision review: omitted images vs no images; v1/v2 text remains selectable')
+
+
 def navigation(binary, automation, root):
     data = root/'navigation'
     create_book(data,"first","第一本")
@@ -163,7 +198,10 @@ if __name__=='__main__':
     with tempfile.TemporaryDirectory(prefix='openbook-browser-rust-') as tmp,sync_playwright() as automation:
         root=Path(tmp); binary=args.rust_bin.resolve()
         navigation(binary,automation,root); draft_search(binary,automation,root); offline(binary,automation,root)
+        revision_image_status(binary,automation,root)
         original_test('reader-preferences-browser').exercise(binary,automation,root)
         original_test('reader-eink-browser').exercise(binary,automation,root)
         original_test("reader-figures-browser").exercise(binary,automation,root)
+        original_test("reader-word-browser").exercise(binary,automation,root)
         original_test("reader-ai-browser").exercise(binary,automation,root)
+        original_test("reader-language-browser").exercise(binary,automation,root)

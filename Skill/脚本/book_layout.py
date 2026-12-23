@@ -51,3 +51,32 @@ def versions(book):
             d = version_dir(book,v.name)
             if any(d.glob("*.json")):
                 yield v.name,d
+
+
+def normalize_language(value):
+    """Keep ISO/BCP47 identifiers, not arbitrary metadata or unknown placeholders."""
+    if not isinstance(value, str):
+        return None
+    code = value.strip().lower().replace("_", "-")
+    aliases = {
+        "english": "en", "英语": "en", "英文": "en", "eng": "en",
+        "chinese": "zh", "中文": "zh", "汉语": "zh", "chi": "zh", "zho": "zh",
+        "japanese": "ja", "日语": "ja", "日文": "ja", "jpn": "ja",
+        "简体中文": "zh-hans", "zh-cn": "zh-hans", "繁体中文": "zh-hant", "zh-tw": "zh-hant",
+        "french": "fr", "法语": "fr", "fra": "fr", "fre": "fr",
+        "german": "de", "德语": "de", "deu": "de", "ger": "de",
+        "spanish": "es", "西班牙语": "es", "spa": "es",
+        "russian": "ru", "俄语": "ru", "rus": "ru",
+        "korean": "ko", "韩语": "ko", "kor": "ko",
+    }
+    code = aliases.get(code, code)
+    if code in {"auto", "unknown", "und", "mul", "zxx"}:
+        return None
+    return code if len(code) <= 35 and re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})*", code) else None
+
+
+def edition_language(info, version):
+    mapping = info.get("edition_languages")
+    if isinstance(mapping, dict) and version in mapping:
+        return normalize_language(mapping[version])
+    return normalize_language(info.get("target_language"))

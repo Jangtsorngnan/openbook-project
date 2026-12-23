@@ -5,7 +5,8 @@ const OpenBookOffline = (() => {
   let worker;
   function active() {
     if (!worker) worker = navigator.serviceWorker.register('/offline-worker.js', { scope: '/' })
-      .then(() => navigator.serviceWorker.ready).then(registration => registration.active);
+      .then(() => navigator.serviceWorker.ready).then(registration => registration.active)
+      .catch(error => { worker = undefined; throw error; });
     return worker;
   }
   async function send(type, options = {}) {

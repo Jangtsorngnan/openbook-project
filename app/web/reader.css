@@ -706,7 +706,8 @@ html.eink-mode.eink-paginated body:not([data-view=desk]) #reader-wrap{
 html.eink-mode #semanticSearch:not(:checked){background:#fff;border-color:#111}
 html.eink-mode #semanticSearch:not(:checked)::before{background:#111}
 html.eink-mode #semanticSearch:checked::before{background:#fff;border-color:#fff}
-html.dark-theme:not(.eink-mode) #searchField{color-scheme:dark}
+html.dark-theme:not(.eink-mode) :is(#searchField,#searchLanguage){color-scheme:dark}
+#searchLanguage{max-width:132px}
 @media(max-width:740px){.shelf-search{width:100%}}
 
   .expand-row{ display:flex; gap:16px; align-items:center; font-size:12.5px; color:var(--ink-soft); }
@@ -714,3 +715,12 @@ html.dark-theme:not(.eink-mode) #searchField{color-scheme:dark}
 #reader .check-line+.check-line,#reader .expand-row{margin-top:8px}
 #settings-form .expand-row{flex-wrap:wrap;gap:9px 15px}
 #preferences .expand-row{flex-wrap:wrap;gap:8px 14px}
+
+/* One copy menu; focus action follows a selected/explicitly focused paragraph. */
+@media(min-width:901px){
+  body[data-view=pure] #blk-copy:not([hidden]){display:flex!important;right:100%;left:auto}
+  body:has(#blk-copy:not([hidden])) :is(#selection-tools,#selection-ask-ai){display:none!important}
+}
+#settings-dialog.reading-version .version-edit-controls{display:none}
+#settings-dialog.reading-version .field-row{grid-template-columns:minmax(0,1fr)}
+@media(max-width:390px){#tb-center #branch-chip{padding:4px 3px}}

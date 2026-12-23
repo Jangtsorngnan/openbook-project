@@ -200,6 +200,8 @@ pub struct BookSummary {
     pub public_source: String,
     #[serde(default, skip_serializing)]
     pub direct_view: bool,
+    #[serde(default, flatten)]
+    pub languages: BookLanguages,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +226,8 @@ pub struct BookMeta {
     pub public_source: String,
     #[serde(default, skip_serializing)]
     pub direct_view: bool,
+    #[serde(default, flatten)]
+    pub languages: BookLanguages,
     pub toc: Vec<TocItem>,
     pub chapters: Vec<TocItem>,
 }
@@ -309,6 +313,106 @@ fn add_discovery(value: &mut Value, tags: &[String], source: &str) {
     if !source.is_empty() { value["public_source"] = json!(source); }
 }
 
+/// Language metadata is optional for old books. Only valid, readable translated
+/// blocks contribute to the public list; arbitrary project fields never escape.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BookLanguages {
+    pub source_language: Option<String>,
+    pub translation_languages: Vec<String>,
+    pub edition_languages: BTreeMap<String, String>,
+}
+
+pub fn normalize_language(raw: Option<&Value>) -> Option<String> {
+    let raw = raw?.as_str()?.trim().to_lowercase().replace('_', "-");
+    let code = match raw.as_str() {
+        "" | "auto" | "unknown" | "und" | "mul" | "zxx" | "未知" => return None,
+        "english" | "英语" | "英文" | "eng" => "en",
+        "chinese" | "中文" | "汉语" | "chi" | "zho" => "zh",
+        "japanese" | "日语" | "日文" | "jpn" => "ja",
+        "简体中文" | "zh-cn" | "zh-hans" => "zh-hans",
+        "繁体中文" | "zh-tw" | "zh-hant" => "zh-hant",
+        "french" | "法语" | "fra" | "fre" => "fr",
+        "german" | "德语" | "deu" | "ger" => "de",
+        "spanish" | "西班牙语" | "spa" => "es",
+        "russian" | "俄语" | "rus" => "ru",
+        "korean" | "韩语" | "kor" => "ko",
+        _ => raw.as_str(),
+    };
+    let mut parts = code.split('-');
+    let base = parts.next()?;
+    if !(2..=3).contains(&base.len()) || !base.bytes().all(|b| b.is_ascii_lowercase())
+        || code.len() > 35 || !parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric())) {
+        return None;
+    }
+    Some(code.to_string())
+}
+
+/// An explicit invalid/unknown mapping must not silently inherit the legacy
+/// target language. Absent entries use the original single-language contract.
+fn edition_language(info: &Map<String, Value>, edition: &str) -> Option<String> {
+    let mapping = info.get("edition_languages").and_then(Value::as_object);
+    normalize_language(mapping.and_then(|m| m.get(edition)).or_else(|| info.get("target_language")))
+}
+
+fn readable_translation(src: &Value, tr: &BTreeMap<String, String>) -> bool {
+    raw_blocks(src).iter().any(|row| {
+        let kind = row.get("kind").and_then(Value::as_str).unwrap_or("");
+        !matches!(kind, "figure" | "gap") && row.get("id").and_then(Value::as_str)
+            .and_then(|id| tr.get(id)).is_some_and(|t| !t.trim().is_empty())
+    })
+}
+
+/// Short circuit per edition after the first actual readable translated block.
+/// Site copies are constrained to their stored TOC, never unlisted chapters.
+fn book_languages(
+    folder: &Path, info: &Map<String, Value>, editions: &[String], files: &[PathBuf], inherit: bool,
+) -> BookLanguages {
+    let mut languages = BookLanguages { source_language: normalize_language(info.get("source_language")),
+        ..Default::default() };
+    let dir = folder.join("数据");
+    let mut unique = Vec::new();
+    for edition in editions {
+        let Some(language) = edition_language(info, edition) else { continue; };
+        if !dir.join(edition).is_dir() || canonical_inside(&dir.join(edition), folder).is_none() { continue; }
+        languages.edition_languages.insert(edition.clone(), language.clone());
+        let readable = files.iter().any(|file| {
+            let Some(name) = file.file_name().and_then(|v| v.to_str()) else { return false; };
+            let path = dir.join(edition).join(name);
+            let translation = if inherit {
+                edition_text(&dir, edition, name, &mut HashMap::new()).ok()
+            } else if path.is_file() && canonical_inside(&path, folder).is_some() {
+                load_json_typed::<BTreeMap<String, String>>(&path).ok()
+            } else { None };
+            let Some(tr) = translation else { return false; };
+            if !tr.values().any(|t| !t.trim().is_empty()) { return false; }
+            load_json(file).ok().is_some_and(|src| readable_translation(&src, &tr))
+        });
+        if readable { unique.push(language); }
+    }
+    unique.sort();
+    unique.dedup();
+    languages.translation_languages = unique;
+    languages
+}
+
+fn site_languages(folder: &Path, stored: &StoredSiteBook) -> BookLanguages {
+    // Old site records with no language metadata need no chapter scan.
+    if edition_language(&stored.extra, &stored.edition).is_none() {
+        return BookLanguages { source_language: normalize_language(stored.extra.get("source_language")),
+            ..Default::default() };
+    }
+    let files: Vec<_> = stored.toc.iter().filter(|c| re_chapter_id().is_match(&c.id))
+        .map(|c| folder.join("数据/原文").join(format!("{}.json", c.id)))
+        .filter(|p| canonical_inside(p, folder).is_some()).collect();
+    book_languages(folder, &stored.extra, std::slice::from_ref(&stored.edition), &files, false)
+}
+
+fn add_languages(value: &mut Value, languages: &BookLanguages) {
+    value["source_language"] = json!(languages.source_language);
+    value["translation_languages"] = json!(languages.translation_languages);
+    value["edition_languages"] = json!(languages.edition_languages);
+}
+
 /// Wire projection shared by HTTP and offline-manifest hashing.
 pub fn public_summary_value(s: &BookSummary) -> Value {
     let mut value = json!({"id":s.id,"title":s.title,"author":s.author,
@@ -319,6 +423,7 @@ pub fn public_summary_value(s: &BookSummary) -> Value {
         value["editions"] = json!(s.editions);
     }
     add_discovery(&mut value,&s.public_tags,&s.public_source);
+    add_languages(&mut value,&s.languages);
     value
 }
 
@@ -332,6 +437,7 @@ pub fn public_meta_value(m: &BookMeta) -> Value {
         value["cover"] = json!(m.cover);
     }
     add_discovery(&mut value,&m.public_tags,&m.public_source);
+    add_languages(&mut value,&m.languages);
     value
 }
 
@@ -418,6 +524,8 @@ pub fn direct_folders(root: &Path, app_root: &Path) -> Vec<PathBuf> {
 
 pub fn version_chain(data_dir: &Path, edition: &str) -> Vec<String> {
     let mut chain = vec![edition.to_string()];
+    let info = data_dir.parent().map(project_info).unwrap_or_default();
+    let language = edition_language(&info, edition);
     if let Some(caps) = re_numeric_edition().captures(edition) {
         if let Ok(num) = caps[1].parse::<u64>() {
             let inherit_marker = data_dir
@@ -436,7 +544,7 @@ pub fn version_chain(data_dir: &Path, edition: &str) -> Vec<String> {
                             let name = path.file_name()?.to_str()?.to_string();
                             let c = re_numeric_edition().captures(&name)?;
                             let n = c[1].parse::<u64>().ok()?;
-                            if n < num { Some((n, name)) } else { None }
+                            if n < num && edition_language(&info, &name) == language { Some((n, name)) } else { None }
                         })
                         .collect();
                     older.sort_by(|a, b| b.0.cmp(&a.0));
@@ -698,8 +806,12 @@ pub fn local_summary(
         }
     }
 
-    if ranks.is_empty() {
-        if direct {
+    let has_editions = !ranks.is_empty();
+    if !has_editions {
+        // A genuine source-only book is readable without inventing a translation.
+        if direct && !files.iter().any(|f| load_json(f).ok().is_some_and(|src|
+            raw_blocks(&src).iter().any(|row| row.get("id").and_then(Value::as_str).is_some()
+                && row.get("text").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty())))) {
             return Ok(None);
         }
         ranks.insert("V1".to_string(), (1, 0, "V1".to_string()));
@@ -767,6 +879,7 @@ pub fn local_summary(
     let tags = tags_from_project_info(&info);
     let (public_tags, public_source) = discovery_fields(&info);
 
+    let languages = book_languages(folder, &info, if has_editions { &editions } else { &[] }, &files, !direct);
     Ok(Some(BookSummary {
         id: key,
         title,
@@ -784,6 +897,7 @@ pub fn local_summary(
         public_tags,
         public_source,
         direct_view: direct,
+        languages,
     }))
 }
 
@@ -912,6 +1026,7 @@ pub fn local_meta(
         public_tags: info.public_tags,
         public_source: info.public_source,
         direct_view: info.direct_view,
+        languages: info.languages,
         toc,
         chapters,
     })
@@ -952,6 +1067,7 @@ pub fn site_meta_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookMeta
         public_tags,
         public_source,
         direct_view:false,
+        languages: site_languages(folder, stored),
         toc: stored.toc.clone(),
         chapters: stored.toc.clone(),
     }
@@ -976,6 +1092,7 @@ pub fn site_summary_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookS
         public_tags,
         public_source,
         direct_view:false,
+        languages: site_languages(folder, stored),
     }
 }
 
@@ -1248,6 +1365,12 @@ pub fn import_site_book(
     let mut extra=Map::new();
     if !public_tags.is_empty(){extra.insert("public_tags".into(),json!(public_tags));}
     if !public_source.is_empty(){extra.insert("public_source".into(),json!(public_source));}
+    if let Some(source) = normalize_language(info.get("source_language")) {
+        extra.insert("source_language".into(), json!(source));
+    }
+    if let Some(language) = edition_language(&info, edition) {
+        extra.insert("edition_languages".into(), json!({(edition):language}));
+    }
     let stored = StoredSiteBook {
         id: key.to_string(),
         title: title.to_string(),
@@ -1411,6 +1534,7 @@ pub fn build_offline_manifest(
         public_tags:meta.public_tags.clone(),
         public_source:meta.public_source.clone(),
         direct_view:false,
+        languages:meta.languages.clone(),
     };
 
     Ok(OfflineManifest {
@@ -1441,6 +1565,63 @@ mod compatibility_tests {
         atomic_write_json(&folder.join("数据/原文/PRIVATE.json"), &json!([{"id":"secret","kind":"paragraph","text":"privatecontent"}])).unwrap();
         (root,folder)
     }
+    #[test]
+    fn multilingual_and_source_only_regressions() {
+        let (_root, folder)=fixture();
+        let dir=folder.join("数据");
+        atomic_write_json(&dir.join("项目.json"), &json!({
+            "source_language":"English","target_language":"zh",
+            "edition_languages":{"V2":"zh","V3":"jpn","EMPTY":"fr","BAD":"auto","MISSING":"ko"}
+        })).unwrap();
+        atomic_write_json(&dir.join("V2/C001.json"), &json!({"one":"二版"})).unwrap();
+        atomic_write_json(&dir.join("V3/C001.json"), &json!({"one":"日本語"})).unwrap();
+        atomic_write_json(&dir.join("EMPTY/C001.json"), &json!({"one":"   ","orphan":"false"})).unwrap();
+        atomic_write_json(&dir.join("BAD/C001.json"), &json!({"one":"unknown"})).unwrap();
+        let wire=public_summary_value(&local_summary(&folder,None,true).unwrap().unwrap());
+        assert_eq!(wire["source_language"],"en");
+        assert_eq!(wire["translation_languages"],json!(["ja","zh"]));
+        assert_eq!(wire["edition_languages"],json!({"V1":"zh","V2":"zh","V3":"ja","EMPTY":"fr"}));
+        atomic_write_json(&dir.join("V2/C001.json"),&json!({})).unwrap();
+        atomic_write_json(&dir.join("V3/C001.json"),&json!({})).unwrap();
+        assert_eq!(edition_text(&dir,"V2","C001.json",&mut HashMap::new()).unwrap()["one"],"译文");
+        assert!(edition_text(&dir,"V3","C001.json",&mut HashMap::new()).unwrap().is_empty());
+        let meta=local_meta(&folder,Some("V3"),false,&TocCache::default()).unwrap();
+        assert_eq!(meta.languages.translation_languages,vec!["zh"]);
+        let (rows,_)=build_chapter_response(&folder,&meta,"C001",false,&ImageRegistry::default()).unwrap();
+        assert_eq!(rows[0].translated,"");
+        for ed in ["V1","V2","V3","EMPTY","BAD"] { fs::remove_dir_all(dir.join(ed)).unwrap(); }
+        let meta=local_meta(&folder,None,true,&TocCache::default()).unwrap();
+        assert_eq!(public_meta_value(&meta)["translation_languages"],json!([]));
+        assert_eq!(public_meta_value(&meta)["edition_languages"],json!({}));
+        let (rows,_)=build_chapter_response(&folder,&meta,"C001",true,&ImageRegistry::default()).unwrap();
+        assert_eq!(rows[0].text.as_deref(),Some("legitimate"));
+        assert!(rows[0].translated.is_empty());
+        atomic_write_json(&dir.join("项目.json"),&json!({"source_language":26,"target_language":"unknown","edition_languages":"bad"})).unwrap();
+        assert!(local_summary(&folder,None,true).unwrap().unwrap().languages.source_language.is_none());
+    }
+
+    #[test]
+    fn site_language_metadata_respects_toc_and_imported_edition() {
+        let (root,folder)=fixture();
+        let mut stored=load_site_book_stored(&folder).unwrap();
+        stored.extra.insert("source_language".into(),json!("en"));
+        stored.extra.insert("edition_languages".into(),json!({"V1":"zh","V9":"ja"}));
+        atomic_write_json(&folder.join("数据/V1/C001.json"),&json!({"one":"  "})).unwrap();
+        atomic_write_json(&folder.join("数据/V1/PRIVATE.json"),&json!({"secret":"hidden"})).unwrap();
+        let wire=public_meta_value(&site_meta_from_stored(&folder,&stored));
+        assert_eq!(wire["edition_languages"],json!({"V1":"zh"}));
+        assert_eq!(wire["translation_languages"],json!([]));
+        let dir=folder.join("数据");
+        atomic_write_json(&dir.join("项目.json"),&json!({"source_language":"en","target_language":"zh","edition_languages":{"V1":"ja"}})).unwrap();
+        atomic_write_json(&dir.join("V1/C001.json"),&json!({"one":"日本語"})).unwrap();
+        import_site_book(&folder,&root.path().join("copies"),root.path(),"imported","Book","Author","V1","C001",0,false).unwrap();
+        let imported=root.path().join("copies/imported");
+        let meta=site_meta_from_stored(&imported,&load_site_book_stored(&imported).unwrap());
+        assert_eq!(meta.languages.source_language.as_deref(),Some("en"));
+        assert_eq!(meta.languages.translation_languages,vec!["ja"]);
+        assert_eq!(meta.languages.edition_languages["V1"],"ja");
+    }
+
     #[test]
     fn current_public_projection_and_search_are_allowlisted() {
         let (_root,folder)=fixture();

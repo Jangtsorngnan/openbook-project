@@ -39,19 +39,23 @@ class OpenBookParser {
   /// 数字版次如 `V3` 按 `V3 -> V2 -> V1` 逐级回退；命名版次独立读取。
   static List<String> resolveEditionFallbackChain(
     String selectedEdition,
-    List<String> availableEditions,
-  ) {
+    List<String> availableEditions, {
+    Map<String, String> editionLanguages = const {},
+  }) {
     final clean = selectedEdition.trim();
     if (clean.isEmpty) return const <String>[];
 
     final targetVersion = parseNumericEditionVersion(clean);
     if (targetVersion == null) {
-      return availableEditions.contains(clean) ? <String>[clean] : <String>[clean];
+      return availableEditions.contains(clean)
+          ? <String>[clean]
+          : <String>[clean];
     }
 
     final numericEditions = <MapEntry<int, String>>[];
     for (final ed in availableEditions) {
       final ver = parseNumericEditionVersion(ed);
+      if (editionLanguages[ed] != editionLanguages[clean]) continue;
       if (ver != null && ver <= targetVersion) {
         numericEditions.add(MapEntry<int, String>(ver, ed));
       }
@@ -203,7 +207,10 @@ class OpenBookParser {
     final assetsDir = Directory(p.join(bookDir.path, '数据', '资源'));
     if (!assetsDir.existsSync()) return null;
 
-    final files = assetsDir.listSync(followLinks: false).whereType<File>().toList();
+    final files = assetsDir
+        .listSync(followLinks: false)
+        .whereType<File>()
+        .toList();
     for (final stem in const <String>['封面', 'cover']) {
       for (final ext in _coverExtensions) {
         final target = '$stem$ext'.toLowerCase();
@@ -222,15 +229,27 @@ class OpenBookParser {
 
     final id = p.basename(bookDir.path);
     final meta = readProjectMeta(bookDir);
-    final editions = listEditions(bookDir);
-    final defaultEdition = resolveDefaultEdition(meta, editions);
+    final candidates = listEditions(bookDir);
     final chapterIds = listChapterIds(bookDir);
     if (chapterIds.isEmpty) return null;
 
+    final candidateLanguages = <String, String>{
+      for (final edition in candidates)
+        if (meta.languageForEdition(edition) case final String language)
+          edition: language,
+    };
+    final readableEditions = _readableEditions(
+      bookDir,
+      chapterIds,
+      candidates,
+      candidateLanguages,
+    );
+    final defaultEdition = resolveDefaultEdition(meta, candidates);
+
     final startChapter =
         meta.start.isNotEmpty && chapterIds.contains(meta.start)
-            ? meta.start
-            : chapterIds.first;
+        ? meta.start
+        : chapterIds.first;
 
     return BookSummary(
       id: id,
@@ -239,20 +258,88 @@ class OpenBookParser {
       author: meta.author,
       isbn: meta.isbn,
       defaultEdition: defaultEdition,
-      editions: editions,
+      editions: candidates,
       startChapter: startChapter,
       chapterIds: chapterIds,
       tags: meta.tags,
       coverPath: findCoverPath(bookDir),
+      sourceLanguage: meta.sourceLanguage,
+      editionLanguages: candidateLanguages,
+      readableEditions: readableEditions,
     );
+  }
+
+  // A directory or metadata declaration alone is not a readable translation.
+  // Scan until the first matching nonblank source block per candidate. Numeric
+  // editions can also inherit actual blocks from older same-language versions.
+  List<String> _readableEditions(
+    Directory bookDir,
+    List<String> chapterIds,
+    List<String> candidates,
+    Map<String, String> languages,
+  ) {
+    final sourceIds = <String, Set<String>>{};
+    Set<String> idsFor(String chapterId) =>
+        sourceIds.putIfAbsent(chapterId, () {
+          try {
+            final decoded = _decodeJsonFile(
+              File(p.join(bookDir.path, '数据', '原文', '$chapterId.json')),
+            );
+            final blocks = decoded is List
+                ? decoded
+                : decoded is Map
+                ? decoded['blocks']
+                : null;
+            if (blocks is! List) return <String>{};
+            final ids = <String>{};
+            for (var i = 0; i < blocks.length; i++) {
+              final block = blocks[i];
+              if (block is! Map) continue;
+              final kind = parseBlockKind(block['kind']?.toString());
+              if (kind == BlockKind.figure || kind == BlockKind.gap) continue;
+              final rawId = (block['id']?.toString() ?? '').trim();
+              ids.add(
+                rawId.isNotEmpty
+                    ? rawId
+                    : '$chapterId-B${(i + 1).toString().padLeft(4, '0')}',
+              );
+            }
+            return ids;
+          } catch (_) {
+            return <String>{};
+          }
+        });
+    final direct = <String>{};
+    for (final edition in candidates) {
+      for (final chapterId in chapterIds) {
+        final translations = _loadMergedTranslations(bookDir.path, chapterId, [
+          edition,
+        ]);
+        if (translations.isNotEmpty &&
+            translations.keys.any(idsFor(chapterId).contains)) {
+          direct.add(edition);
+          break;
+        }
+      }
+    }
+    return candidates
+        .where(
+          (edition) => resolveEditionFallbackChain(
+            edition,
+            candidates,
+            editionLanguages: languages,
+          ).any(direct.contains),
+        )
+        .toList();
   }
 
   List<ChapterSummary> listChapterSummaries(
     BookSummary book, {
     String? edition,
   }) {
-    final resolvedEdition =
-        (edition != null && edition.isNotEmpty) ? edition : book.defaultEdition;
+    final resolvedEdition = (edition != null && edition.isNotEmpty)
+        ? edition
+        : book.defaultEdition;
     final summaries = <ChapterSummary>[];
     for (var i = 0; i < book.chapterIds.length; i++) {
       final chapterId = book.chapterIds[i];
@@ -273,7 +360,9 @@ class OpenBookParser {
     String chapterId, {
     String? edition,
   }) {
-    final sourceFile = File(p.join(book.dirPath, '数据', '原文', '$chapterId.json'));
+    final sourceFile = File(
+      p.join(book.dirPath, '数据', '原文', '$chapterId.json'),
+    );
     if (!sourceFile.existsSync()) {
       return ChapterData(
         id: chapterId,
@@ -303,9 +392,14 @@ class OpenBookParser {
       }
     }
 
-    final targetEdition =
-        (edition != null && edition.isNotEmpty) ? edition : book.defaultEdition;
-    final chain = resolveEditionFallbackChain(targetEdition, book.editions);
+    final targetEdition = (edition != null && edition.isNotEmpty)
+        ? edition
+        : book.defaultEdition;
+    final chain = resolveEditionFallbackChain(
+      targetEdition,
+      book.editions,
+      editionLanguages: book.editionLanguages,
+    );
     final mergedTranslations = _loadMergedTranslations(
       book.dirPath,
       chapterId,
@@ -352,7 +446,8 @@ class OpenBookParser {
       );
     }
 
-    final chapterTitle = firstHeadingTranslated ??
+    final chapterTitle =
+        firstHeadingTranslated ??
         (explicitTitle.isNotEmpty ? explicitTitle : null) ??
         firstHeadingSource ??
         chapterId;

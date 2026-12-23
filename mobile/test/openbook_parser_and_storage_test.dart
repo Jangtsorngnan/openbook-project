@@ -335,6 +335,99 @@ void main() {
     expect(rawJson['skip'], <dynamic>['C099']);
   });
 
+  test('known languages are only advertised for readable editions and never cross-fallback', () {
+    final book = Directory(p.join(tempRoot.path, 'multi'));
+    final data = Directory(p.join(book.path, '数据'));
+    void write(String name, Object value) {
+      final file = File(p.join(data.path, name));
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(jsonEncode(value));
+    }
+
+    write('项目.json', {
+      'title': 'multi',
+      'source_language': 'English',
+      'target_language': '中文',
+      'edition': 'V5',
+      'edition_languages': {
+        'V3': 'ja',
+        'V4': 'English',
+        'V5': 'fr',
+        'V6': null,
+      },
+    });
+    write('原文/C001.json', {
+      'blocks': [
+        {'id': 'a', 'kind': 'paragraph', 'text': 'one'},
+        {'id': 'b', 'kind': 'paragraph', 'text': 'two'},
+        {'id': 'fig', 'kind': 'figure'},
+      ],
+    });
+    write('V1/C001.json', {'a': '译一', 'b': '译二'});
+    write('V2/C001.json', {});
+    write('V3/C001.json', {'a': '訳一'});
+    write('V4/C001.json', {
+      'a': ' ',
+      'unmatched': 'not readable',
+      'fig': 'caption',
+    });
+    write('V5/C999.json', {'a': 'orphan'});
+    write('V6/C001.json', {'a': 'unknown translation'});
+    final summary = parser.parseBookSummary(book)!;
+    expect(summary.sourceLanguage, 'en');
+    expect(summary.editions, ['V1', 'V2', 'V3', 'V4', 'V5', 'V6']);
+    expect(summary.readableEditions, ['V1', 'V2', 'V3', 'V6']);
+    expect(summary.editionLanguages, {
+      'V1': 'zh',
+      'V2': 'zh',
+      'V3': 'ja',
+      'V4': 'en',
+      'V5': 'fr',
+    });
+    expect(summary.translationLanguages, ['ja', 'zh']);
+    expect(summary.readableLanguages, {'en', 'ja', 'zh'});
+    expect(summary.languageGroups, ['en', 'fr', 'ja', 'zh', '']);
+    expect(summary.defaultEdition, 'V5');
+    expect(summary.editionsForLanguage('zh'), ['V1', 'V2']);
+    expect(
+      parser
+          .loadChapter(summary, 'C001', edition: 'V2')
+          .blocks[1]
+          .translatedText,
+      '译二',
+    );
+    expect(
+      parser
+          .loadChapter(summary, 'C001', edition: 'V3')
+          .blocks[1]
+          .hasTranslation,
+      isFalse,
+    );
+    expect(
+      parser
+          .loadChapter(summary, 'C001', edition: 'V6')
+          .blocks[1]
+          .hasTranslation,
+      isFalse,
+    );
+    expect(summary.languageSummary(), '原 英 · 译 日 中');
+    write('项目.json', {'title': 'unknown legacy'});
+    final legacy = parser.parseBookSummary(book)!;
+    expect(legacy.languageSummary(), isEmpty);
+    expect(legacy.readableLanguages, isEmpty);
+    expect(legacy.editionsForLanguage(''), legacy.editions);
+    write('项目.json', {
+      'title': 'same language', 'source_language': 'zh', 'target_language': 'zh',
+    });
+    final sameLanguage = parser.parseBookSummary(book)!;
+    expect(sameLanguage.languageSummary(), '原/译 中');
+    expect(
+      summary.copyWith(author: 'new').editionLanguages,
+      summary.editionLanguages,
+    );
+    expect(summary.copyWith(author: 'new').sourceLanguage, 'en');
+  });
+
   test('persists app settings and reading progress reliably', () async {
     const settings = AppSettings(
       fontSize: 21.0,

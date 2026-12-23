@@ -30,3 +30,10 @@
 本机项目可在 数据/项目.json 写 title、author、start 和默认 edition。书架优先使用 数据/资源/封面.jpg，也接受同名 png、webp、jpeg 和静态 svg。建议竖版 8∶11。缺图时套用固定封面样式。
 
 数字版从上一版完整复制，再在本版覆盖改动。旧的局部版本读取或导入时按段回退。命名版本独立读取。本机个人改图保存在浏览器中，不写回原图。
+
+
+### 书目语言
+
+`数据/项目.json` 中的 `source_language` 表示原文；`target_language` 是旧书的默认译文语言，`edition_languages` 可按既有译本目录名覆盖。语言码使用 ISO 639/BCP47；不识别/未知值不展示。只继承同语言的数字版本。站内单版导入仅保留该版语言。
+
+`/api/books` 每项及 `/api/book/{key}` 都提供 `source_language`（字符串或 null）、`translation_languages`（实际可读译文语言去重数组）、`edition_languages`（现存译本的已知语言映射）。空稿可保留版次和语言映射，但不计入可读语言数组；只有原文时合成的兼容版次 V1 不算译本。旧版客户端可忽略新字段。
