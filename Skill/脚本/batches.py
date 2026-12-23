@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import re
-from book_layout import source_dir, version_dir
+from book_layout import source_dir, version_dir, edition_language
 from book_records import read_chapters, read_json, NOTE_REF, TRANSLATABLE
 from library import atomic, dump, config
 from term_engine import TermEngine
@@ -18,13 +18,17 @@ ZH_DEFAULTS = [
 ]
 
 
-def previous(version, base):
+def previous(version, base, info=None):
+    info = info or {}
+    language = edition_language(info, version)
     if base:
+        if base != ["source"] and any(edition_language(info, parent) != language for parent in base):
+            raise ValueError("不同语言译本不可继承；请使用 --base source")
         return base
     m = re.fullmatch(r"V(\d+)",version)
     if not m:
         raise ValueError("非数字版请用 --base 指定底本，首次翻译可用 --base source")
-    return ["V"+str(i) for i in range(int(m[1])-1,0,-1)]
+    return [parent for i in range(int(m[1])-1,0,-1) if edition_language(info, parent := "V"+str(i)) == language]
 
 
 def load_map(path):
@@ -62,7 +66,7 @@ def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words
     if size<1 or (words is not None and words<1):
         raise ValueError("批次大小须大于零")
     out=version_dir(book,version)
-    parents=previous(version,base)
+    parents=previous(version,base,config(book))
     if parents==["source"]:
         parents=[]
     if version.casefold() in [v.casefold() for v in parents]:
@@ -72,7 +76,15 @@ def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words
     if errors:
         raise ValueError("\n".join(errors[:6]))
     rule=config(book)
-    target=rule.get("target_language","zh")
+    target=edition_language(rule,version)
+    if target is None:
+        mapping=rule.get("edition_languages")
+        if isinstance(mapping,dict) and version in mapping:
+            raise ValueError("请明确该译本的语言")
+        legacy=rule.get("target_language","zh")
+        if not isinstance(legacy,str):
+            raise ValueError("请明确目标语言")
+        target=legacy
     defaults=ZH_DEFAULTS if target.lower().startswith(("zh","中文","汉语")) else []
     rules=RULES+defaults+rule.get("rules",[])
     notes={b["id"]:b["text"] for rows in src.values() for b in rows if b["kind"]=="note"}
@@ -123,7 +135,7 @@ def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words
 
 
 def create_snapshot(book,version,base=None):
-    parents=previous(version,base)
+    parents=previous(version,base,config(book))
     if (parents and parents!=["source"] and (book/"数据/原文").is_dir()
             and not any(version_dir(book,version).glob("*.json")) and not record(book,version).exists()):
         for parent in parents:

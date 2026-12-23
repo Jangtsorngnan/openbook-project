@@ -30,6 +30,9 @@ def fault_proxy(port, data):
         def log_message(self, *_):
             pass
         def forward(self):
+            if self.path == "/offline-worker.js" and (data/"fail-registration").exists():
+                self.send_response(503); self.send_header("Content-Length","0"); self.end_headers()
+                return
             if self.path.startswith("/web/"):
                 with (data/"asset-requests.txt").open("a") as out:
                     out.write(self.path+"\n")
@@ -71,7 +74,7 @@ class OfflineBrowser(unittest.TestCase):
     def assert_export(self, page, bilingual):
         page.get_by_role("button", name="更多", exact=True).click()
         page.get_by_role("button", name="导出 Word", exact=True).click()
-        label = "双语对照" if bilingual else "中文译本"
+        label = "双语对照" if bilingual else "当前译本"
         with page.expect_download(timeout=15000) as result:
             page.get_by_role("button", name=label, exact=True).click()
         download = result.value
@@ -96,17 +99,18 @@ class OfflineBrowser(unittest.TestCase):
                 browser = automation.chromium.launch(executable_path=os.getenv("OPENBOOK_CHROMIUM"),
                                                      args=["--no-sandbox"])
                 page = browser.new_page()
+                target = page.locator("#grid .card").filter(has_text="双语书")
                 page.goto(origin)
-                page.locator("#grid .card").wait_for()
+                target.wait_for()
                 self.assertEqual(page.request.get(origin+"/api/offline/book/"+book_id).status, 404)
                 self.assertEqual(page.get_by_role("button", name="双语书 · 保存离线").count(), 0)
                 self.assertTrue(page.request.get(origin+"/api/books").json()["direct_view"])
                 self.assertEqual(page.request.post(origin+"/api/login", headers={"X-OBL":"1"},
                                                    data={"password": PASSWORD}).status, 200)
                 page.reload()
-                page.locator("#grid .card").wait_for()
+                target.wait_for()
                 self.assertEqual(page.locator("#grid .publish").count(), 0)
-                page.locator("#grid .card a").click()
+                target.locator("a").click()
                 page.locator("#content p").first.wait_for()
                 choose_view(page, 'desk')
                 page.get_by_role("button", name="更多", exact=True).click()
@@ -144,6 +148,33 @@ class OfflineBrowser(unittest.TestCase):
                 page.locator("#empty").wait_for()
                 self.assertEqual(page.locator("#grid .card").count(), 0)
                 self.assertEqual(page.evaluate("k=>localStorage.getItem(k)",draft),"test draft")
+                browser.close()
+
+    def test_save_retries_worker_registration_without_reload(self):
+        from browser_parity import create_offline_fixture
+        from contract import server
+        binary = Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as tmp, sync_playwright() as automation:
+            root = Path(tmp)
+            create_offline_fixture(root)
+            outage = root / "fail-registration"
+            outage.touch()
+            with server(root, root, binary) as port, fault_proxy(port, root) as origin:
+                browser = automation.chromium.launch(executable_path=os.getenv("OPENBOOK_CHROMIUM"),
+                                                     args=["--no-sandbox"])
+                page = browser.new_page()
+                page.goto(origin)
+                save = page.get_by_role("button", name="离线测试书 · 保存离线")
+                save.click()
+                page.locator("#notice").wait_for()
+                self.assertFalse(page.get_by_text("已离线保存", exact=True).count())
+                outage.unlink()
+                save.click()  # same tab, no page reload
+                page.get_by_text("已离线保存", exact=True).wait_for(timeout=10000)
+                page.context.set_offline(True)
+                page.goto(origin + "/#/read/test/C001")
+                page.locator("#content p").first.wait_for()
+                self.assertIn("C001", page.locator("#content").inner_text())
                 browser.close()
 
     def test_offline_word_and_shell_upgrade(self):

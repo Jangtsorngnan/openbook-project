@@ -4,6 +4,8 @@
   "author": "开放书库",
   "isbn": "",
   "edition": "V1",
+  "source_language": "en",
+  "target_language": "zh",
   "start": "C001",
   "tags": ["文学"]
 }

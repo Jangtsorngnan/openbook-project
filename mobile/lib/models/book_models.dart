@@ -52,6 +52,79 @@ BlockKind parseBlockKind(String? raw) {
   }
 }
 
+/// Normalize explicit metadata, never infer a language from a title or text.
+String? normalizeBookLanguage(Object? raw) {
+  if (raw is! String) return null;
+  final code = raw.trim().toLowerCase().replaceAll('_', '-');
+  const aliases = <String, String>{
+    'english': 'en',
+    '英语': 'en',
+    '英文': 'en',
+    'eng': 'en',
+    'chinese': 'zh',
+    '中文': 'zh',
+    '汉语': 'zh',
+    'chi': 'zh',
+    'zho': 'zh',
+    'japanese': 'ja',
+    '日语': 'ja',
+    '日文': 'ja',
+    'jpn': 'ja',
+    '简体中文': 'zh-hans',
+    'zh-cn': 'zh-hans',
+    '繁体中文': 'zh-hant',
+    'zh-tw': 'zh-hant',
+    'french': 'fr',
+    '法语': 'fr',
+    'fra': 'fr',
+    'fre': 'fr',
+    'german': 'de',
+    '德语': 'de',
+    'deu': 'de',
+    'ger': 'de',
+    'spanish': 'es',
+    '西班牙语': 'es',
+    'spa': 'es',
+    'russian': 'ru',
+    '俄语': 'ru',
+    'rus': 'ru',
+    'korean': 'ko',
+    '韩语': 'ko',
+    'kor': 'ko',
+  };
+  if (aliases.containsKey(code)) return aliases[code];
+  if (const {'auto', 'unknown', 'und', 'mul', 'zxx', '未知'}.contains(code))
+    return null;
+  return code.length <= 35 &&
+          RegExp(r'^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$').hasMatch(code)
+      ? code
+      : null;
+}
+
+String bookLanguageLabel(String? code) {
+  const labels = <String, String>{
+    'zh': '中',
+    'zh-hans': '简中',
+    'zh-hant': '繁中',
+    'en': '英',
+    'ja': '日',
+    'fr': '法',
+    'de': '德',
+    'ru': '俄',
+    'ko': '韩',
+    'es': '西',
+    'it': '意',
+    'pt': '葡',
+    'ar': '阿',
+    'la': '拉',
+  };
+  if (code == null || code.isEmpty) return '未标注';
+  if (const {'zh-hans', 'zh-cn', 'zh-sg'}.contains(code)) return '简中';
+  if (const {'zh-hant', 'zh-tw', 'zh-hk', 'zh-mo'}.contains(code)) return '繁中';
+  final base = code.split('-').first;
+  return labels[base] ?? base.toUpperCase();
+}
+
 class BookProjectMeta {
   const BookProjectMeta({
     required this.title,
@@ -70,6 +143,17 @@ class BookProjectMeta {
   final String start;
   final List<String> tags;
   final Map<String, dynamic> extraFields;
+
+  String? get sourceLanguage =>
+      normalizeBookLanguage(extraFields['source_language']);
+
+  String? languageForEdition(String id) {
+    final explicit = extraFields['edition_languages'];
+    if (explicit is Map && explicit.containsKey(id)) {
+      return normalizeBookLanguage(explicit[id]);
+    }
+    return normalizeBookLanguage(extraFields['target_language']);
+  }
 
   BookProjectMeta copyWith({
     String? title,
@@ -163,6 +247,9 @@ class BookSummary {
     required this.chapterIds,
     required this.tags,
     this.coverPath,
+    this.sourceLanguage,
+    this.editionLanguages = const <String, String>{},
+    this.readableEditions,
   });
 
   final String id;
@@ -176,6 +263,55 @@ class BookSummary {
   final List<String> chapterIds;
   final List<String> tags;
   final String? coverPath;
+  final String? sourceLanguage;
+  final Map<String, String> editionLanguages;
+
+  /// Existing empty editions stay selectable; only readable editions advertise languages.
+  final List<String>? readableEditions;
+
+  List<String> _knownLanguages(Iterable<String> versions) =>
+      versions
+          .map((ed) => editionLanguages[ed])
+          .whereType<String>()
+          .toSet()
+          .toList()
+        ..sort();
+
+  List<String> get translationLanguages =>
+      _knownLanguages(readableEditions ?? editions);
+
+  Set<String> get readableLanguages => {
+    if (sourceLanguage != null) sourceLanguage!,
+    ...translationLanguages,
+  };
+
+  List<String> get languageGroups => [
+    ..._knownLanguages(editions),
+    if (editions.any((ed) => !editionLanguages.containsKey(ed))) '',
+  ];
+
+  List<String> editionsForLanguage(String language) =>
+      editions.where((ed) => (editionLanguages[ed] ?? '') == language).toList();
+
+  List<String> get translationLanguageLabels =>
+      translationLanguages.map(bookLanguageLabel).toSet().toList();
+
+  String languageSummary({int? maxTranslations}) {
+    final labels = translationLanguageLabels;
+    final source = sourceLanguage == null
+        ? null
+        : bookLanguageLabel(sourceLanguage);
+    if (source != null && labels.length == 1 && labels.single == source) {
+      return '原/译 $source';
+    }
+    final visible = maxTranslations == null
+        ? labels
+        : labels.take(maxTranslations);
+    return [
+      if (source != null) '原 $source',
+      if (labels.isNotEmpty) '译 ${visible.join(' ')}',
+    ].join(' · ');
+  }
 
   int get chapterCount => chapterIds.length;
   bool get hasTranslation => editions.isNotEmpty;
@@ -203,6 +339,9 @@ class BookSummary {
       chapterIds: chapterIds ?? this.chapterIds,
       tags: tags ?? this.tags,
       coverPath: coverPath ?? this.coverPath,
+      sourceLanguage: sourceLanguage,
+      editionLanguages: editionLanguages,
+      readableEditions: readableEditions,
     );
   }
 }

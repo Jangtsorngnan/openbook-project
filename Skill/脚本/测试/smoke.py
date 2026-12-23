@@ -73,6 +73,28 @@ def test():
         assert not list(tasks(copy,"V2")) and read_json(snap)==revised
         assert read_json(copy/"数据/V1/C001.json")["a"]!="新标题"
         assert audit(root,[book])==0
+        from editions import inherit
+        from publish_book import export
+        info={"title":"样本","author":"作者","source_language":"en","target_language":"zh",
+              "edition_languages":{"V1":"zh","V2":"zh","V3":"ja","V4":"ja"},
+              "public_tags":[f"tag{i}" for i in range(10)],"private_key":"secret"}
+        atomic(book/"数据/项目.json",dump(info))
+        japanese=next(tasks(book,"V3"))
+        assert japanese["target_language"]=="ja" and all("base" not in b for b in japanese["blocks"])
+        try:
+            inherit(book,"V3","V2")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("跨语言继承")
+        atomic(book/"数据/V3/C001.json",dump({"a":"日本語"}))
+        inherit(book,"V4","V3")
+        assert read_json(book/"数据/V4/C001.json")=={"a":"日本語"}
+        exported=root/"公开导出"
+        export(book,"V3",exported)
+        metadata=read_json(exported/"数据/项目.json")
+        assert metadata["source_language"]=="en" and metadata["target_language"]=="ja"
+        assert metadata["edition_languages"]=={"V3":"ja"} and "private_key" not in metadata
         print("临时项目测试通过")
 
 

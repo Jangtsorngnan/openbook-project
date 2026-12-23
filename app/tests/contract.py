@@ -79,7 +79,8 @@ def direct_fixture(root):
     write_json(base / "项目.json", {
         "reader_id": key, "title": "双语书", "author": "作者", "edition": "V2",
         "public_tags": [" 哲学 ", "AI", "ai"], "public_source": " 公共 来源 ",
-        "private_tags": [SECRET],
+        "private_tags": [SECRET], "source_language":"en", "target_language":"zh",
+        "edition_languages":{"V3":"ja","EMPTY":"fr","MISSING":"ko"},
     })
     rows = {"order": 2, "blocks": [
         {"id": "a", "kind": "heading", "text": "I", "level": 1},
@@ -95,6 +96,11 @@ def direct_fixture(root):
         {"id": "intro", "kind": "paragraph", "text": "Preface"}]})
     write_json(base / "V1/C001.json", {"intro": "前言"})
     write_json(base / "V2/C001.json", {})
+    write_json(base / "V3/C002.json", {"d":"日本語"})
+    write_json(base / "EMPTY/C001.json", {"intro":" "})
+    mono=books/"source-only"/"数据"
+    write_json(mono / "项目.json", {"reader_id":"b999999999999","title":"Original only","source_language":"fr","target_language":"zh"})
+    write_json(mono / "原文/C001.json", [{"id":"a","kind":"paragraph","text":"Bonjour"}])
     resources = base / "资源"
     resources.mkdir(parents=True)
     (resources / "封面.png").write_bytes(PNG)
@@ -146,10 +152,15 @@ def direct_shelf(value):
     assert value["direct_view"] is True
     expect_secret_free(value)
     assert value["admin"] is False
-    assert len(value["books"]) == 1
-    book = value["books"][0]
+    assert len(value["books"]) == 2
+    book = next(b for b in value["books"] if b["id"]=="b123456789abc")
     assert book["edition"] == "V2"
-    assert book["editions"] == ["V2", "V1"]
+    assert book["editions"] == ["V3", "V2", "V1", "EMPTY"]
+    assert book["translation_languages"] == ["ja","zh"]
+    assert book["source_language"] == "en"
+    assert book["edition_languages"] == {"V1":"zh","V2":"zh","V3":"ja","EMPTY":"fr"}
+    mono = next(b for b in value["books"] if b["id"]=="b999999999999")
+    assert mono["source_language"] == "fr" and mono["translation_languages"] == [] and mono["edition_languages"] == {}
     assert book["public_tags"] == ["哲学", "AI"]
 
 
@@ -204,6 +215,10 @@ def direct_cases(key, image_name):
         Case("direct book", prefix, 200, "application/json", direct_detail),
         Case("direct edition switch", prefix + "?edition=V1", 200, "application/json",
              lambda value: value["edition"] == "V1" and value["toc"][1]["title"] == "旧章名"),
+        Case("direct source only", "/api/book/b999999999999/chapter/C001", 200, "application/json",
+             lambda value: value[0]["text"]=="Bonjour" and value[0]["translated"]==""),
+        Case("direct Japanese edition", prefix + "/chapter/C002?edition=V3", 200, "application/json",
+             lambda value: value[3]["translated"]=="日本語" and value[2]["translated"]==""),
         Case("direct invalid edition", prefix + "?edition=missing", 400),
         Case("direct chapter", prefix + "/chapter/C002", 200, "application/json",
              lambda value: value[2]["translated"] == "新章名" and value[3]["translated"] == "" and value[4]["image"] == image_name),

@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from book_layout import version_dir
+from book_layout import version_dir, normalize_language, edition_language
 from book_records import asset_for, read_json
 
 BLOCK_FIELDS = set("""id kind text level location asset page pages page_range note_id
@@ -44,13 +44,17 @@ def export(book, edition, out):
     if not 10 <= len(unique) <= 100 or len(unique) != len(tags):
         raise ValueError("请提供 10–100 个不重复的公开标签，建议 15 个以上")
     meta["public_tags"] = [t.strip() for t in tags]
+    source = normalize_language(info.get("source_language"))
+    language = edition_language(info, edition)
+    if source:
+        meta["source_language"] = source
     images = set()
     chapters = sorted((data / "原文").glob("*.json"))
     translated = 0
+    readable = False
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as tmp:
         dst = Path(tmp) / "book" / "数据"
-        write(dst / "项目.json", meta)
         for path in chapters:
             record = load(path)
             rows = record if isinstance(record, list) else record["blocks"]
@@ -79,8 +83,13 @@ def export(book, edition, out):
                     raise ValueError(f"{target.name} 存在与原文不符的译文段号")
                 write(dst / edition / path.name, values)
                 translated += 1
+                readable |= any(b.get("kind") not in ("figure","gap") and values.get(b["id"], "").strip() for b in rows)
         if not translated:
             raise ValueError("没有同名译文章节")
+        if readable and language:
+            meta["target_language"] = language
+            meta["edition_languages"] = {edition: language}
+        write(dst / "项目.json", meta)
         for ext in ("svg", "jpg", "png", "webp", "jpeg"):
             cover = data / "资源" / ("封面." + ext)
             if cover.is_file():

@@ -228,7 +228,7 @@ fn prepare_report(folder:&Path, job:&Job, meta:&Map<String,Value>, cover:Value)-
     let mut report=json!({"id":job.key,"title":job.title,"author":job.author,"edition":job.edition,
         "count":toc.len(),"cover":cover,"first_chapter":{"id":start,"title":first["title"],"excerpt":excerpt},
         "warnings":warnings,"status":"validated"});
-    for field in ["public_tags","public_source"]{ if let Some(v)=meta.get(field){report[field]=v.clone();} }
+    for field in ["public_tags","public_source","source_language","edition_languages"]{ if let Some(v)=meta.get(field){report[field]=v.clone();} }
     Ok(report)
 }
 
@@ -246,14 +246,14 @@ fn run_job(data:&Path, job:&Job, apply:bool)->Result<Value>{
     let staged=stage_books.join(&job.key);
     let mut meta=read_value(&staged.join("book.json"))?.as_object().ok_or("站内书目格式有误")?.clone();
     // Use the public metadata allowlist; never expose private fields.
-    meta.retain(|key,_| matches!(key.as_str(),"id"|"title"|"author"|"edition"|"public"|"start"|"color"|"count"|"toc"|"public_tags"|"public_source"));
+    meta.retain(|key,_| matches!(key.as_str(),"id"|"title"|"author"|"edition"|"public"|"start"|"color"|"count"|"toc"|"public_tags"|"public_source"|"source_language"|"edition_languages"));
     let cover=openbook_server::store::cover_file(&job.source).and_then(|p|p.strip_prefix(&job.source).ok().map(|r|r.to_string_lossy().replace('\\',"/"))).map(Value::String).unwrap_or(Value::Null);
     let mut report=prepare_report(&staged,job,&meta,cover)?;
     if let Some(work_id)=&job.work_id {
         let mut hashes=BTreeMap::new();
         collect_hashes(&staged,&staged,&mut hashes)?;
         let mut discovery=Map::new();
-        for field in ["public_tags","public_source"]{if let Some(v)=meta.get(field){discovery.insert(field.to_owned(),v.clone());}}
+        for field in ["public_tags","public_source","source_language","edition_languages"]{if let Some(v)=meta.get(field){discovery.insert(field.to_owned(),v.clone());}}
         let mut fingerprint=vec![json!(job.title),json!(job.author),json!(job.edition),meta["start"].clone(),meta["toc"].clone(),json!(hashes)];
         if !discovery.is_empty(){fingerprint.push(Value::Object(discovery));}
         let digest=hex::encode(Sha256::digest(canonical_import_json(&Value::Array(fingerprint)).as_bytes()));
@@ -395,17 +395,25 @@ mod tests {
         let tr=source.join("数据/V1/C001.json");
         let original=br#"{"blocks":[{"id":"P001","kind":"paragraph","text":"Original"}]}"#;
         fs::write(&orig,original).unwrap();fs::write(&tr,br#"{"P001":"Translated"}"#).unwrap();
+        openbook_server::store::atomic_write_json(&source.join("数据/项目.json"), &json!({"source_language":"en","target_language":"zh","edition_languages":{"V1":"ja","V2":"fr"},"private":"secret"})).unwrap();
         let entry=Entry{book_id:"sample".into(),path:"source".into(),edition:"V1".into(),
             title:Some("Book".into()),author:None,start:None,chapters:vec!["C001".into()]};
         let job=make_job(entry,root.path(),0).unwrap();
         let data=root.path().join("site");
-        assert_eq!(run_job(&data,&job,false).unwrap()["status"],"validated");
+        let preview=run_job(&data,&job,false).unwrap();
+        assert_eq!(preview["status"],"validated");
+        assert_eq!(preview["source_language"],"en");
+        assert_eq!(preview["edition_languages"],json!({"V1":"ja"}));
         assert!(!data.exists());
         assert_eq!(run_job(&data,&job,true).unwrap()["status"],"imported");
         assert_eq!(run_job(&data,&job,true).unwrap()["status"],"existing");
         let target=data.join("books").join(&job.key).join("book.json");
         let before=fs::read(&target).unwrap();
-        assert_eq!(read_value(&target).unwrap()["public"],false);
+        let meta=read_value(&target).unwrap();
+        assert_eq!(meta["public"],false);
+        assert_eq!(meta["source_language"],"en");
+        assert_eq!(meta["edition_languages"],json!({"V1":"ja"}));
+        assert!(meta.get("private").is_none());
         fs::write(&tr,br#"{"P001":"CHANGED"}"#).unwrap();
         assert!(run_job(&data,&job,true).is_err());
         assert_eq!(fs::read(&target).unwrap(),before);

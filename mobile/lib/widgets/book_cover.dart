@@ -72,8 +72,6 @@ class BookCoverWidget extends StatelessWidget {
   Widget _buildWarmTypographicCover() {
     final accent =
         _coverAccents[book.title.hashCode.abs() % _coverAccents.length];
-    final editionLabel =
-        book.defaultEdition.isNotEmpty ? book.defaultEdition : '原文';
 
     return Container(
       decoration: BoxDecoration(
@@ -100,37 +98,14 @@ class BookCoverWidget extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: <Widget>[
-                      Text(
-                        'OPENBOOK',
-                        style: TextStyle(
-                          fontSize: 8.5,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.0,
-                          color: accent,
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          editionLabel,
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w700,
-                            color: accent,
-                          ),
-                        ),
-                      ),
-                    ],
+                  Text(
+                    'OPENBOOK',
+                    style: TextStyle(
+                      fontSize: 8.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.0,
+                      color: accent,
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Expanded(
@@ -148,7 +123,7 @@ class BookCoverWidget extends StatelessWidget {
                   ),
                   Divider(color: accent.withValues(alpha: 0.25), height: 10),
                   Text(
-                    book.author.isNotEmpty ? book.author : '双语藏书',
+                    book.author.isNotEmpty ? book.author : '佚名',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -166,9 +141,6 @@ class BookCoverWidget extends StatelessWidget {
   }
 
   Widget _buildEinkWireframeCover() {
-    final editionLabel =
-        book.defaultEdition.isNotEmpty ? book.defaultEdition : '原文';
-
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -184,33 +156,14 @@ class BookCoverWidget extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                const Text(
-                  'OPENBOOK',
-                  style: TextStyle(
-                    fontSize: 8.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.8,
-                    color: Colors.black,
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: Colors.black, width: 1),
-                  ),
-                  child: Text(
-                    editionLabel,
-                    style: const TextStyle(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.black,
-                    ),
-                  ),
-                ),
-              ],
+            const Text(
+              'OPENBOOK',
+              style: TextStyle(
+                fontSize: 8.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.8,
+                color: Colors.black,
+              ),
             ),
             const Divider(color: Colors.black, thickness: 1, height: 12),
             Expanded(
@@ -228,7 +181,7 @@ class BookCoverWidget extends StatelessWidget {
             ),
             const Divider(color: Colors.black, thickness: 1, height: 10),
             Text(
-              book.author.isNotEmpty ? book.author : '双语藏书',
+              book.author.isNotEmpty ? book.author : '佚名',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(

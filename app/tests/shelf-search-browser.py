@@ -29,6 +29,9 @@ BOOKS = [
     book("four", "艺术的故事", "画家", ["艺术"], "开放阅读"),
     book("local", "本地书", "我", ["文学"], "本地", local=True),
 ]
+BOOKS[0].update(source_language="en",translation_languages=["zh"])
+BOOKS[1].update(source_language="fr",translation_languages=["zh"])
+BOOKS[2].update(source_language="ja",translation_languages=["en"])
 APP = Path(__file__).resolve().parents[1]
 
 
@@ -121,6 +124,15 @@ def exercise(browser, origin, width, screenshots=None):
         expect(grid.locator(".card")).to_have_count(3)
         assert "艺术的故事" not in grid.inner_text() and "本地书" not in grid.inner_text()
         assert any("/api/search?" in url for url in requests)
+        language=page.locator("#searchLanguage")
+        language.select_option("zh")
+        page.wait_for_timeout(420)
+        expect(grid.locator(".card")).to_have_count(2)
+        assert "陌生的远方" not in grid.inner_text()
+        language.select_option("ja")
+        expect(grid.locator(".card h3")).to_have_text("陌生的远方")
+        language.select_option("")
+        expect(grid.locator(".card")).to_have_count(3)
         summary.click()
         expect(panel).not_to_be_visible()
         expect(grid.locator(".card")).to_have_count(2)

@@ -125,6 +125,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 },
               ),
             ListTile(
+              key: Key('edit_meta_${book.id}'),
               leading: Icon(Icons.edit_outlined, color: palette.ink),
               title: Text(
                 '编辑作者 / ISBN / 分类标签',
@@ -390,7 +391,8 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           if (!_advancedSearch &&
               (ctrl.searchMode == SearchMode.semantic ||
                   ctrl.exactField != ExactSearchField.metadata ||
-                  ctrl.selectedTags.isNotEmpty))
+                  ctrl.selectedTags.isNotEmpty ||
+                  ctrl.selectedLanguage != null))
             TextButton(
               key: const Key('active_search_filters'),
               onPressed: () => setState(() => _advancedSearch = true),
@@ -467,6 +469,43 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                       ),
                       child: const Text('去配置', style: TextStyle(fontSize: 12)),
                     ),
+                ],
+              ),
+            if (ctrl.searchMode == SearchMode.exact &&
+                ctrl.availableLanguages.isNotEmpty)
+              Row(
+                children: [
+                  Text(
+                    '语言',
+                    style: TextStyle(fontSize: 12, color: palette.inkSecondary),
+                  ),
+                  const SizedBox(width: 8),
+                  DropdownButton<String>(
+                    key: const Key('shelf_language_filter'),
+                    isDense: true,
+                    value: ctrl.selectedLanguage ?? '',
+                    items: [
+                      const DropdownMenuItem(value: '', child: Text('不限')),
+                      for (final language in ctrl.availableLanguages)
+                        DropdownMenuItem(
+                          value: language,
+                          child: Text(
+                            ctrl.availableLanguages
+                                        .where(
+                                          (it) =>
+                                              bookLanguageLabel(it) ==
+                                              bookLanguageLabel(language),
+                                        )
+                                        .length >
+                                    1
+                                ? '${bookLanguageLabel(language)} ($language)'
+                                : bookLanguageLabel(language),
+                          ),
+                        ),
+                    ],
+                    onChanged: (language) =>
+                        ctrl.setLanguage(language == '' ? null : language),
+                  ),
                 ],
               ),
           ],
@@ -549,6 +588,8 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               Text(
                 ctrl.selectedTags.isNotEmpty
                     ? '当前标签筛选下暂无匹配书目'
+                    : ctrl.selectedLanguage != null
+                    ? '当前语言筛选下暂无匹配书目'
                     : '本地书架为空，请拉取 Git 书库',
                 style: TextStyle(
                   fontSize: 15,
@@ -557,9 +598,12 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              if (ctrl.selectedTags.isNotEmpty)
+              if (ctrl.selectedTags.isNotEmpty || ctrl.selectedLanguage != null)
                 OutlinedButton(
-                  onPressed: () => ctrl.clearTags(),
+                  onPressed: () {
+                    ctrl.clearTags();
+                    ctrl.setLanguage(null);
+                  },
                   child: const Text('显示全部书籍'),
                 )
               else
@@ -589,20 +633,16 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             crossAxisCount: crossAxisCount,
             mainAxisSpacing: 12,
             crossAxisSpacing: 12,
-            childAspectRatio: 0.56,
+            childAspectRatio: 0.64,
           ),
           itemCount: books.length,
           itemBuilder: (context, index) {
             final book = books[index];
-            final progress = ctrl.progressFor(book.id);
             return _BookCard(
               book: book,
-              progress: progress,
-              showTags: _advancedSearch,
               einkMode: eink,
               onOpen: () => _openBook(book),
               onLongPress: () => _showBookActions(book),
-              onEditMetadata: () => _editBookMetadata(book),
             );
           },
         );
@@ -922,27 +962,25 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
 class _BookCard extends StatelessWidget {
   const _BookCard({
     required this.book,
-    required this.progress,
-    required this.showTags,
     required this.einkMode,
     required this.onOpen,
     required this.onLongPress,
-    required this.onEditMetadata,
   });
 
   final BookSummary book;
-  final ReadingProgress? progress;
-  final bool showTags;
   final bool einkMode;
   final VoidCallback onOpen;
   final VoidCallback? onLongPress;
-  final VoidCallback onEditMetadata;
 
   @override
   Widget build(BuildContext context) {
     final palette = OpenBookPalette.resolve(context, einkMode: einkMode);
 
+    final textStyle = TextStyle(fontSize: 11.5, color: palette.inkSecondary);
+    final hiddenCount = book.translationLanguageLabels.length - 2;
+    final languages = book.languageSummary(maxTranslations: 2);
     return GestureDetector(
+      key: Key('book_card_${book.id}'),
       onTap: onOpen,
       onLongPress: onLongPress,
       child: Container(
@@ -974,93 +1012,53 @@ class _BookCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 2),
-            Text(
-              [
-                if (book.author.isNotEmpty) book.author else '佚名',
-                '${book.chapterCount} 章',
-                if (book.defaultEdition.isNotEmpty) book.defaultEdition,
-              ].join(' · '),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11.5, color: palette.inkSecondary),
-            ),
-            if (showTags && book.tags.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 5),
-              SizedBox(
-                height: 20,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: book.tags.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 4),
-                  itemBuilder: (_, i) => Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 1,
-                    ),
-                    decoration: BoxDecoration(
-                      color: einkMode ? Colors.white : palette.surfaceMuted,
-                      border: Border.all(
-                        color: einkMode ? Colors.black : palette.border,
-                        width: 0.9,
-                      ),
-                      borderRadius: einkMode
-                          ? BorderRadius.zero
-                          : BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      book.tags[i],
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: einkMode
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: palette.ink,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 6),
             Row(
-              children: <Widget>[
+              children: [
                 Expanded(
                   child: Text(
-                    progress != null
-                        ? '上次：${progress!.chapterId}'
-                        : (book.isbn.isNotEmpty ? 'ISBN ${book.isbn}' : '点击阅读'),
+                    book.author.isNotEmpty ? book.author : '佚名',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: palette.inkSecondary,
-                    ),
+                    style: textStyle,
                   ),
                 ),
-                InkWell(
-                  key: Key('edit_meta_${book.id}'),
-                  onTap: onEditMetadata,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: palette.border, width: 1),
-                      borderRadius: einkMode
-                          ? BorderRadius.zero
-                          : BorderRadius.circular(5),
-                    ),
+                if (languages.isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  Flexible(
+                    flex: 3,
                     child: Text(
-                      '···',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        color: palette.ink,
+                      languages,
+                      key: Key('book_languages_${book.id}'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textStyle,
+                    ),
+                  ),
+                ],
+                if (hiddenCount > 0)
+                  InkWell(
+                    key: Key('book_more_languages_${book.id}'),
+                    onTap: () => showDialog<void>(
+                      context: context,
+                      builder: (context) => AlertDialog(
+                        title: Text(book.title),
+                        content: Text(book.languageSummary()),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: const Text('关闭'),
+                          ),
+                        ],
                       ),
                     ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 3,
+                        vertical: 4,
+                      ),
+                      child: Text('+$hiddenCount', style: textStyle),
+                    ),
                   ),
-                ),
               ],
             ),
           ],

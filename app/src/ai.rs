@@ -2625,7 +2625,7 @@ mod tests {
             id:"sample".into(), title:"sample".into(), author:"".into(), isbn:"".into(),
             edition:"V2".into(), editions:vec!["V1".into(),"V2".into()],
             public:false, start:"C001".into(), color:1,count:1,cover:false,local:true,
-            tags:vec![],public_tags:vec![],public_source:"".into(),direct_view:false,
+            tags:vec![],public_tags:vec![],public_source:"".into(),direct_view:false,languages:Default::default(),
         };
         let st = AppState::from_config(crate::AppConfig {
             app_root:root.into(), web_dir:root.into(), data_dir:root.join("state"),
