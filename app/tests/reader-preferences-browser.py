@@ -181,7 +181,13 @@ def exercise(binary, automation, root):
 def local_editions(binary,automation,root):
     data=root/'version-test'
     direct,key,_=direct_fixture(root)
-    book=next(direct.iterdir())/'数据'
+    # This fixture exercises saved preferences on pre-language metadata.
+    book=next(d/'数据' for d in direct.iterdir() if (d/'数据/原文/C002.json').is_file())
+    meta=book/'项目.json'
+    info=json.loads(meta.read_text())
+    for field in ('source_language','target_language','edition_languages'):
+        info.pop(field,None)
+    write_json(meta,info)
     original=book/'原文/C002.json'
     chapter=json.loads(original.read_text())
     chapter['blocks']=[b for b in chapter['blocks'] if b['kind']!='figure']
@@ -239,7 +245,7 @@ def local_editions(binary,automation,root):
             expect(page.locator('#branch-chip')).to_have_attribute('title',re.compile('独立一版稿，底本 V1'))
             page.locator('#btn-library').click()
             expect(page.locator('#grid select')).to_have_count(0)
-            page.locator('#grid a').first.click()
+            page.locator('#grid .card').filter(has=page.get_by_role('heading',name='双语书',exact=True)).locator('a').click()
             choose_view(page,'pure')
             page.locator('#branch-chip').click()
             expect(page.locator('#set-language-field')).to_be_hidden()

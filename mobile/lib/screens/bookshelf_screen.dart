@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/ai_config.dart';
 import '../models/book_models.dart';
+import '../models/reader_models.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/book_cover.dart';
