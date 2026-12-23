@@ -113,6 +113,7 @@ void main() {
       'missing-file',
       'empty-original',
       'invalid-heading-level',
+      'uppercase-original',
     ]) {
       await publish(2, fault);
       await expectLater(

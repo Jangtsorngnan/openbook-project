@@ -375,6 +375,7 @@ class CatalogService {
     if (expected != null &&
         (expected is! List ||
             expected.length != chapters.length ||
+            expected.toSet().length != chapters.length ||
             !chapters.containsAll(expected))) {
       _invalid('下载的原文章节与清单不符');
     }
@@ -384,23 +385,27 @@ class CatalogService {
         !summary.editions.contains(edition)) {
       _invalid('清单指定的译本不存在');
     }
-    for (final path in files.where((file) => file.endsWith('.json'))) {
-      try {
+    final paths = files.toSet();
+    try {
+      for (final chapter in chapters) {
+        if (!paths.contains('数据/原文/$chapter.json')) {
+          _invalid('清单缺少可读取的原文章节文件');
+        }
+        final parsed = parser.loadChapter(summary, chapter);
+        final readable = parsed.blocks.any((block) {
+          if (block.kind == BlockKind.gap) return false;
+          if (block.kind == BlockKind.figure) {
+            return parser.resolveAssetFile(book.path, block.asset) != null;
+          }
+          return block.sourceText.trim().isNotEmpty;
+        });
+        if (!readable) _invalid('原文没有可读内容');
+      }
+      for (final path in paths.where((file) => file.endsWith('.json'))) {
         final parts = path.split('/');
         final chapter = p.basenameWithoutExtension(path);
         final isChapter = parts.length == 3 && chapters.contains(chapter);
-        if (isChapter && parts[1] == '原文') {
-          final parsed = parser.loadChapter(summary, chapter);
-          final readable = parsed.blocks.any((block) {
-            if (block.kind == BlockKind.gap) return false;
-            if (block.kind == BlockKind.figure) {
-              return parser.resolveAssetFile(book.path, block.asset) != null;
-            }
-            return block.sourceText.trim().isNotEmpty;
-          });
-          if (!readable) _invalid('原文没有可读内容');
-          continue;
-        }
+        if (isChapter && parts[1] == '原文') continue;
         final content = jsonDecode(
           await File(p.join(book.path, path)).readAsString(),
         );
@@ -410,11 +415,11 @@ class CatalogService {
                 content.values.any((value) => value is! String))) {
           _invalid('译文章节格式无效');
         }
-      } on FormatException {
-        _invalid('书稿 JSON 格式无效');
-      } on TypeError {
-        _invalid('书稿章节格式无效');
       }
+    } on FormatException {
+      _invalid('书稿 JSON 格式无效');
+    } on TypeError {
+      _invalid('书稿章节格式无效');
     }
   }
 

@@ -28,7 +28,7 @@ def digest(blob):
 
 FAULTS = (
     "none", "manifest-hash", "file-hash", "file-size", "empty-path",
-    "missing-file", "empty-original", "invalid-heading-level",
+    "missing-file", "empty-original", "invalid-heading-level", "uppercase-original",
 )
 SHARED = "同一本书"
 OTHER = "未选择的书"
@@ -57,6 +57,8 @@ def build_sources(revision=1, fault="none"):
                 data["数据/原文/C001.json"] = encode([
                     {"id": block, "kind": "heading", "level": "not a number", "text": "Invalid heading"}
                 ])
+            if selected and fault == "uppercase-original":
+                data["数据/原文/C001.JSON"] = data.pop("数据/原文/C001.json")
             files = [{"path": path, "bytes": len(blob), "sha256": digest(blob)} for path, blob in data.items()]
             entry = files[-1]
             if selected:
