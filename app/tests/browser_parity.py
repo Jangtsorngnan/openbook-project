@@ -14,6 +14,19 @@ from playwright.sync_api import expect, sync_playwright
 from contract import ROOT, server, write_json, PNG, IMAGE
 
 
+def choose_view(page, mode):
+    page.locator('#size').click()
+    page.locator(f'#preferences button[data-view="{mode}"]').click()
+    expect(page.locator('body')).to_have_attribute('data-view', mode)
+    page.locator('#preferences button[aria-label=关闭]').click()
+
+
+def open_advanced(page):
+    advanced=page.locator('#advancedPreferences')
+    if not advanced.evaluate('el=>el.open'):
+        advanced.locator('summary').click()
+
+
 def original_test(name):
     spec = importlib.util.spec_from_file_location(name, ROOT / 'app/tests' / (name + '.py'))
     module = importlib.util.module_from_spec(spec)
@@ -79,7 +92,7 @@ def draft_search(binary, automation, root):
             page.locator('#find-results button').first.click()
             expect(page.locator('#content .blk[contenteditable=true]').first).to_have_text('这是第二章的个人修改')
             for mode in ('pure', 'parallel'):
-                page.locator(f'button[data-view="{mode}"]').click()
+                choose_view(page, mode)
                 page.locator('#find-book').click()
                 page.locator('#find-text').fill('第二章的个人修改')
                 expect(page.locator('#find-count')).to_have_text('0 条结果')
@@ -91,7 +104,7 @@ def draft_search(binary, automation, root):
             expect(page.locator('#grid .card')).to_have_count(1)
             page.locator('#grid .card a').click()
             expect(page).to_have_title('另一册 · OpenBook Project')
-            page.locator('button[data-view="desk"]').click()
+            choose_view(page, 'desk')
             page.locator('#find-book').click()
             page.locator('#find-text').fill('第二章的个人修改')
             expect(page.locator('#find-count')).to_have_text('0 条结果')
@@ -118,9 +131,9 @@ def offline(binary, automation, root):
         page.goto(origin+'/#/read/test/C001')
         d=page.locator('#content p').first; d.wait_for()
         for mode in ('pure','parallel','desk'):
-            page.select_option('#compact',mode)
+            choose_view(page, mode)
             expect(page.locator('#content p').first).to_be_visible()
-        page.select_option('#compact','pure')
+        choose_view(page, 'pure')
         page.locator('#reader-wrap').evaluate('(el)=>el.scrollTop=1400')
         key='reader.position.["test","V1","C001"]'
         page.wait_for_function('key => JSON.parse(localStorage.getItem(key))?.y >= 1000',arg=key)

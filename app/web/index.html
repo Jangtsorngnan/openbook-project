@@ -1,7 +1,7 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=15"><link rel="stylesheet" href="/web/reader.css?v=15"><link rel="stylesheet" href="/web/ai.css?v=2"><script defer src="/web/reader.js?v=21"></script>
-<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=19"></script><script defer src="/web/ai.js?v=2"></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=16"><link rel="stylesheet" href="/web/reader.css?v=16"><link rel="stylesheet" href="/web/ai.css?v=3"><script defer src="/web/reader.js?v=22"></script>
+<script defer src="/web/offline-client.js?v=1"></script><script defer src="/web/app.js?v=20"></script><script defer src="/web/ai.js?v=3"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
@@ -10,7 +10,7 @@
 </div></header>
 <main id="shelf">
 <div class="titlebar"><div><span class="small">OPEN BOOK LIBRARY</span><h1>书架<span id="amount"></span></h1></div>
-<label class="search"><svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="search" type="search" aria-label="搜索书名、作者、标签或来源" autocomplete="off" placeholder="搜书"></label></div>
+<div class="shelf-search"><label class="search"><svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="search" type="search" aria-label="搜索书名、作者、标签或来源" autocomplete="off" placeholder="搜书"></label><details id="advancedSearch"><summary>高级搜索</summary><div class="search-options"><label>范围 <select id="searchField" aria-label="搜索范围"><option value="all">全部</option><option value="title">书名</option><option value="author">作者</option><option value="tags">标签</option><option value="source">来源</option></select></label><label><input id="semanticSearch" type="checkbox">语义搜索</label></div></details></div></div>
 <div id="grid"></div><p id="empty" role="status" hidden>暂无图书</p>
 </main>
 <div id="reader" hidden>
@@ -20,8 +20,7 @@
 <a href="#/" id="btn-library" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
 <button id="btn-toc" title="目录" aria-label="目录"><svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" fill="none" stroke-linecap="round" stroke-width="1.7"><path d="M4 6h.2M4 12h.2M4 18h.2M8 6h12M8 12h12M8 18h12"/></svg><span>目录</span></button>
 <button id="find-book" aria-label="书内搜索" title="书内搜索 (Ctrl+F)" aria-haspopup="dialog"><svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
-<div class="layouts" aria-label="阅读模式" role="group"><button data-view="pure">纯读</button><button data-view="parallel">对照</button><button data-view="desk">工作台</button></div>
-<select id="compact" aria-label="阅读模式"><option value="pure">纯读</option><option value="parallel">对照</option><option value="desk">工作台</option></select>
+
 <span id="tb-bookname" hidden></span>
   <div id="tb-center">
     <div class="mode-switch" id="lang" role="group" aria-label="主窗口语言">
@@ -32,7 +31,7 @@
       <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a1 1 0 0 1 1 1v1"/></svg>
     </button>
     <button type="button" id="selection-ask-ai" class="tb-ai-ask" title="针对选文向 AI 伴读提问" hidden>问 AI</button>
-    <button id="size" title="全局阅读设置" aria-label="全局阅读设置">Aa</button>
+    <button id="size" title="全局阅读设置" aria-label="全局阅读设置">Aa</button><button type="button" id="aiToggleReader" hidden aria-controls="aiDrawer" aria-expanded="false" title="AI 伴读">AI</button><button type="button" id="auxToggle" hidden aria-controls="panel" aria-expanded="false" title="参照区与 AI" aria-label="阅读工具"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></svg></button>
     <button id="lock" aria-label="锁定编辑"><svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-linecap="round" stroke-width="1.7"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path id="shackle" d="M8 10V6a4 4 0 0 1 8 0M12 14v3"/></svg></button>
     <button type="button" id="branch-chip"  class="branch-chip" title="本书版本设置">版本</button>
     <button type="button" id="btn-save" class="btn-save" title="保存到现本（Ctrl+S）">保存</button>
@@ -73,161 +72,31 @@
     </div>
   </main>
 
-  <aside id="panel" aria-label="参照区">
+  <aside id="panel" aria-label="阅读工具" hidden>
+    <div id="auxMobileHead"><span>阅读工具</span><button type="button" id="auxClose" aria-label="关闭阅读工具">×</button></div>
     <div id="panel-resizer" title="拖动调整参照区宽度（双击恢复）"></div>
-    <div class="ws-head">
-      <span class="ws-title">参照区</span>
-    <button type="button" id="aiToggleReader" hidden class="ai-ref-toggle" aria-controls="aiDrawer" aria-expanded="false" title="打开 AI 伴读与深度研究">AI 伴读</button>
 
-      <div id="ws-mode" class="ws-mode" role="group" aria-label="参照区切换"></div>
-      <span id="ws-focus-label"></span>
-      <div class="reference-copy"><button type="button" class="ref-copy-title copy-open" aria-label="更多复制方式" title="更多复制方式" aria-expanded="false" aria-controls="copy-menu">复制<svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-        <button type="button" class="ref-copy-btn" data-copy="para" title="复制整段原文和译文" aria-label="复制双语整段">段</button>
-        <button type="button" class="ref-copy-btn" data-copy="selection" title="只复制选中的文字" aria-label="复制选文" disabled>选</button></div>
-    </div>
-    <div id="ws-list" class="ws-list"></div>
-  </aside>
-</div>
-<div id="einkBar" role="region" aria-label="墨水屏翻页控制" hidden>
-  <button type="button" id="einkPrev">← 上一页</button>
-  <div class="eink-bar-center">
-    <span id="einkPageInfo">本章 0%</span>
-    <span class="eink-tap-hint">轻触两侧翻页</span>
-  </div>
-  <button type="button" id="einkNext">下一页 →</button>
-</div>
-
-<div id="copy-menu" role="group" aria-label="复制方式" hidden>
-  <button type="button" data-copy="selection">复制选文</button>
-  <button type="button" data-copy="other">选文＋原文</button>
-  <button type="button" data-copy="context" title="附上书名、段号、原文和译文">选文＋双语整段</button>
-  <button type="button" data-copy="para">复制双语整段</button>
-  <hr>
-  <button type="button" data-copy="source">只复制原文</button>
-  <button type="button" data-copy="translation">只复制译文</button>
-  <button type="button" data-copy="base">只复制底本</button>
-</div>
-
-<dialog id="settings-dialog">
-  <form id="settings-form" method="dialog">
-    <div class="dlg-head">
-      <h2 id="settings-title">本书版本</h2>
-      <button type="button" class="dlg-x" data-close aria-label="关闭">×</button>
-    </div>
-    <div class="dlg-body">
-      <div class="field-row">
-      <div class="field">
-        <label for="set-base">底本（只读）</label>
-        <select id="set-base"></select>
-      </div>
-      <div class="field">
-        <label for="set-target">现本（本机）</label>
-        <input id="set-target" type="text" autocomplete="off" spellcheck="false" placeholder="例如 V3">
-      </div>
-      </div>
-      <div class="field">
-        <label>段落切换</label>
-        <div id="set-cycle" class="cycle-list"></div>
-      </div>
-      <div class="field">
-        <label>参照区</label>
-        <label class="check-line"><input type="checkbox" id="set-ref-follow" checked> 自动对照原文与现译</label>
-        <div class="expand-row">
-          <label>附带 <select id="set-ref-attach"><option value="">不附带</option></select></label>
-        </div>
-      </div>
-      <p class="dlg-msg" id="settings-msg" hidden></p>
-    </div>
-    <div class="dlg-foot">
-      <button type="button" class="btn ghost" data-close>取消</button>
-      <button type="submit" class="btn primary" id="settings-submit">保存版本设置</button>
-    </div>
-  </form>
-</dialog>
-
-<div id="toast" class="toast" hidden></div>
-
-<dialog id="preferences"><form method="dialog">
-<div class="dlgTitle"><b>全局阅读设置</b><button aria-label="关闭">×</button></div>
-<div class="setting"><span>墨水屏</span><button type="button" id="einkToggleReader" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">关闭</button></div>
-<div class="setting" id="einkScrollSetting" hidden><span>阅读方式</span><button type="button" id="einkScrollToggle" class="eink-btn" aria-pressed="true" title="切换跳屏翻页或连续滚动">点击翻页</button></div>
-<div id="read-display-settings">
-<div class="setting">字号<div class="options"><button type="button" id="smaller" aria-label="减小字号">A−</button><output id="fontSize"></output><button type="button" id="larger" aria-label="增大字号">A+</button></div></div>
-<div class="setting">行距<div class="options"><button type="button" data-space="tight">紧凑</button><button type="button" data-space="normal">标准</button><button type="button" data-space="loose">宽松</button></div></div>
-<label class="setting">段号<input id="numbers" type="checkbox" role="switch"></label>
-</div>
-<div id="desk-display-settings" hidden>      <div class="field">
-        <label>正文</label>
-        <div class="radio-row">
-          <label class="radio-card c-src"><input type="radio" name="primary" id="set-en" value="en"><span><b>原文</b></span></label>
-          <label class="radio-card c-cur"><input type="radio" name="primary" id="set-zh" value="zh" checked><span><b>现译</b></span></label>
-        </div>
-      </div>
-      <div class="field-row">
-        <div class="field">
-          <label for="set-font">正文字号</label>
-          <select id="set-font">
-            <option value="16">小</option>
-            <option value="17.5">标准</option>
-            <option value="19">大</option>
-            <option value="21">特大</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="set-ws-font">参照区字号</label>
-          <select id="set-ws-font">
-            <option value="12">小</option>
-            <option value="14">标准</option>
-            <option value="16">大</option>
-            <option value="18">特大</option>
-          </select>
-        </div>
-      </div>
-      <div class="field">
-        <label>展开相邻段落</label>
-        <div class="expand-row">
-          <label>上方 <select id="set-expand-up"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select> 段</label>
-          <label>下方 <select id="set-expand-down"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select> 段</label>
-        </div>
-      </div>
-      <div class="field-row">
-        <div class="field">
-          <label for="set-offset">书页位置</label>
-          <select id="set-offset">
-            <option value="-10">左移 10%</option>
-            <option value="-8">左移 8%</option>
-            <option value="-5">左移 5%</option>
-            <option value="0">居中</option>
-            <option value="5">右移 5%</option>
-            <option value="8">右移 8%</option>
-          </select>
-        </div>
-      </div>
-      <div class="field">
-        <label class="check-line"><input type="checkbox" id="set-notes-open" checked><span>默认展开注脚</span></label>
-        <label class="check-line"><input type="checkbox" id="set-sentence-locate" checked><span>原句定位</span></label>
-        <label class="check-line"><input type="checkbox" id="set-autosave" checked><span>自动保存</span></label>
-      </div>
-
-</div>
-<label class="setting">深色主题<input id="darkThemeEnabled" type="checkbox" role="switch"></label>
-<label class="setting">AI 伴读（自备 API）<input id="aiEnabled" type="checkbox" role="switch"></label>
-</form></dialog>
-</div>
-<!-- Collapsible Right-Side Editorial AI Companion & NotebookLM Deep Research Drawer -->
 <aside id="aiDrawer" class="ai-drawer" aria-label="AI 伴读与深度研究" hidden>
   <header class="ai-head">
     <div class="ai-head-title">
       <h2>AI 伴读</h2>
     </div>
-    <button type="button" id="aiClose" class="ai-icon-btn" aria-label="收起 AI 伴读" title="收起（Esc）"><span class="ai-return">参照区</span><span class="ai-x">×</span></button>
-  </header>
-  <nav class="ai-tabs" role="tablist" aria-label="AI 功能切换">
+    <details id="aiTools" class="ai-tools"><summary aria-label="更多 AI 功能" title="更多 AI 功能">···</summary><div class="ai-tools-menu"><nav class="ai-tabs" role="tablist" aria-label="AI 功能切换">
     <button type="button" role="tab" class="ai-tab active" data-ai-tab="chat" aria-selected="true">伴读对话</button>
     <button type="button" role="tab" class="ai-tab" data-ai-tab="research" aria-selected="false">深度研究</button>
     <button type="button" role="tab" class="ai-tab" data-ai-tab="settings" aria-selected="false">API 设置</button>
   </nav>
 
+    <div class="ai-attach-bar">
+      <label class="ai-attach-btn" title="上传 .docx / .pdf / .txt / .md 参考文档，仅在当前会话内存中提取文本">
+        <input id="aiFileInput" type="file" accept=".docx,.pdf,.txt,.md,.markdown" multiple hidden>
+        <span>+ 附件</span>
+      </label>
+      <span id="aiAttachStatus" class="ai-attach-hint"></span>
+      <button type="button" id="aiClearChat" class="ai-text-btn" title="清空当前对话记录">清空</button>
+    </div></div>
+</details><button type="button" id="aiClose" class="ai-icon-btn" aria-label="收起 AI 伴读" title="收起（Esc）">×</button>
+  </header>
   <div id="aiConfigWarn" class="ai-banner warn" hidden>
     <span>尚未配置 API Key</span>
     <button type="button" id="aiJumpSettings" class="ai-inline-link">去设置</button>
@@ -236,14 +105,6 @@
   <!-- Tab 1: Companion Chat -->
   <section id="aiTabChat" class="ai-panel" role="tabpanel">
     <div id="aiContextStrip" class="ai-context-strip" hidden></div>
-    <div class="ai-attach-bar">
-      <label class="ai-attach-btn" title="上传 .docx / .pdf / .txt / .md 参考文档，仅在当前会话内存中提取文本">
-        <input id="aiFileInput" type="file" accept=".docx,.pdf,.txt,.md,.markdown" multiple hidden>
-        <span>+ 附件</span>
-      </label>
-      <span id="aiAttachStatus" class="ai-attach-hint"></span>
-      <button type="button" id="aiClearChat" class="ai-text-btn" title="清空当前对话记录">清空</button>
-    </div>
     <div id="aiAttachChips" class="ai-attach-chips" hidden></div>
     <div id="aiMessages" class="ai-messages" aria-live="polite">
       <div class="ai-empty-state">
@@ -273,7 +134,7 @@
         <button type="button" class="dr-tpl" data-tpl="translation_review" aria-pressed="false">译文与术语评析</button>
       </div>
 
-      <details class="dr-sources" open>
+      <details class="dr-sources">
         <summary class="dr-sources-head">
           <span>研究信源</span>
           <span id="drSourceSummary" class="dr-source-count"></span>
@@ -396,6 +257,149 @@
     </form>
   </section>
 </aside>
+<div id="auxSplit" role="separator" aria-label="调整阅读工具比例" aria-orientation="horizontal" tabindex="0" hidden></div>
+    <section id="referencePane">
+    <div class="ws-head">
+      <span class="ws-title">参照区</span>
+
+
+      <button type="button" id="refClose" title="收起参照区" aria-label="收起参照区">×</button>
+      <div id="ws-mode" class="ws-mode" role="group" aria-label="参照区切换"></div>
+      <span id="ws-focus-label"></span>
+      <div class="reference-copy"><button type="button" class="ref-copy-title copy-open" aria-label="更多复制方式" title="更多复制方式" aria-expanded="false" aria-controls="copy-menu">复制<svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button type="button" class="ref-copy-btn" data-copy="para" title="复制整段原文和译文" aria-label="复制双语整段">段</button>
+        <button type="button" class="ref-copy-btn" data-copy="selection" title="只复制选中的文字" aria-label="复制选文" disabled>选</button></div>
+    </div>
+    <div id="ws-list" class="ws-list"></div>
+    </section>
+  </aside>
+</div>
+<div id="einkBar" role="region" aria-label="墨水屏翻页控制" hidden>
+  <button type="button" id="einkPrev">← 上一页</button>
+  <div class="eink-bar-center">
+    <span id="einkPageInfo">本章 0%</span>
+    <span class="eink-tap-hint">轻触两侧翻页</span>
+  </div>
+  <button type="button" id="einkNext">下一页 →</button>
+</div>
+
+<div id="copy-menu" role="group" aria-label="复制方式" hidden>
+  <button type="button" data-copy="selection">复制选文</button>
+  <button type="button" data-copy="other">选文＋原文</button>
+  <button type="button" data-copy="context" title="附上书名、段号、原文和译文">选文＋双语整段</button>
+  <button type="button" data-copy="para">复制双语整段</button>
+  <hr>
+  <button type="button" data-copy="source">只复制原文</button>
+  <button type="button" data-copy="translation">只复制译文</button>
+  <button type="button" data-copy="base">只复制底本</button>
+</div>
+
+<dialog id="settings-dialog">
+  <form id="settings-form" method="dialog">
+    <div class="dlg-head">
+      <h2 id="settings-title">本书版本</h2>
+      <button type="button" class="dlg-x" data-close aria-label="关闭">×</button>
+    </div>
+    <div class="dlg-body">
+      <div class="field-row">
+      <div class="field">
+        <label for="set-base">底本（只读）</label>
+        <select id="set-base"></select>
+      </div>
+      <div class="field">
+        <label for="set-target">现本（本机）</label>
+        <input id="set-target" type="text" autocomplete="off" spellcheck="false" placeholder="例如 V3">
+      </div>
+      </div>
+      <div class="field">
+        <label>段落切换</label>
+        <div id="set-cycle" class="cycle-list"></div>
+      </div>
+      <div class="field">
+        <label>参照区</label>
+        <label class="check-line"><input type="checkbox" id="set-ref-follow" checked> 自动对照原文与现译</label>
+        <div class="expand-row">
+          <label>附带 <select id="set-ref-attach"><option value="">不附带</option></select></label>
+        </div>
+      </div>
+      <p class="dlg-msg" id="settings-msg" hidden></p>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="btn ghost" data-close>取消</button>
+      <button type="submit" class="btn primary" id="settings-submit">保存版本设置</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+
+<dialog id="preferences"><form method="dialog">
+<div class="dlgTitle"><b>全局阅读设置</b><button aria-label="关闭">×</button></div>
+<div class="setting">布局<div class="layouts options" aria-label="阅读模式" role="group"><button type="button" data-view="pure">纯读</button><button type="button" data-view="parallel">对照</button><button type="button" data-view="desk">工作台</button></div></div>
+<div id="read-display-settings">
+<div class="setting">字号<div class="options"><button type="button" id="smaller" aria-label="减小字号">A−</button><output id="fontSize"></output><button type="button" id="larger" aria-label="增大字号">A+</button></div></div>
+<div class="setting">行距<div class="options"><button type="button" data-space="tight">紧凑</button><button type="button" data-space="normal">标准</button><button type="button" data-space="loose">宽松</button></div></div>
+<label class="setting">段号<input id="numbers" type="checkbox" role="switch"></label>
+</div>
+<div id="desk-display-settings" hidden>      <div class="field">
+        <label>正文</label>
+        <div class="radio-row">
+          <label class="radio-card c-src"><input type="radio" name="primary" id="set-en" value="en"><span><b>原文</b></span></label>
+          <label class="radio-card c-cur"><input type="radio" name="primary" id="set-zh" value="zh" checked><span><b>现译</b></span></label>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="set-font">正文字号</label>
+          <select id="set-font">
+            <option value="16">小</option>
+            <option value="17.5">标准</option>
+            <option value="19">大</option>
+            <option value="21">特大</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="set-ws-font">参照区字号</label>
+          <select id="set-ws-font">
+            <option value="12">小</option>
+            <option value="14">标准</option>
+            <option value="16">大</option>
+            <option value="18">特大</option>
+          </select>
+        </div>
+      </div>
+</div>
+<details id="advancedPreferences"><summary>高级设置</summary>
+<label class="setting">参照区<input id="refEnabled" type="checkbox" role="switch"></label>
+<div class="setting"><span>墨水屏</span><button type="button" id="einkToggleReader" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">关闭</button></div>
+<div class="setting" id="einkScrollSetting" hidden><span>阅读方式</span><button type="button" id="einkScrollToggle" class="eink-btn" aria-pressed="true" title="切换跳屏翻页或连续滚动">点击翻页</button></div>
+<div id="desk-advanced-settings" hidden>
+      <div class="field-row">
+        <div class="field">
+          <label for="set-offset">书页位置</label>
+          <select id="set-offset">
+            <option value="-10">左移 10%</option>
+            <option value="-8">左移 8%</option>
+            <option value="-5">左移 5%</option>
+            <option value="0">居中</option>
+            <option value="5">右移 5%</option>
+            <option value="8">右移 8%</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label class="check-line"><input type="checkbox" id="set-notes-open" checked><span>默认展开注脚</span></label>
+        <label class="check-line"><input type="checkbox" id="set-sentence-locate" checked><span>原句定位</span></label>
+        <label class="check-line"><input type="checkbox" id="set-autosave" checked><span>自动保存</span></label>
+      </div>
+
+</div>
+<label class="setting">深色主题<input id="darkThemeEnabled" type="checkbox" role="switch"></label>
+<label class="setting">AI 伴读（自备 API）<input id="aiEnabled" type="checkbox" role="switch"></label>
+<button type="button" id="aiApiSettingsShortcut" hidden>AI API 设置</button>
+</details>
+</form></dialog>
+</div>
 <dialog id="word-dialog" aria-label="导出 Word">
   <div class="dlgTitle"><b>导出 Word</b><button type="button" data-close aria-label="关闭">×</button></div>
   <div class="options"><button id="word-translation">中文译本</button><button id="word-parallel">双语对照</button></div>

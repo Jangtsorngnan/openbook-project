@@ -25,6 +25,9 @@ class AiCompanionScreen extends StatefulWidget {
     this.initialAttachments,
     this.initialReport,
     this.initialResearchProgress,
+    this.embedded = false,
+    this.onCitationJump,
+    this.onCollapse,
   });
 
   final AppController controller;
@@ -40,6 +43,9 @@ class AiCompanionScreen extends StatefulWidget {
   final List<UserDocumentAttachment>? initialAttachments;
   final DeepResearchReport? initialReport;
   final DeepResearchProgress? initialResearchProgress;
+  final bool embedded;
+  final ValueChanged<CitationJumpTarget>? onCitationJump;
+  final VoidCallback? onCollapse;
 
   @override
   State<AiCompanionScreen> createState() => _AiCompanionScreenState();
@@ -125,8 +131,8 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
     _externalSearchKeyController = TextEditingController(
       text: cfg.externalSearchApiKey,
     );
-    _allowChatWebSearch = cfg.isAnyWebSearchConfigured;
-    _allowResearchWebSearch = cfg.isAnyWebSearchConfigured;
+    _allowChatWebSearch = false;
+    _allowResearchWebSearch = false;
   }
 
   @override
@@ -222,6 +228,29 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
       return;
     }
 
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('发送给自备 AI'),
+        content: const Text('问题、引用的书籍内容和已选附件将发送至你配置的 API 服务。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('发送'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        confirmed != true ||
+        !widget.controller.aiConfig.enabled ||
+        _chatSending) {
+      return;
+    }
     final userMsg = AiChatMessage(
       id: 'user_${DateTime.now().microsecondsSinceEpoch}',
       isUser: true,
@@ -353,13 +382,26 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
   }
 
   void _jumpToCitation(BookCitation citation) {
-    Navigator.of(context).pop(
-      CitationJumpTarget(
-        bookId: citation.bookId,
-        chapterId: citation.chapterId,
-        blockId: citation.blockId,
-      ),
+    final target = CitationJumpTarget(
+      bookId: citation.bookId,
+      chapterId: citation.chapterId,
+      blockId: citation.blockId,
     );
+    final callback = widget.onCitationJump;
+    if (callback != null) {
+      callback(target);
+    } else {
+      Navigator.of(context).pop(target);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant AiCompanionScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialSelectedBlock != oldWidget.initialSelectedBlock ||
+        widget.currentChapterId != oldWidget.currentChapterId) {
+      _selectedBlock = widget.initialSelectedBlock;
+    }
   }
 
   void _showSnack(String message) {
@@ -378,313 +420,243 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
         final palette = OpenBookPalette.resolve(context, einkMode: eink);
         final highContrast = palette.einkMode;
 
-        return Scaffold(
-          appBar: AppBar(
-            titleSpacing: Navigator.of(context).canPop() ? 0 : 16,
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  'AI 伴读与深度研究',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: palette.ink,
-                  ),
-                ),
-                Text(
-                  widget.currentBook != null
-                      ? '当前书籍：《${widget.currentBook!.title}》 · BYOK 本地直连'
-                      : '本地书架 ${widget.controller.books.length} 本 · BYOK 本地直连',
-                  style: TextStyle(fontSize: 11, color: palette.inkSecondary),
-                ),
-              ],
-            ),
-            bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(44),
-              child: Column(
+        final content = Column(
+          children: <Widget>[
+            SizedBox(
+              height: 42,
+              child: Row(
                 children: <Widget>[
-                  Container(height: 1, color: palette.border),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-                    child: Row(
-                      children: <Widget>[
-                        _buildTopTab(
-                          0,
-                          '伴读对话',
-                          const Key('ai_tab_chat'),
-                          palette,
-                          highContrast,
-                        ),
-                        const SizedBox(width: 6),
-                        _buildTopTab(
-                          1,
-                          '深度研究',
-                          const Key('ai_tab_research'),
-                          palette,
-                          highContrast,
-                        ),
-                        const SizedBox(width: 6),
-                        _buildTopTab(
-                          2,
-                          'API 设置',
-                          const Key('ai_tab_settings'),
-                          palette,
-                          highContrast,
-                        ),
-                      ],
+                  if (!widget.embedded && Navigator.of(context).canPop())
+                    const BackButton(),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      <String>['AI 伴读', '深度研究', 'API 设置'][_tabIndex],
+                      key: const Key('ai_tab_chat'),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: palette.ink,
+                      ),
                     ),
                   ),
-                  Container(height: 1, color: palette.border),
+                  if (_tabIndex != 0)
+                    TextButton(
+                      onPressed: () => setState(() => _tabIndex = 0),
+                      child: const Text('返回对话'),
+                    ),
+                  PopupMenuButton<String>(
+                    key: const Key('ai_more_menu'),
+                    tooltip: '更多 AI 功能',
+                    onSelected: (value) async {
+                      switch (value) {
+                        case 'research':
+                          setState(() => _tabIndex = 1);
+                          break;
+                        case 'settings':
+                          setState(() => _tabIndex = 2);
+                          break;
+                        case 'attach':
+                          await _pickDocuments();
+                          break;
+                        case 'web':
+                          if (!widget
+                              .controller
+                              .aiConfig
+                              .isAnyWebSearchConfigured) {
+                            _showSnack('请先配置联网服务');
+                            setState(() => _tabIndex = 2);
+                          } else {
+                            setState(
+                              () => _allowChatWebSearch = !_allowChatWebSearch,
+                            );
+                          }
+                          break;
+                        case 'clear':
+                          if (!_chatSending) {
+                            setState(() {
+                              _messages.clear();
+                              _chatError = null;
+                            });
+                          }
+                          break;
+                      }
+                    },
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
+                      const PopupMenuItem(
+                        value: 'research',
+                        key: Key('ai_tab_research'),
+                        child: Text('深度研究'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'settings',
+                        key: Key('ai_tab_settings'),
+                        child: Text('API 设置'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'attach',
+                        key: Key('ai_attach_button'),
+                        child: Text('添加附件'),
+                      ),
+                      PopupMenuItem(
+                        value: 'web',
+                        key: const Key('ai_web_search_toggle'),
+                        child: Text(_allowChatWebSearch ? '关闭联网' : '开启联网'),
+                      ),
+                      const PopupMenuItem(value: 'clear', child: Text('清空对话')),
+                    ],
+                  ),
+                  if (widget.onCollapse != null)
+                    IconButton(
+                      key: const Key('reader_ai_fold'),
+                      tooltip: '折叠 AI 伴读',
+                      onPressed: widget.onCollapse,
+                      icon: const Icon(Icons.expand_less),
+                    ),
                 ],
               ),
             ),
-          ),
-          body: IndexedStack(
-            index: _tabIndex,
-            children: <Widget>[
-              _buildChatTab(palette, highContrast),
-              _buildDeepResearchTab(palette, highContrast),
-              _buildSettingsTab(palette, highContrast),
-            ],
-          ),
+            Divider(height: 1, color: palette.border),
+            Expanded(
+              child: IndexedStack(
+                index: _tabIndex,
+                children: <Widget>[
+                  _buildChatTab(palette, highContrast),
+                  _buildDeepResearchTab(palette, highContrast),
+                  _buildSettingsTab(palette, highContrast),
+                ],
+              ),
+            ),
+          ],
         );
+        if (widget.embedded) {
+          return Material(color: palette.surface, child: content);
+        }
+        return Scaffold(body: SafeArea(child: content));
       },
     );
   }
 
-  Widget _buildTopTab(
-    int index,
-    String label,
-    Key key,
-    OpenBookPalette palette,
-    bool highContrast,
-  ) {
-    final selected = _tabIndex == index;
-    return Expanded(
-      child: GestureDetector(
-        key: key,
-        onTap: () => setState(() => _tabIndex = index),
-        child: Container(
-          height: 31,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: selected ? palette.accent : palette.surface,
-            borderRadius: highContrast
-                ? BorderRadius.zero
-                : BorderRadius.circular(8),
-            border: Border.all(
-              color: selected ? palette.accent : palette.border,
-              width: 1,
-            ),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: selected ? palette.accentForeground : palette.ink,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildChatTab(OpenBookPalette palette, bool highContrast) {
-    final cfg = widget.controller.aiConfig;
-
     return Column(
       children: <Widget>[
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          decoration: BoxDecoration(
-            color: palette.background,
-            border: Border(bottom: BorderSide(color: palette.border)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  GestureDetector(
-                    key: const Key('ai_attach_button'),
-                    onTap: _pickDocuments,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.surface,
-                        border: Border.all(color: palette.border),
-                        borderRadius: highContrast
-                            ? BorderRadius.zero
-                            : BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(Icons.attach_file, size: 14, color: palette.ink),
-                          const SizedBox(width: 3),
-                          Text(
-                            '附加 .docx/.pdf',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: palette.ink,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  GestureDetector(
-                    key: const Key('ai_web_search_toggle'),
-                    onTap: () {
-                      if (!cfg.isAnyWebSearchConfigured) {
-                        _showSnack('请先在「API 设置」开启模型原生联网或填写搜索 Key');
-                        return;
-                      }
-                      setState(
-                        () => _allowChatWebSearch = !_allowChatWebSearch,
-                      );
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color:
-                            (_allowChatWebSearch &&
-                                cfg.isAnyWebSearchConfigured)
-                            ? palette.accent
-                            : palette.surface,
-                        border: Border.all(
-                          color:
-                              (_allowChatWebSearch &&
-                                  cfg.isAnyWebSearchConfigured)
-                              ? palette.accent
-                              : palette.border,
+        if (_attachments.isNotEmpty ||
+            _selectedBlock != null ||
+            _allowChatWebSearch)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            decoration: BoxDecoration(
+              color: palette.background,
+              border: Border(bottom: BorderSide(color: palette.border)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    if (_allowChatWebSearch)
+                      const Text('联网已开启', style: TextStyle(fontSize: 11)),
+                    ..._attachments.map(
+                      (att) => Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
                         ),
-                        borderRadius: highContrast
-                            ? BorderRadius.zero
-                            : BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        (_allowChatWebSearch && cfg.isAnyWebSearchConfigured)
-                            ? '联网：开'
-                            : '联网：关',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color:
-                              (_allowChatWebSearch &&
-                                  cfg.isAnyWebSearchConfigured)
-                              ? palette.accentForeground
-                              : palette.inkSecondary,
+                        decoration: BoxDecoration(
+                          color: highContrast
+                              ? Colors.white
+                              : palette.surfaceMuted,
+                          border: Border.all(color: palette.border),
+                          borderRadius: highContrast
+                              ? BorderRadius.zero
+                              : BorderRadius.circular(6),
                         ),
-                      ),
-                    ),
-                  ),
-                  ..._attachments.map(
-                    (att) => Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: highContrast
-                            ? Colors.white
-                            : palette.surfaceMuted,
-                        border: Border.all(color: palette.border),
-                        borderRadius: highContrast
-                            ? BorderRadius.zero
-                            : BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(
-                            Icons.description_outlined,
-                            size: 13,
-                            color: palette.ink,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            att.fileName,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: palette.ink,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          GestureDetector(
-                            onTap: () => setState(
-                              () => _attachments.removeWhere(
-                                (a) => a.id == att.id,
-                              ),
-                            ),
-                            child: Icon(
-                              Icons.close,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              Icons.description_outlined,
                               size: 13,
                               color: palette.ink,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 4),
+                            Text(
+                              att.fileName.length > 36
+                                  ? '${att.fileName.substring(0, 33)}…'
+                                  : att.fileName,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: palette.ink,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            GestureDetector(
+                              onTap: () => setState(
+                                () => _attachments.removeWhere(
+                                  (a) => a.id == att.id,
+                                ),
+                              ),
+                              child: Icon(
+                                Icons.close,
+                                size: 13,
+                                color: palette.ink,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
+                    ),
+                  ],
+                ),
+                if (_selectedBlock != null) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      border: Border(
+                        left: BorderSide(color: palette.accent, width: 2.5),
+                        top: BorderSide(color: palette.border),
+                        right: BorderSide(color: palette.border),
+                        bottom: BorderSide(color: palette.border),
+                      ),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            '已选段落 ${_selectedBlock!.id}：${_selectedBlock!.displayTranslation}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: palette.inkSecondary,
+                            ),
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: () => setState(() => _selectedBlock = null),
+                          child: Icon(
+                            Icons.close,
+                            size: 15,
+                            color: palette.ink,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
-              ),
-              if (_selectedBlock != null) ...<Widget>[
-                const SizedBox(height: 6),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.surface,
-                    border: Border(
-                      left: BorderSide(color: palette.accent, width: 2.5),
-                      top: BorderSide(color: palette.border),
-                      right: BorderSide(color: palette.border),
-                      bottom: BorderSide(color: palette.border),
-                    ),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          '已选段落 ${_selectedBlock!.id}：${_selectedBlock!.displayTranslation}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: palette.inkSecondary,
-                          ),
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => setState(() => _selectedBlock = null),
-                        child: Icon(Icons.close, size: 15, color: palette.ink),
-                      ),
-                    ],
-                  ),
-                ),
               ],
-            ],
+            ),
           ),
-        ),
         Expanded(
           child: _messages.isEmpty
               ? _buildEmptyChatState(palette, highContrast)
@@ -731,7 +703,7 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
                     style: TextStyle(fontSize: 13.5, color: palette.ink),
                     decoration: const InputDecoration(
                       isDense: true,
-                      hintText: '结合本书原文、书架或附件提问…',
+                      hintText: '输入问题…',
                     ),
                   ),
                 ),
@@ -759,68 +731,15 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
   }
 
   Widget _buildEmptyChatState(OpenBookPalette palette, bool highContrast) {
-    final prompts = <String>[
-      '梳理当前章节核心线索，并附段号引用',
-      '对照原文与中文译文，赏析关键句子译法',
-      '帮我整理本章读书笔记并生成 .docx 文件',
-    ];
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: <Widget>[
-        Text(
-          '基于本地双语书库的伴读助手',
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
-            color: palette.ink,
-          ),
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Text(
+          '从正在阅读的文字开始提问。',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: palette.inkSecondary),
         ),
-        const SizedBox(height: 6),
-        Text(
-          '直连你自带的 OpenAI 兼容模型 API，自动调用本地书库检索、双语精读与文件导出工具，回复中的引用芯片可直接跳转至对应书页段落。',
-          style: TextStyle(
-            fontSize: 12.5,
-            height: 1.5,
-            color: palette.inkSecondary,
-          ),
-        ),
-        const SizedBox(height: 14),
-        ...prompts.map(
-          (p) => Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: InkWell(
-              onTap: () => _sendChatMessage(p),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: palette.surface,
-                  border: Border.all(color: palette.border),
-                  borderRadius: highContrast
-                      ? BorderRadius.zero
-                      : BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      Icons.auto_awesome_outlined,
-                      size: 15,
-                      color: palette.accent,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        p,
-                        style: TextStyle(fontSize: 13, color: palette.ink),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
@@ -1410,12 +1329,12 @@ class _AiCompanionScreenState extends State<AiCompanionScreen> {
         _PanelCard(
           palette: palette,
           highContrast: highContrast,
-          title: 'BYOK OpenAI 兼容模型配置（仅存设备本地）',
+          title: 'OpenAI 兼容 API',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                '密钥仅保存在手机本地 SharedPreferences，直接请求你填写的接口，不经任何第三方中转。',
+                'API 密钥只在本次运行有效，不写入本地存储。请求直接发送至你配置的服务。',
                 style: TextStyle(
                   fontSize: 12,
                   height: 1.45,

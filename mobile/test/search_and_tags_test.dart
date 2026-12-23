@@ -80,7 +80,12 @@ void main() {
       isbn: '0-306-40615-X',
       tags: <String>['密码学', '数学'],
       sourceBlocks: <Map<String, dynamic>>[
-        {'id': 'C001-B0001', 'kind': 'heading', 'level': 1, 'text': 'Symmetric Encryption'},
+        {
+          'id': 'C001-B0001',
+          'kind': 'heading',
+          'level': 1,
+          'text': 'Symmetric Encryption',
+        },
         {
           'id': 'C001-B0002',
           'kind': 'paragraph',
@@ -102,25 +107,39 @@ void main() {
     }
   });
 
-  test('provides exact 10 preset tags, live counts, and multi-tag filtering', () {
-    expect(kPresetTags.length, 10);
-    expect(
-      kPresetTags,
-      <String>['历史', '哲学', '文学', '人类学', '社会学', '数学', '密码学', '人工智能', '金融学', '经济学'],
-    );
+  test(
+    'provides exact 10 preset tags, live counts, and multi-tag filtering',
+    () {
+      expect(kPresetTags.length, 10);
+      expect(kPresetTags, <String>[
+        '历史',
+        '哲学',
+        '文学',
+        '人类学',
+        '社会学',
+        '数学',
+        '密码学',
+        '人工智能',
+        '金融学',
+        '经济学',
+      ]);
 
-    final counts = SearchService.countPresetTags(books);
-    expect(counts['哲学'], 1);
-    expect(counts['密码学'], 1);
-    expect(counts['文学'], 0);
+      final counts = SearchService.countPresetTags(books);
+      expect(counts['哲学'], 1);
+      expect(counts['密码学'], 1);
+      expect(counts['文学'], 0);
 
-    expect(SearchService.filterByTags(books, <String>{'哲学'}).length, 1);
-    expect(SearchService.filterByTags(books, <String>{'哲学', '历史'}).length, 1);
-    expect(SearchService.filterByTags(books, <String>{'哲学', '密码学'}), isEmpty);
-  });
+      expect(SearchService.filterByTags(books, <String>{'哲学'}).length, 1);
+      expect(SearchService.filterByTags(books, <String>{'哲学', '历史'}).length, 1);
+      expect(SearchService.filterByTags(books, <String>{'哲学', '密码学'}), isEmpty);
+    },
+  );
 
   test('normalizes ISBN-13 and ISBN-10 (with hyphens, spaces, prefixes, and trailing X)', () {
-    expect(SearchService.normalizeIsbn('ISBN: 978-7-100-12345-6'), '9787100123456');
+    expect(
+      SearchService.normalizeIsbn('ISBN: 978-7-100-12345-6'),
+      '9787100123456',
+    );
     expect(SearchService.normalizeIsbn('urn:isbn:0-306-40615-x'), '030640615X');
 
     for (final q in const <String>[
@@ -200,6 +219,30 @@ void main() {
     expect(tagged, isEmpty);
   });
 
+  test('metadata query includes tags without scanning book paragraphs', () {
+    final metadata = searchService.searchExact(
+      books: books,
+      query: '辩证法',
+      field: ExactSearchField.metadata,
+    );
+    expect(metadata, isEmpty);
+    final tag = searchService.searchExact(
+      books: books,
+      query: '哲学',
+      field: ExactSearchField.metadata,
+    );
+    expect(tag.single.book.title, '精神现象学');
+    expect(tag.single.matchedFields, contains(ExactSearchField.tag));
+    expect(
+      searchService.searchExact(
+        books: books,
+        query: '辩证法',
+        field: ExactSearchField.content,
+      ),
+      isNotEmpty,
+    );
+  });
+
   test('optional remote semantic search calls /api/search?mode=semantic and maps local books', () async {
     Uri? called;
     final mockClient = MockClient((request) async {
@@ -221,7 +264,9 @@ void main() {
           ],
         }),
         200,
-        headers: const <String, String>{'content-type': 'application/json; charset=utf-8'},
+        headers: const <String, String>{
+          'content-type': 'application/json; charset=utf-8',
+        },
       );
     });
 

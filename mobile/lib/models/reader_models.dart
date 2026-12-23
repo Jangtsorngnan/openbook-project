@@ -4,7 +4,7 @@ enum ReadingMode { translation, original, bilingual }
 
 enum SearchMode { exact, semantic }
 
-enum ExactSearchField { all, title, author, isbn, content }
+enum ExactSearchField { metadata, all, title, author, isbn, tag, content }
 
 class ReadingProgress {
   const ReadingProgress({
@@ -76,6 +76,8 @@ class AppSettings {
     this.readingMode = ReadingMode.translation,
     this.einkMode = false,
     this.darkThemeEnabled = false,
+    this.advancedReadingOpen = false,
+    this.referenceEnabled = false,
     this.einkPaginated = true,
     this.volumeKeysEnabled = false,
     this.einkFullRefreshEvery = 0,
@@ -87,6 +89,8 @@ class AppSettings {
   final ReadingMode readingMode;
   final bool einkMode;
   final bool darkThemeEnabled;
+  final bool advancedReadingOpen;
+  final bool referenceEnabled;
   final bool einkPaginated;
   final bool volumeKeysEnabled;
   final int einkFullRefreshEvery;
@@ -100,6 +104,8 @@ class AppSettings {
     ReadingMode? readingMode,
     bool? einkMode,
     bool? darkThemeEnabled,
+    bool? advancedReadingOpen,
+    bool? referenceEnabled,
     bool? einkPaginated,
     bool? volumeKeysEnabled,
     int? einkFullRefreshEvery,
@@ -111,6 +117,8 @@ class AppSettings {
       readingMode: readingMode ?? this.readingMode,
       einkMode: einkMode ?? this.einkMode,
       darkThemeEnabled: darkThemeEnabled ?? this.darkThemeEnabled,
+      advancedReadingOpen: advancedReadingOpen ?? this.advancedReadingOpen,
+      referenceEnabled: referenceEnabled ?? this.referenceEnabled,
       einkPaginated: einkPaginated ?? this.einkPaginated,
       volumeKeysEnabled: volumeKeysEnabled ?? this.volumeKeysEnabled,
       einkFullRefreshEvery: einkFullRefreshEvery ?? this.einkFullRefreshEvery,
@@ -124,6 +132,8 @@ class AppSettings {
     'readingMode': readingMode.name,
     'einkMode': einkMode,
     'darkThemeEnabled': darkThemeEnabled,
+    'advancedReadingOpen': advancedReadingOpen,
+    'referenceEnabled': referenceEnabled,
     'einkPaginated': einkPaginated,
     'volumeKeysEnabled': volumeKeysEnabled,
     'einkFullRefreshEvery': einkFullRefreshEvery,
@@ -148,6 +158,8 @@ class AppSettings {
       readingMode: mode,
       einkMode: json['einkMode'] == true,
       darkThemeEnabled: json['darkThemeEnabled'] == true,
+      advancedReadingOpen: json['advancedReadingOpen'] == true,
+      referenceEnabled: json['referenceEnabled'] == true,
       einkPaginated: json['einkPaginated'] != false,
       volumeKeysEnabled: json['volumeKeysEnabled'] == true,
       einkFullRefreshEvery:

@@ -340,8 +340,10 @@
     document.documentElement.classList.toggle('dark-theme', darkTheme);
     if(enableControl) enableControl.checked = enabled;
     if(themeControl) themeControl.checked = darkTheme;
-    for(const btn of [shelfBtn, readerBtn, $('#blk-ask-ai')].filter(Boolean)) btn.hidden = !enabled;
+    for(const btn of [readerBtn, $('#blk-ask-ai'), $('#aiApiSettingsShortcut')].filter(Boolean)) btn.hidden = !enabled;
+    if(shelfBtn)shelfBtn.hidden=true;
     if(!enabled) { config.api_key=""; config.search_api_key=""; config.extra_body_text=""; closeDrawer(); populateSettingsForm(); syncConfigIndicators(); }
+    window.Reader?.syncAuxPanels();
   }
   if(enableControl) enableControl.addEventListener('change', () => { enabled = enableControl.checked; setPreference(ENABLE_KEY, enabled); syncPreferences(); });
   if(themeControl) themeControl.addEventListener('change', () => { darkTheme = themeControl.checked; setPreference(DARK_KEY, darkTheme); syncPreferences(); });
@@ -351,10 +353,11 @@
       btn.classList.toggle('active', drawerOpen);
     }
     document.body.classList.toggle('ai-open', drawerOpen);
+    window.Reader?.syncAuxPanels(drawerOpen);
   }
 
   function openDrawer(tab) {
-    if(!enabled) return;
+    if(!enabled||!document.body.classList.contains('reading')) return;
     drawerOpen = true;
     drawer.hidden = false;
     if (tab) switchTab(tab);
@@ -377,6 +380,7 @@
 
   function switchTab(tab) {
     activeTab = tab;
+    drawer.querySelector('.ai-head h2').textContent=tab==='chat'?'AI 伴读':tab==='research'?'深度研究':'API 设置';
     for (const btn of drawer.querySelectorAll('.ai-tab')) {
       const on = btn.dataset.aiTab === tab;
       btn.classList.toggle('active', on);
@@ -413,7 +417,7 @@
         const webNote = hasAnyWebSearch(config) ? ' · 联网可用' : ' · 仅书库与附件';
         cap.textContent = config.model + webNote;
       } else {
-        cap.textContent = '未配置 API Key';
+        cap.textContent = '';
       }
     }
     const webLabel = $('#drWebLabel');
@@ -1021,13 +1025,14 @@
   }
 
   // ---------- Event Wiring ----------
-  if (shelfBtn) shelfBtn.addEventListener('click', toggleDrawer);
-  if (readerBtn) readerBtn.addEventListener('click', toggleDrawer);
+
+  if (readerBtn) readerBtn.addEventListener('click', () => drawerOpen?closeDrawer():openDrawer('chat'));
+  $('#aiApiSettingsShortcut').addEventListener('click',()=>{$('#preferences').close();openDrawer('settings')});
   $('#aiClose').addEventListener('click', closeDrawer);
   $('#aiJumpSettings').addEventListener('click', () => switchTab('settings'));
 
   for (const tabBtn of drawer.querySelectorAll('.ai-tab')) {
-    tabBtn.addEventListener('click', () => switchTab(tabBtn.dataset.aiTab));
+    tabBtn.addEventListener('click', () => {switchTab(tabBtn.dataset.aiTab);$('#aiTools').open=false;});
   }
 
   $('#aiFileInput').addEventListener('change', e => {

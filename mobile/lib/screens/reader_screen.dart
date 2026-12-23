@@ -56,6 +56,14 @@ class _ReaderScreenState extends State<ReaderScreen>
   bool? _wasPaginated;
   int? _legacyPage;
   bool _settingsOpen = false;
+  bool _toolsOpen = false;
+  bool _toolsEverOpened = false;
+  bool _aiOpen = false;
+  bool _referenceExpanded = true;
+  bool _referenceOriginal = true;
+  TextBlock? _referenceBlock;
+  TextBlock? _aiSelectedBlock;
+  double _split = .42;
   bool _foreground = true;
   bool? _volumeEnabledSent;
   Timer? _saveTimer;
@@ -70,6 +78,9 @@ class _ReaderScreenState extends State<ReaderScreen>
   void initState() {
     super.initState();
     _showToolbar = widget.initialShowToolbar;
+    _toolsOpen = widget.controller.settings.referenceEnabled;
+    _toolsEverOpened = _toolsOpen;
+    _referenceExpanded = _toolsOpen;
     final saved = widget.controller.progressFor(widget.book.id);
     _lastPersisted = saved;
 
@@ -145,6 +156,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   bool get _canCaptureVolume =>
       _foreground &&
       !_settingsOpen &&
+      !_toolsOpen &&
       (ModalRoute.of(context)?.isCurrent ?? true) &&
       !(_scaffoldKey.currentState?.isDrawerOpen ?? false) &&
       widget.controller.settings.einkMode &&
@@ -247,6 +259,8 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (!widget.book.chapterIds.contains(chapterId)) return;
     _saveTimer?.cancel();
     setState(() {
+      _referenceBlock = null;
+      _aiSelectedBlock = null;
       _chapterId = chapterId;
       _highlightedBlockId = null;
       _pageIndex = 0;
@@ -267,6 +281,8 @@ class _ReaderScreenState extends State<ReaderScreen>
   void _selectEdition(String edition) {
     if (_edition == edition) return;
     setState(() {
+      _referenceBlock = null;
+      _aiSelectedBlock = null;
       _edition = edition;
       _loadTocAndChapter(saveProgress: false);
       _pendingOffset = _scrollController.hasClients
@@ -382,21 +398,265 @@ class _ReaderScreenState extends State<ReaderScreen>
     _showBriefMessage('已复制双语段落');
   }
 
-  Future<void> _openAiCompanion({TextBlock? selectedBlock}) async {
-    if (!widget.controller.aiConfig.enabled) return;
-    final jump = await Navigator.of(context).push<CitationJumpTarget>(
-      OpenBookTheme.route<CitationJumpTarget>(
-        einkMode: widget.controller.settings.einkMode,
-        builder: (_) => AiCompanionScreen(
-          controller: widget.controller,
-          currentBook: widget.book,
-          currentChapterId: _chapterId,
-          initialSelectedBlock: selectedBlock,
-        ),
+  void _openTools({bool ai = false, TextBlock? selectedBlock}) {
+    if (ai && !widget.controller.aiConfig.enabled) return;
+    setState(() {
+      _toolsOpen = true;
+      _toolsEverOpened = true;
+      if (!ai || widget.controller.settings.referenceEnabled) {
+        _referenceExpanded = true;
+      }
+      _aiOpen = ai || _aiOpen;
+      if (selectedBlock != null && selectedBlock.kind != BlockKind.figure) {
+        _referenceBlock = selectedBlock;
+      }
+      if (ai && selectedBlock != null) _aiSelectedBlock = selectedBlock;
+    });
+    _syncVolumeKeyChannel();
+  }
+
+  void _closeTools() {
+    FocusScope.of(context).unfocus();
+    setState(() => _toolsOpen = false);
+    _syncVolumeKeyChannel();
+  }
+
+  Widget _buildToolsPanel(
+    AppSettings settings,
+    OpenBookPalette palette, {
+    required bool wide,
+  }) {
+    final aiEnabled = widget.controller.aiConfig.enabled;
+    final reference = _referenceBlock;
+    final useExplicitReference =
+        reference != null &&
+        _chapter.blocks.any((block) => block.id == reference.id);
+    final texts = _chapter.blocks.where(
+      (block) => block.kind != BlockKind.gap && block.kind != BlockKind.figure,
+    );
+    final referenceText = useExplicitReference
+        ? reference
+        : texts.where((block) => block.kind != BlockKind.heading).firstOrNull ??
+              texts.firstOrNull;
+    Widget sectionHeader(
+      String title,
+      bool open,
+      VoidCallback toggle, {
+      Widget? action,
+      Key? key,
+    }) => SizedBox(
+      height: 42,
+      child: Row(
+        children: <Widget>[
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+            ),
+          ),
+          ?action,
+          IconButton(
+            key: key,
+            tooltip: open ? '折叠$title' : '展开$title',
+            onPressed: toggle,
+            icon: Icon(open ? Icons.expand_less : Icons.expand_more),
+          ),
+        ],
       ),
     );
-    if (jump == null || !mounted) return;
-    _applyCitationJump(jump);
+
+    return Material(
+      color: palette.surface,
+      child: Column(
+        children: [
+          SizedBox(
+            height: 42,
+            child: Row(
+              children: [
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Text(
+                    '阅读工具',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                IconButton(
+                  key: const Key('reader_tools_close'),
+                  tooltip: '关闭阅读工具',
+                  icon: const Icon(Icons.close),
+                  onPressed: _closeTools,
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: palette.border),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                final aiExpanded = aiEnabled && _aiOpen;
+                // Keep sufficient chat space even when the keyboard is raised.
+                final compact = bounds.maxHeight < 360;
+                final showReferenceBody =
+                    _referenceExpanded && !(compact && aiExpanded);
+                final both = showReferenceBody && aiExpanded;
+                final referenceHeight = both
+                    ? ((bounds.maxHeight - 100) * _split)
+                          .clamp(48.0, bounds.maxHeight - 180)
+                          .toDouble()
+                    : 0.0;
+                Widget source = Column(
+                  children: [
+                    sectionHeader(
+                      '参照区',
+                      _referenceExpanded,
+                      () => setState(
+                        () => _referenceExpanded = !_referenceExpanded,
+                      ),
+                      key: const Key('reader_reference_fold'),
+                      action: TextButton(
+                        key: const Key('reader_reference_language'),
+                        onPressed: () => setState(
+                          () => _referenceOriginal = !_referenceOriginal,
+                        ),
+                        child: Text(_referenceOriginal ? '原文' : '译文'),
+                      ),
+                    ),
+                    if (showReferenceBody)
+                      Expanded(
+                        child: SingleChildScrollView(
+                          key: const Key('reader_reference_body'),
+                          padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (referenceText != null) ...[
+                                Text(
+                                  referenceText.id,
+                                  style: TextStyle(
+                                    color: palette.inkSecondary,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                SelectableText(
+                                  _referenceOriginal
+                                      ? referenceText.sourceText
+                                      : referenceText.displayTranslation,
+                                  style: TextStyle(
+                                    fontSize: settings.fontSize - 2,
+                                    height: settings.lineHeight,
+                                    color: palette.ink,
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  onPressed: () =>
+                                      _copyBilingualBlock(referenceText),
+                                  icon: const Icon(Icons.copy, size: 14),
+                                  label: const Text('复制双语'),
+                                ),
+                              ],
+                              if (referenceText == null) const Text('暂无文字'),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+                Widget chat = Stack(
+                  children: [
+                    Positioned.fill(
+                      child: Offstage(
+                        offstage: !aiExpanded,
+                        child: OverflowBox(
+                          minHeight: aiExpanded ? null : 420,
+                          maxHeight: aiExpanded ? null : 420,
+                          child: AiCompanionScreen(
+                            key: const Key('reader_embedded_ai'),
+                            controller: widget.controller,
+                            currentBook: widget.book,
+                            currentChapterId: _chapterId,
+                            initialSelectedBlock: _aiSelectedBlock,
+                            embedded: true,
+                            onCollapse: () {
+                              FocusScope.of(context).unfocus();
+                              setState(() => _aiOpen = false);
+                            },
+                            onCitationJump: (target) {
+                              _closeTools();
+                              _applyCitationJump(target);
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (!aiExpanded)
+                      sectionHeader(
+                        'AI 伴读',
+                        false,
+                        () => setState(() => _aiOpen = true),
+                        key: const Key('reader_ai_fold'),
+                      ),
+                  ],
+                );
+                final refSize = both
+                    ? referenceHeight + 42
+                    : showReferenceBody
+                    ? bounds.maxHeight - (aiEnabled ? 43 : 0)
+                    : 42.0;
+                final sourcePane = SizedBox(
+                  key: const Key('reader_reference_host'),
+                  height: refSize.clamp(0.0, bounds.maxHeight).toDouble(),
+                  child: source,
+                );
+                final aiPane = SizedBox(
+                  key: const Key('reader_ai_host'),
+                  height: aiExpanded
+                      ? (bounds.maxHeight - refSize - (both ? 12 : 1))
+                            .clamp(0.0, bounds.maxHeight)
+                            .toDouble()
+                      : 42.0,
+                  child: chat,
+                );
+                final separator = both
+                    ? GestureDetector(
+                        key: const Key('reader_tools_split'),
+                        behavior: HitTestBehavior.opaque,
+                        onVerticalDragUpdate: (d) => setState(() {
+                          final delta = d.delta.dy / bounds.maxHeight;
+                          _split = (_split + (wide ? -delta : delta))
+                              .clamp(.25, .65)
+                              .toDouble();
+                        }),
+                        onDoubleTap: () => setState(() => _split = .42),
+                        child: SizedBox(
+                          height: 12,
+                          child: Center(
+                            child: Container(
+                              width: 32,
+                              height: 3,
+                              color: palette.border,
+                            ),
+                          ),
+                        ),
+                      )
+                    : const Divider(height: 1);
+                return Column(
+                  children: [
+                    if (wide && aiEnabled) aiPane,
+                    if (wide && aiEnabled) separator,
+                    sourcePane,
+                    if (!wide && aiEnabled) separator,
+                    if (!wide && aiEnabled) aiPane,
+                    if (!showReferenceBody && !aiExpanded) const Spacer(),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _applyCitationJump(CitationJumpTarget target) {
@@ -407,6 +667,8 @@ class _ReaderScreenState extends State<ReaderScreen>
       _saveTimer?.cancel();
       setState(() {
         _chapterId = nextChapter;
+        _referenceBlock = null;
+        _aiSelectedBlock = null;
         _highlightedBlockId = target.blockId;
         _pendingOffset = target.blockId == null ? 0.0 : null;
         _legacyPage = null;
@@ -457,20 +719,33 @@ class _ReaderScreenState extends State<ReaderScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            ListTile(
-              key: const Key('block_ask_ai_action'),
-              leading: Icon(Icons.auto_awesome_outlined, color: palette.accent),
-              title: Text(
-                '问 AI 解读此段（${block.id}）',
-                style: TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w600,
-                  color: palette.ink,
+            if (widget.controller.aiConfig.enabled)
+              ListTile(
+                key: const Key('block_ask_ai_action'),
+                leading: Icon(
+                  Icons.auto_awesome_outlined,
+                  color: palette.accent,
                 ),
+                title: Text(
+                  '问 AI 解读此段（${block.id}）',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: palette.ink,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _openTools(ai: true, selectedBlock: block);
+                },
               ),
+            ListTile(
+              key: const Key('block_reference_action'),
+              leading: const Icon(Icons.subject_outlined),
+              title: const Text('查看参照'),
               onTap: () {
                 Navigator.of(ctx).pop();
-                _openAiCompanion(selectedBlock: block);
+                _openTools(selectedBlock: block);
               },
             ),
             ListTile(
@@ -494,7 +769,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (_toolsOpen || event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final volumeEnabled = _canCaptureVolume;
 
@@ -587,12 +862,16 @@ class _ReaderScreenState extends State<ReaderScreen>
                           ],
                         ),
                         actions: <Widget>[
-                          if (ctrl.aiConfig.enabled)
+                          if (ctrl.aiConfig.enabled ||
+                              settings.referenceEnabled ||
+                              _toolsOpen)
                             IconButton(
                               key: const Key('reader_ai_button'),
-                              tooltip: 'AI 伴读与深度研究',
-                              icon: const Icon(Icons.auto_awesome_outlined),
-                              onPressed: () => _openAiCompanion(),
+                              tooltip: '阅读工具',
+                              icon: const Icon(Icons.vertical_split_outlined),
+                              onPressed: () => _toolsOpen
+                                  ? _closeTools()
+                                  : _openTools(ai: ctrl.aiConfig.enabled),
                             ),
                           IconButton(
                             key: const Key('reader_toc_button'),
@@ -603,8 +882,14 @@ class _ReaderScreenState extends State<ReaderScreen>
                           ),
                           IconButton(
                             key: const Key('reader_settings_button'),
-                            tooltip: '阅读与墨水屏设置',
-                            icon: const Icon(Icons.tune),
+                            tooltip: '阅读设置',
+                            icon: const Text(
+                              'Aa',
+                              style: TextStyle(
+                                fontSize: 19,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                             onPressed: () => _showSettingsSheet(context),
                           ),
                         ],
@@ -616,16 +901,54 @@ class _ReaderScreenState extends State<ReaderScreen>
                     : null,
                 body: SafeArea(
                   top: !_showToolbar,
-                  child: Column(
-                    children: <Widget>[
-                      Expanded(
-                        child: _usePaginatedMode
-                            ? _buildPaginatedBody(settings, palette, eink)
-                            : _buildScrollBody(settings, palette, eink),
-                      ),
-                      if (_showToolbar)
-                        _buildBottomControlBar(ctrl, settings, palette, eink),
-                    ],
+                  child: LayoutBuilder(
+                    builder: (context, bounds) {
+                      final wide = bounds.maxWidth >= 900;
+                      final sideWidth = (bounds.maxWidth * .36)
+                          .clamp(335.0, 500.0)
+                          .toDouble();
+                      return Stack(
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.only(
+                              right: _toolsOpen && wide ? sideWidth : 0,
+                            ),
+                            child: Column(
+                              children: [
+                                Expanded(
+                                  child: _usePaginatedMode
+                                      ? _buildPaginatedBody(
+                                          settings,
+                                          palette,
+                                          eink,
+                                        )
+                                      : _buildScrollBody(
+                                          settings,
+                                          palette,
+                                          eink,
+                                        ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (_toolsEverOpened)
+                            Positioned(
+                              left: wide ? bounds.maxWidth - sideWidth : 0,
+                              right: 0,
+                              top: 0,
+                              bottom: 0,
+                              child: Offstage(
+                                offstage: !_toolsOpen,
+                                child: _buildToolsPanel(
+                                  settings,
+                                  palette,
+                                  wide: wide,
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -916,7 +1239,12 @@ class _ReaderScreenState extends State<ReaderScreen>
         bottom: block.kind == BlockKind.heading ? 18 : 14,
       ),
       child: GestureDetector(
-        onLongPress: () => widget.controller.aiConfig.enabled
+        onTap:
+            _toolsOpen && !_usePaginatedMode && block.kind != BlockKind.figure
+            ? () => setState(() => _referenceBlock = block)
+            : null,
+        onLongPress: () =>
+            (widget.controller.aiConfig.enabled || settings.referenceEnabled)
             ? _showBlockActionSheet(block)
             : _copyBilingualBlock(block),
         // Paginated e-ink must turn on the first tap; a nested double-tap
@@ -1144,153 +1472,6 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
   }
 
-  Widget _buildBottomControlBar(
-    AppController ctrl,
-    AppSettings settings,
-    OpenBookPalette palette,
-    bool eink,
-  ) {
-    Widget modeBtn(ReadingMode target, String label) {
-      final selected = settings.readingMode == target;
-      return GestureDetector(
-        key: Key('reading_mode_${target.name}'),
-        onTap: () =>
-            ctrl.updateSettings(settings.copyWith(readingMode: target)),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected ? palette.accent : palette.surface,
-            border: Border.all(
-              color: selected ? palette.accent : palette.border,
-              width: 1,
-            ),
-            borderRadius: eink ? BorderRadius.zero : BorderRadius.circular(6),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: selected ? palette.accentForeground : palette.ink,
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      decoration: BoxDecoration(
-        color: palette.surface,
-        border: Border(top: BorderSide(color: palette.border, width: 1)),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: <Widget>[
-            modeBtn(ReadingMode.translation, '译文'),
-            const SizedBox(width: 4),
-            modeBtn(ReadingMode.bilingual, '双语'),
-            const SizedBox(width: 4),
-            modeBtn(ReadingMode.original, '原文'),
-            const SizedBox(width: 6),
-            if (widget.book.editions.isNotEmpty) ...<Widget>[
-              PopupMenuButton<String>(
-                key: const Key('edition_selector_button'),
-                initialValue: _edition,
-                onSelected: _selectEdition,
-                itemBuilder: (_) => widget.book.editions
-                    .map(
-                      (ed) => PopupMenuItem<String>(
-                        value: ed,
-                        child: Text('版次 $ed'),
-                      ),
-                    )
-                    .toList(),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: palette.border, width: 1),
-                    borderRadius: eink
-                        ? BorderRadius.zero
-                        : BorderRadius.circular(6),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        _edition.isNotEmpty ? _edition : '原文',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: palette.ink,
-                        ),
-                      ),
-                      Icon(Icons.arrow_drop_down, size: 15, color: palette.ink),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-            ],
-            GestureDetector(
-              onTap: () => ctrl.updateSettings(
-                settings.copyWith(
-                  fontSize: (settings.fontSize - 1).clamp(14.0, 28.0),
-                ),
-              ),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
-                decoration: BoxDecoration(
-                  border: Border.all(color: palette.border),
-                  borderRadius: eink
-                      ? BorderRadius.zero
-                      : BorderRadius.circular(6),
-                ),
-                child: Text(
-                  'A-',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: palette.ink,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 4),
-            GestureDetector(
-              onTap: () => ctrl.updateSettings(
-                settings.copyWith(
-                  fontSize: (settings.fontSize + 1).clamp(14.0, 28.0),
-                ),
-              ),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
-                decoration: BoxDecoration(
-                  border: Border.all(color: palette.border),
-                  borderRadius: eink
-                      ? BorderRadius.zero
-                      : BorderRadius.circular(6),
-                ),
-                child: Text(
-                  'A+',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: palette.ink,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildTocDrawer(OpenBookPalette palette, bool eink) {
     return Drawer(
       child: SafeArea(
@@ -1378,6 +1559,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     _syncVolumeKeyChannel();
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: OpenBookPalette.resolve(
         context,
         einkMode: widget.controller.settings.einkMode,
@@ -1414,7 +1596,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: <Widget>[
                           Text(
-                            '阅读与软件墨水屏设置',
+                            '阅读设置',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
@@ -1432,6 +1614,78 @@ class _ReaderScreenState extends State<ReaderScreen>
                         ],
                       ),
                       const SizedBox(height: 12),
+                      Text(
+                        '阅读模式',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: palette.inkSecondary,
+                        ),
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          for (final mode in ReadingMode.values)
+                            ChoiceChip(
+                              key: Key('reading_mode_${mode.name}'),
+                              label: Text(switch (mode) {
+                                ReadingMode.translation => '纯读 · 译文',
+                                ReadingMode.original => '纯读 · 原文',
+                                ReadingMode.bilingual => '双语对照',
+                              }),
+                              selected: s.readingMode == mode,
+                              onSelected: (_) => ctrl.updateSettings(
+                                s.copyWith(readingMode: mode),
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (widget.book.editions.isNotEmpty)
+                        Row(
+                          children: [
+                            const Expanded(child: Text('版次')),
+                            DropdownButton<String>(
+                              key: const Key('edition_selector_button'),
+                              value: widget.book.editions.contains(_edition)
+                                  ? _edition
+                                  : widget.book.editions.first,
+                              onChanged: (ed) {
+                                if (ed != null) {
+                                  _selectEdition(ed);
+                                  Navigator.of(context).pop();
+                                }
+                              },
+                              items: widget.book.editions
+                                  .map(
+                                    (ed) => DropdownMenuItem(
+                                      value: ed,
+                                      child: Text(ed),
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
+                          ],
+                        ),
+                      SwitchListTile(
+                        key: const Key('reader_reference_switch'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('参照区'),
+                        value: s.referenceEnabled,
+                        onChanged: (value) {
+                          ctrl.updateSettings(
+                            s.copyWith(referenceEnabled: value),
+                          );
+                          setState(() {
+                            _referenceExpanded = value;
+                            if (value) {
+                              _toolsOpen = true;
+                              _toolsEverOpened = true;
+                            } else if (!_aiOpen) {
+                              _toolsOpen = false;
+                            }
+                          });
+                        },
+                      ),
+                      const SizedBox(height: 12),
                       Row(
                         children: <Widget>[
                           SizedBox(
@@ -1446,7 +1700,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                           ),
                           Expanded(
                             child: Slider(
-                              value: s.fontSize,
+                              value: s.fontSize.clamp(14.0, 28.0).toDouble(),
                               min: 14,
                               max: 28,
                               divisions: 14,
@@ -1470,7 +1724,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                           ),
                           Expanded(
                             child: Slider(
-                              value: s.lineHeight,
+                              value: s.lineHeight.clamp(1.3, 2.2).toDouble(),
                               min: 1.3,
                               max: 2.2,
                               divisions: 18,
@@ -1481,86 +1735,100 @@ class _ReaderScreenState extends State<ReaderScreen>
                           ),
                         ],
                       ),
-                      const Divider(),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('软件墨水屏模式'),
-                        subtitle: const Text('纯白底黑字、1px 边框、零动画零水波纹'),
-                        value: s.einkMode,
-                        onChanged: (_) => ctrl.toggleEinkMode(),
-                      ),
-                      if (eink) ...<Widget>[
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('墨水屏点击分页阅读'),
-                          subtitle: const Text(
-                            '左右点按瞬移约 80% 可读屏高，保留 20% 重叠；中间显示菜单',
+                      ExpansionTile(
+                        key: const Key('reader_advanced_typography'),
+                        tilePadding: EdgeInsets.zero,
+                        title: const Text('高级设置'),
+                        initiallyExpanded: s.advancedReadingOpen,
+                        onExpansionChanged: (value) => ctrl.updateSettings(
+                          ctrl.settings.copyWith(advancedReadingOpen: value),
+                        ),
+                        children: [
+                          const Divider(),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('墨水屏模式'),
+                            value: s.einkMode,
+                            onChanged: (_) => ctrl.toggleEinkMode(),
                           ),
-                          value: s.einkPaginated,
-                          onChanged: (v) =>
-                              ctrl.updateSettings(s.copyWith(einkPaginated: v)),
-                        ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Android 硬件音量键翻页'),
-                          subtitle: const Text('音量+ 上一页，音量- 下一页（墨水屏阅读时生效）'),
-                          value: s.volumeKeysEnabled,
-                          onChanged: (v) async {
-                            await ctrl.updateSettings(
-                              s.copyWith(volumeKeysEnabled: v),
-                            );
-                            _syncVolumeKeyChannel();
-                          },
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '防残影整屏黑白全刷（约 80ms）',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: palette.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          children: const <int>[0, 3, 5, 10].map((interval) {
-                            final selected = s.einkFullRefreshEvery == interval;
-                            final label = interval == 0
-                                ? '关闭'
-                                : '每 $interval 页';
-                            return ChoiceChip(
-                              label: Text(label),
-                              selected: selected,
-                              onSelected: (_) => ctrl.updateSettings(
-                                s.copyWith(einkFullRefreshEvery: interval),
+                          if (eink) ...<Widget>[
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('墨水屏点击分页阅读'),
+                              subtitle: const Text(
+                                '左右点按瞬移约 80% 可读屏高，保留 20% 重叠；中间显示菜单',
                               ),
-                            );
-                          }).toList(),
-                        ),
-                      ],
-                      SwitchListTile(
-                        key: const Key('reader_dark_switch'),
-                        title: const Text('深色主题'),
-                        value: s.darkThemeEnabled,
-                        onChanged: (value) => ctrl.updateSettings(
-                          s.copyWith(darkThemeEnabled: value),
-                        ),
-                      ),
-                      SwitchListTile(
-                        key: const Key('reader_ai_switch'),
-                        title: const Text('AI 伴读'),
-                        subtitle: const Text('自备 API；发送所选段落、文件及检索相关内容。'),
-                        value: ctrl.aiConfig.enabled,
-                        onChanged: ctrl.setAiEnabled,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '提示：长按任意段落可复制双语整段；单语阅读时双击段落可快速查看对照。',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: palette.inkSecondary,
-                        ),
+                              value: s.einkPaginated,
+                              onChanged: (v) => ctrl.updateSettings(
+                                s.copyWith(einkPaginated: v),
+                              ),
+                            ),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('Android 硬件音量键翻页'),
+                              subtitle: const Text('音量+ 上一页，音量- 下一页（墨水屏阅读时生效）'),
+                              value: s.volumeKeysEnabled,
+                              onChanged: (v) async {
+                                await ctrl.updateSettings(
+                                  s.copyWith(volumeKeysEnabled: v),
+                                );
+                                _syncVolumeKeyChannel();
+                              },
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              '防残影整屏黑白全刷（约 80ms）',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: palette.ink,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              children: const <int>[0, 3, 5, 10].map((
+                                interval,
+                              ) {
+                                final selected =
+                                    s.einkFullRefreshEvery == interval;
+                                final label = interval == 0
+                                    ? '关闭'
+                                    : '每 $interval 页';
+                                return ChoiceChip(
+                                  label: Text(label),
+                                  selected: selected,
+                                  onSelected: (_) => ctrl.updateSettings(
+                                    s.copyWith(einkFullRefreshEvery: interval),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                          SwitchListTile(
+                            key: const Key('reader_dark_switch'),
+                            title: const Text('深色主题'),
+                            value: s.darkThemeEnabled,
+                            onChanged: (value) => ctrl.updateSettings(
+                              s.copyWith(darkThemeEnabled: value),
+                            ),
+                          ),
+                          SwitchListTile(
+                            key: const Key('reader_ai_switch'),
+                            title: const Text('AI 伴读'),
+                            subtitle: const Text('自备 API'),
+                            value: ctrl.aiConfig.enabled,
+                            onChanged: (enabled) {
+                              ctrl.setAiEnabled(enabled);
+                              if (!enabled) {
+                                setState(() {
+                                  _aiOpen = false;
+                                  if (!_referenceExpanded) _toolsOpen = false;
+                                });
+                              }
+                            },
+                          ),
+                        ],
                       ),
                     ],
                   ),

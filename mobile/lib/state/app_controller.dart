@@ -37,7 +37,7 @@ class AppController extends ChangeNotifier {
 
   final Set<String> _selectedTags = <String>{};
   SearchMode _searchMode = SearchMode.exact;
-  ExactSearchField _exactField = ExactSearchField.all;
+  ExactSearchField _exactField = ExactSearchField.metadata;
   String _searchQuery = '';
   List<ExactSearchHit> _exactHits = const <ExactSearchHit>[];
   List<SemanticSearchHit> _semanticHits = const <SemanticSearchHit>[];

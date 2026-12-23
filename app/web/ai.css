@@ -385,27 +385,6 @@ html.dark-theme:not(.eink-mode) .search-hit-flash{background-color:#4d4323}
 .ai-settings-status.err{background:var(--ai-err-soft);color:var(--ai-err);border-color:var(--ai-err)}
 .ai-settings-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
 
-/* Desktop Split-View when AI Drawer is open (zero occlusion of reader or shelf) */
-@media (min-width: 1120px){
-  body.reading.ai-open #shell,
-  body.reading.ai-open #topbar,
-  body.reading.ai-open #einkBar{
-    right:min(460px,42vw);
-  }
-  body:not(.reading).ai-open #shelf{
-    max-width:none;margin:0;
-    padding-right:calc(min(460px,42vw) + 34px);
-  }
-  body:not(.reading).ai-open #shelf #grid{
-    grid-template-columns:repeat(3,minmax(0,1fr));
-    gap:40px 26px;
-  }
-  body:not(.reading).ai-open #shelfBar .bar{
-    max-width:none;
-    padding-right:calc(min(460px,42vw) + 34px);
-  }
-}
-
 @media(max-width:740px){
   .ai-field-grid{grid-template-columns:1fr}
 }
@@ -456,16 +435,36 @@ html.eink-mode .search-hit-flash{
 html:not(.ai-enabled) :is(#aiToggleShelf,#aiToggleReader,#blk-ask-ai,#selection-ask-ai){display:none!important}
 
 
-/* Workbench AI uses precisely the existing reference slot, never a fourth column.
-   Closing AI reveals the unchanged reference pane, including its scroll position. */
-.ai-ref-toggle{font:12px var(--ui);color:var(--green);border:1px solid var(--line);border-radius:5px;padding:5px 7px;white-space:nowrap}
-.ai-ref-toggle:hover{background:var(--ai-surface-2)}
-.ai-return{display:none}
-@media (min-width:901px){
-  body.reading[data-view=desk].ai-open #shell,
-  body.reading[data-view=desk].ai-open #topbar{right:0}
-  body.reading[data-view=desk].ai-open #panel{visibility:hidden}
-  body.reading[data-view=desk].ai-open #aiDrawer{top:var(--top-h);width:var(--side-w-r);box-shadow:none}
-  body.reading[data-view=desk].ai-open .ai-return{display:inline;font:12px var(--ui)}
-  body.reading[data-view=desk].ai-open .ai-x{display:none}
+
+/* The companion is a child of the existing tools column, not a parallel drawer. */
+#aiDrawer{position:relative;inset:auto;width:auto;min-width:0;min-height:0;flex:1;border:0;box-shadow:none;overflow:hidden}
+#panel:has(#referencePane:not([hidden])):has(#aiDrawer:not([hidden])) #aiDrawer{flex:0 0 clamp(120px,var(--aux-ratio,56%),calc(100% - 105px))}
+#aiDrawer .ai-head{gap:4px;padding:8px 12px}
+#aiDrawer .ai-head h2{font:600 14px/1.3 var(--ui)}
+.ai-head-title{flex:1;min-width:0}
+.ai-tools{position:relative;flex:none}
+.ai-tools>summary{list-style:none;cursor:pointer;color:var(--muted);font-size:17px;padding:3px 6px}
+.ai-tools>summary::-webkit-details-marker{display:none}
+.ai-tools[open]{position:static}
+.ai-tools-menu{position:absolute;top:38px;right:10px;left:10px;z-index:15;background:var(--ai-surface);border:1px solid var(--line);border-radius:6px;box-shadow:0 5px 12px #0001;padding:4px}
+.ai-tools .ai-tabs,.ai-tools .ai-attach-bar{padding:5px 7px;flex-wrap:wrap}
+.ai-tools .ai-attach-bar{border-bottom:0}
+.ai-tools .ai-tab{padding:5px 5px;font-size:12px}
+#aiDrawer .ai-banner{padding:5px 10px;font-size:11px}
+#aiDrawer .ai-messages{padding:8px 12px}
+#aiDrawer .ai-empty-state{padding:4px 0;margin:auto 0}
+#aiDrawer .ai-empty-title{font-size:13px}
+#aiDrawer .ai-composer{padding:7px 10px}
+#aiDrawer textarea#aiPrompt{min-height:42px}
+#aiDrawer .ai-context-strip{max-height:70px;overflow:auto;padding:5px 9px}
+html.dark-theme:not(.eink-mode) #referencePane{background:var(--paper)}
+
+@media(max-width:900px){
+  #panel.short-tools:has(#referencePane:not([hidden])):has(#aiDrawer:not([hidden])) #aiDrawer{flex-basis:clamp(205px,var(--aux-ratio,56%),calc(100% - 92px))}
+  #panel.short-tools #aiDrawer .ai-context-strip{max-height:30px;padding:3px 7px}
+  #panel.short-tools #aiDrawer .ai-composer{gap:3px;padding:4px 7px}
+  #panel.short-tools #aiDrawer textarea#aiPrompt{min-height:34px;max-height:46px;padding:4px 6px}
+  #panel.short-tools #aiDrawer .ai-head{padding:4px 8px}
+  #panel.short-tools #aiDrawer .ai-messages{padding:4px 7px}
+  #panel.short-tools #auxMobileHead{padding-block:0}
 }

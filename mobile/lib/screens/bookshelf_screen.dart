@@ -22,6 +22,7 @@ class BookshelfScreen extends StatefulWidget {
 
 class _BookshelfScreenState extends State<BookshelfScreen> {
   late final TextEditingController _searchController;
+  bool _advancedSearch = false;
 
   @override
   void initState() {
@@ -169,10 +170,21 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               SwitchListTile(
                 key: const Key('shelf_ai_switch'),
                 title: const Text('AI 伴读'),
-                subtitle: const Text('自备 API；发送所选段落、文件及检索相关内容。'),
+                subtitle: const Text('自备 API'),
                 value: ctrl.aiConfig.enabled,
                 onChanged: ctrl.setAiEnabled,
               ),
+              if (ctrl.aiConfig.enabled)
+                ListTile(
+                  key: const Key('shelf_ai_button'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('AI 伴读与深度研究'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    _openAiCompanion();
+                  },
+                ),
             ],
           ),
           actions: <Widget>[
@@ -248,7 +260,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     children: <Widget>[
                       const Text('OpenBook', overflow: TextOverflow.ellipsis),
                       Text(
-                        '本地离线书架 · ${ctrl.books.length} 本',
+                        '私人书架 · ${ctrl.books.length} 本',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w400,
@@ -261,17 +273,6 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               ],
             ),
             actions: <Widget>[
-              if (ctrl.aiConfig.enabled) ...<Widget>[
-                _HeaderActionChip(
-                  key: const Key('shelf_ai_button'),
-                  icon: Icons.auto_awesome_outlined,
-                  label: 'AI 伴读',
-                  active: false,
-                  einkMode: eink,
-                  onTap: () => _openAiCompanion(),
-                ),
-                const SizedBox(width: 5),
-              ],
               _HeaderActionChip(
                 key: const Key('shelf_reading_settings_button'),
                 icon: Icons.tune,
@@ -284,7 +285,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               _HeaderActionChip(
                 key: const Key('git_sync_button'),
                 icon: Icons.cloud_download_outlined,
-                label: '同步书库',
+                label: '公共书库',
                 active: false,
                 einkMode: eink,
                 onTap: _openGitSync,
@@ -301,7 +302,8 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               : Column(
                   children: <Widget>[
                     _buildSearchSection(ctrl, palette, eink),
-                    _buildTagFilterBar(ctrl, palette, eink, tagCounts),
+                    if (_advancedSearch)
+                      _buildTagFilterBar(ctrl, palette, eink, tagCounts),
                     Container(height: 1, color: palette.border),
                     Expanded(
                       child: hasQuery
@@ -343,7 +345,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                   decoration: InputDecoration(
                     isDense: true,
                     hintText: ctrl.searchMode == SearchMode.exact
-                        ? '搜书名、作者、ISBN 或正文…'
+                        ? '搜书'
                         : '自然语言语义检索（需连接服务器）…',
                     hintStyle: TextStyle(
                       fontSize: 13.5,
@@ -372,76 +374,102 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              _SearchModeSwitch(
-                mode: ctrl.searchMode,
-                einkMode: eink,
-                onChanged: (mode) => ctrl.setSearchMode(mode),
+              IconButton(
+                key: const Key('advanced_search_toggle'),
+                tooltip: _advancedSearch ? '收起高级搜索' : '高级搜索',
+                onPressed: () =>
+                    setState(() => _advancedSearch = !_advancedSearch),
+                icon: Icon(
+                  _advancedSearch
+                      ? Icons.filter_alt
+                      : Icons.filter_alt_outlined,
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          if (ctrl.searchMode == SearchMode.exact)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: ExactSearchField.values.map((field) {
-                  final selected = ctrl.exactField == field;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: _CompactChoiceChip(
-                      key: Key('exact_field_${field.name}'),
-                      label: _exactFieldLabel(field),
-                      selected: selected,
-                      einkMode: eink,
-                      onTap: () => ctrl.setExactField(field),
-                    ),
-                  );
-                }).toList(),
-              ),
-            )
-          else
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    ctrl.settings.hasSemanticServer
-                        ? '语义服务：${ctrl.settings.semanticServerUrl}'
-                        : '未配置远程语义服务（可在「同步书库」页配置）',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: palette.inkSecondary),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                if (ctrl.settings.hasSemanticServer)
-                  OutlinedButton(
-                    key: const Key('run_semantic_search_button'),
-                    onPressed: () => ctrl.runSemanticSearch(),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text('执行检索', style: TextStyle(fontSize: 12)),
-                  )
-                else
-                  OutlinedButton(
-                    onPressed: _openGitSync,
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text('去配置', style: TextStyle(fontSize: 12)),
-                  ),
-              ],
+          if (!_advancedSearch &&
+              (ctrl.searchMode == SearchMode.semantic ||
+                  ctrl.exactField != ExactSearchField.metadata ||
+                  ctrl.selectedTags.isNotEmpty))
+            TextButton(
+              key: const Key('active_search_filters'),
+              onPressed: () => setState(() => _advancedSearch = true),
+              child: const Text('高级筛选已启用'),
             ),
+          if (_advancedSearch) ...[
+            const SizedBox(height: 8),
+            _SearchModeSwitch(
+              mode: ctrl.searchMode,
+              einkMode: eink,
+              onChanged: (mode) => ctrl.setSearchMode(mode),
+            ),
+            const SizedBox(height: 8),
+            if (ctrl.searchMode == SearchMode.exact)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: ExactSearchField.values.map((field) {
+                    final selected = ctrl.exactField == field;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: _CompactChoiceChip(
+                        key: Key('exact_field_${field.name}'),
+                        label: _exactFieldLabel(field),
+                        selected: selected,
+                        einkMode: eink,
+                        onTap: () => ctrl.setExactField(field),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              )
+            else
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      ctrl.settings.hasSemanticServer
+                          ? '语义服务：${ctrl.settings.semanticServerUrl}'
+                          : '未配置远程语义服务（可在「同步书库」页配置）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (ctrl.settings.hasSemanticServer)
+                    OutlinedButton(
+                      key: const Key('run_semantic_search_button'),
+                      onPressed: () => ctrl.runSemanticSearch(),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('执行检索', style: TextStyle(fontSize: 12)),
+                    )
+                  else
+                    OutlinedButton(
+                      onPressed: _openGitSync,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('去配置', style: TextStyle(fontSize: 12)),
+                    ),
+                ],
+              ),
+          ],
         ],
       ),
     );
@@ -570,11 +598,10 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             return _BookCard(
               book: book,
               progress: progress,
+              showTags: _advancedSearch,
               einkMode: eink,
               onOpen: () => _openBook(book),
-              onLongPress: ctrl.aiConfig.enabled
-                  ? () => _showBookActions(book)
-                  : null,
+              onLongPress: () => _showBookActions(book),
               onEditMetadata: () => _editBookMetadata(book),
             );
           },
@@ -874,14 +901,18 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
 
   String _exactFieldLabel(ExactSearchField field) {
     switch (field) {
+      case ExactSearchField.metadata:
+        return '书目';
       case ExactSearchField.all:
-        return '全部';
+        return '全部含正文';
       case ExactSearchField.title:
         return '书名';
       case ExactSearchField.author:
         return '作者';
       case ExactSearchField.isbn:
         return 'ISBN';
+      case ExactSearchField.tag:
+        return '标签';
       case ExactSearchField.content:
         return '正文';
     }
@@ -892,6 +923,7 @@ class _BookCard extends StatelessWidget {
   const _BookCard({
     required this.book,
     required this.progress,
+    required this.showTags,
     required this.einkMode,
     required this.onOpen,
     required this.onLongPress,
@@ -900,6 +932,7 @@ class _BookCard extends StatelessWidget {
 
   final BookSummary book;
   final ReadingProgress? progress;
+  final bool showTags;
   final bool einkMode;
   final VoidCallback onOpen;
   final VoidCallback? onLongPress;
@@ -951,7 +984,7 @@ class _BookCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 11.5, color: palette.inkSecondary),
             ),
-            if (book.tags.isNotEmpty) ...<Widget>[
+            if (showTags && book.tags.isNotEmpty) ...<Widget>[
               const SizedBox(height: 5),
               SizedBox(
                 height: 20,
@@ -1019,7 +1052,7 @@ class _BookCard extends StatelessWidget {
                           : BorderRadius.circular(5),
                     ),
                     child: Text(
-                      '标签',
+                      '···',
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,

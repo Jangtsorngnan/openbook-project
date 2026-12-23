@@ -1,5 +1,6 @@
 """Exercise actual Web e-ink 80% jumps and chapter edges on Rust."""
 import os
+from browser_parity import choose_view, open_advanced
 from playwright.sync_api import expect
 from contract import server, write_json
 
@@ -20,6 +21,7 @@ def exercise(binary, automation, root):
             page.goto(origin+'/?mode=pure#/read/eink/C002')
             expect(page.locator('#content p').first).to_contain_text('超长段落')
             page.locator('#size').click()
+            open_advanced(page)
             page.locator('#einkToggleReader').click()
             expect(page.locator('#einkScrollToggle')).to_have_text('点击翻页')
             page.locator('#preferences [aria-label=关闭]').click()
@@ -71,11 +73,13 @@ def exercise(binary, automation, root):
             expect(page.locator('#einkBar')).to_be_hidden()
             assert wrap.evaluate("e=>getComputedStyle(e).overflowY")!='hidden'
             page.locator('#size').click()
+            open_advanced(page)
             page.locator('#einkToggleReader').click()
             page.locator('#preferences [aria-label=关闭]').click()
             assert not page.evaluate("()=>document.documentElement.classList.contains('eink-mode')")
             # Re-enabling always starts in tap-to-jump mode.
             page.locator('#size').click()
+            open_advanced(page)
             page.locator('#einkToggleReader').click()
             expect(page.locator('#einkScrollToggle')).to_have_text('点击翻页')
             page.locator('#preferences [aria-label=关闭]').click()

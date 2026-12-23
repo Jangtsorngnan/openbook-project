@@ -63,6 +63,10 @@ void main() {
 
       expect(find.text('OpenBook'), findsOneWidget);
       expect(find.text('山谷来信'), findsWidgets);
+      expect(find.text('文学 (1)'), findsNothing);
+      expect(find.byKey(const Key('tag_chip_历史')), findsNothing);
+      await tester.tap(find.byKey(const Key('advanced_search_toggle')));
+      await tester.pump();
       expect(find.text('文学 (1)'), findsOneWidget);
       expect(find.text('历史 (0)'), findsOneWidget);
 
@@ -75,7 +79,10 @@ void main() {
       await tester.pump();
       expect(find.text('山谷来信'), findsWidgets);
 
-      // Offline exact content search.
+      // Offline exact content search appears only under Advanced; default searches book metadata.
+      await tester.ensureVisible(find.byKey(const Key('exact_field_content')));
+      await tester.tap(find.byKey(const Key('exact_field_content')));
+      await tester.pump();
       await tester.enterText(find.byKey(const Key('search_input')), 'piano');
       await tester.pump();
       expect(find.textContaining('离线精确命中'), findsOneWidget);
@@ -253,7 +260,8 @@ void main() {
       // Tap center 40% -> reveals toolbar.
       await tester.tapAt(tapAreaRect.center);
       await tester.pump();
-      expect(find.byKey(const Key('reading_mode_translation')), findsOneWidget);
+      expect(find.byKey(const Key('reading_mode_translation')), findsNothing);
+      expect(find.byKey(const Key('reader_settings_button')), findsOneWidget);
 
       // Keyboard ArrowRight turns page cleanly.
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);

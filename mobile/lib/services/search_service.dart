@@ -8,9 +8,7 @@ import '../models/reader_models.dart';
 
 /// 离线精确搜索（书名 / 作者 / ISBN 归一化 / 双语正文直达）与可选远程语义向量搜索。
 class SearchService {
-  const SearchService({
-    this.parser = const OpenBookParser(),
-  });
+  const SearchService({this.parser = const OpenBookParser()});
 
   final OpenBookParser parser;
 
@@ -37,9 +35,7 @@ class SearchService {
 
   /// 统计 10 类预设标签各自对应的书目数量。
   static Map<String, int> countPresetTags(List<BookSummary> books) {
-    final counts = <String, int>{
-      for (final tag in kPresetTags) tag: 0,
-    };
+    final counts = <String, int>{for (final tag in kPresetTags) tag: 0};
     for (final book in books) {
       for (final tag in book.tags) {
         if (counts.containsKey(tag)) {
@@ -70,12 +66,14 @@ class SearchService {
     final normalizedIsbnQuery = normalizeIsbn(trimmed);
 
     final results = <ExactSearchHit>[];
+    final includeMetadata =
+        field == ExactSearchField.all || field == ExactSearchField.metadata;
 
     for (final book in candidates) {
       final matchedMetaFields = <ExactSearchField>{};
       var metaPriority = 0;
 
-      if ((field == ExactSearchField.all || field == ExactSearchField.isbn) &&
+      if ((includeMetadata || field == ExactSearchField.isbn) &&
           normalizedIsbnQuery.isNotEmpty &&
           book.isbn.isNotEmpty) {
         final bookIsbn = normalizeIsbn(book.isbn);
@@ -85,18 +83,24 @@ class SearchService {
         }
       }
 
-      if (field == ExactSearchField.all || field == ExactSearchField.title) {
+      if (includeMetadata || field == ExactSearchField.title) {
         if (_matchesAllTokens(book.title, tokens)) {
           matchedMetaFields.add(ExactSearchField.title);
           metaPriority += 300;
         }
       }
 
-      if (field == ExactSearchField.all || field == ExactSearchField.author) {
+      if (includeMetadata || field == ExactSearchField.author) {
         if (book.author.isNotEmpty && _matchesAllTokens(book.author, tokens)) {
           matchedMetaFields.add(ExactSearchField.author);
           metaPriority += 200;
         }
+      }
+
+      if ((includeMetadata || field == ExactSearchField.tag) &&
+          _matchesAllTokens(book.tags.join(' '), tokens)) {
+        matchedMetaFields.add(ExactSearchField.tag);
+        metaPriority += 150;
       }
 
       final contentHits = <ExactSearchHit>[];
@@ -116,7 +120,9 @@ class SearchService {
                 },
                 chapterId: chapter.id,
                 chapterTitle: chapter.title,
-                blockId: chapter.blocks.isNotEmpty ? chapter.blocks.first.id : null,
+                blockId: chapter.blocks.isNotEmpty
+                    ? chapter.blocks.first.id
+                    : null,
                 snippet: _buildSnippet(chapter.title, tokens),
                 query: trimmed,
                 priority: metaPriority + 120,
@@ -202,10 +208,7 @@ class SearchService {
       throw FormatException('无效的服务器地址：$serverBaseUrl');
     }
 
-    final queryParams = <String, String>{
-      'mode': 'semantic',
-      'q': trimmedQuery,
-    };
+    final queryParams = <String, String>{'mode': 'semantic', 'q': trimmedQuery};
     if (selectedTags.isNotEmpty) {
       queryParams['tags'] = selectedTags.join(',');
     }
@@ -239,8 +242,8 @@ class SearchService {
       for (final item in rawItems) {
         if (item is! Map) continue;
         final map = item.map((k, v) => MapEntry(k.toString(), v));
-        final bookKey =
-            (map['book_key'] ?? map['bookKey'] ?? map['key'] ?? '').toString();
+        final bookKey = (map['book_key'] ?? map['bookKey'] ?? map['key'] ?? '')
+            .toString();
         final bookTitle =
             (map['title'] ?? map['book_title'] ?? map['bookTitle'] ?? bookKey)
                 .toString();
@@ -248,12 +251,12 @@ class SearchService {
         final chapterId =
             (map['chapter_id'] ?? map['chapterId'] ?? map['chapter'])
                 ?.toString();
-        final chapterTitle =
-            (map['chapter_title'] ?? map['chapterTitle'])?.toString();
-        final blockId =
-            (map['block_id'] ?? map['blockId'] ?? map['block'])?.toString();
-        final snippet =
-            (map['snippet'] ?? map['text'] ?? map['excerpt'] ?? '').toString();
+        final chapterTitle = (map['chapter_title'] ?? map['chapterTitle'])
+            ?.toString();
+        final blockId = (map['block_id'] ?? map['blockId'] ?? map['block'])
+            ?.toString();
+        final snippet = (map['snippet'] ?? map['text'] ?? map['excerpt'] ?? '')
+            .toString();
         final rawScore =
             (map['score'] ?? map['similarity'] as num? ?? 0.0) as num;
         final score = rawScore > 1.0
@@ -311,9 +314,14 @@ class SearchService {
     final ownClient = client == null;
     final httpClient = client ?? http.Client();
     try {
-      final statusUri = parsed.replace(path: '${parsed.path}/api/search/status');
+      final statusUri = parsed.replace(
+        path: '${parsed.path}/api/search/status',
+      );
       final response = await httpClient
-          .get(statusUri, headers: const <String, String>{'Accept': 'application/json'})
+          .get(
+            statusUri,
+            headers: const <String, String>{'Accept': 'application/json'},
+          )
           .timeout(const Duration(seconds: 8));
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final body = utf8.decode(response.bodyBytes);

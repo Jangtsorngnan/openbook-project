@@ -200,9 +200,10 @@ void main() {
     expect(find.byKey(const Key('shelf_ai_switch')), findsOneWidget);
     await tester.tap(find.byKey(const Key('shelf_ai_switch')));
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('shelf_ai_button')), findsOneWidget);
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('shelf_ai_button')), findsOneWidget);
+    expect(find.byKey(const Key('shelf_ai_button')), findsNothing);
     await tester.tap(find.byKey(const Key('shelf_reading_settings_button')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('shelf_ai_switch')));
@@ -211,6 +212,128 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('shelf_ai_button')), findsNothing);
   });
+
+  testWidgets(
+    'reader tools are opt-in, stack reference over chat, fold independently and preserve reading',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 780);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        OpenBookApp(
+          controller: controller,
+          homeOverride: ReaderScreen(
+            controller: controller,
+            book: controller.books.first,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reader_ai_button')), findsNothing);
+      expect(find.byKey(const Key('reader_embedded_ai')), findsNothing);
+
+      await controller.setAiEnabled(true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reader_ai_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reader_reference_body')), findsNothing);
+      expect(find.byKey(const Key('ai_chat_input')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('reader_reference_fold')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reader_reference_body')), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.byKey(const Key('reader_reference_body'))).dy,
+        lessThan(tester.getTopLeft(find.byKey(const Key('ai_chat_input'))).dy),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.enterText(find.byKey(const Key('ai_chat_input')), '这段如何理解');
+      await tester.tap(find.byKey(const Key('reader_ai_fold')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reader_reference_body')), findsOneWidget);
+      expect(find.byKey(const Key('ai_chat_input')), findsNothing);
+      await tester.tap(find.byKey(const Key('reader_ai_fold')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('ai_chat_input')))
+            .controller!
+            .text,
+        '这段如何理解',
+      );
+      // Desktop reorders the same two panels (AI above reference) with one draggable divider.
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.byKey(const Key('reader_ai_host'))).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const Key('reader_reference_body'))).dy,
+        ),
+      );
+      final beforeDrag = tester
+          .getSize(find.byKey(const Key('reader_reference_host')))
+          .height;
+      await tester.drag(
+        find.byKey(const Key('reader_tools_split')),
+        const Offset(0, -44),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(find.byKey(const Key('reader_reference_host'))).height,
+        greaterThan(beforeDrag),
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('ai_chat_input')))
+            .controller!
+            .text,
+        '这段如何理解',
+      );
+      // On mobile a raised keyboard temporarily shrinks the reference without hiding the composer.
+      tester.view.physicalSize = const Size(390, 780);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai_chat_input')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reader_reference_body')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('reader_tools_close')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reader_tools_close')), findsNothing);
+      expect(find.byKey(const Key('reader_settings_button')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const Key('reader_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reading_mode_translation')), findsOneWidget);
+      expect(controller.settings.advancedReadingOpen, isFalse);
+      await tester.tap(find.text('高级设置'));
+      await tester.pumpAndSettle();
+      expect(controller.settings.advancedReadingOpen, isTrue);
+      expect(
+        (await tester.runAsync(storage.loadSettings))!.advancedReadingOpen,
+        isTrue,
+      );
+      Navigator.of(tester.element(find.text('阅读设置'))).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reader_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reader_ai_switch')), findsOneWidget);
+      await tester.tap(find.text('高级设置'));
+      await tester.pumpAndSettle();
+      expect(controller.settings.advancedReadingOpen, isFalse);
+      expect(
+        (await tester.runAsync(storage.loadSettings))!.advancedReadingOpen,
+        isFalse,
+      );
+      Navigator.of(tester.element(find.text('阅读设置'))).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reader_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('reader_ai_switch')), findsNothing);
+    },
+  );
 
   test('persists BYOK AiConfig in SharedPreferences and builds vendor-native web search parameters', () async {
     const cfg = AiConfig(
@@ -844,8 +967,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('ai_tab_chat')), findsOneWidget);
+      expect(find.byKey(const Key('ai_tab_research')), findsNothing);
+      expect(find.byKey(const Key('ai_tab_settings')), findsNothing);
+      await tester.tap(find.byKey(const Key('ai_more_menu')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('ai_tab_research')), findsOneWidget);
       expect(find.byKey(const Key('ai_tab_settings')), findsOneWidget);
+      await tester.tapAt(const Offset(10, 150));
+      await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const Key('citation_chip_跨章定位书_C002-B0016')));
       await tester.pumpAndSettle();

@@ -13,6 +13,7 @@ import unittest
 from zipfile import ZipFile
 from urllib.request import urlopen
 
+from browser_parity import choose_view, open_advanced
 from playwright.sync_api import sync_playwright
 
 APP = Path(__file__).resolve().parents[1]
@@ -107,7 +108,7 @@ class OfflineBrowser(unittest.TestCase):
                 self.assertEqual(page.locator("#grid .publish").count(), 0)
                 page.locator("#grid .card a").click()
                 page.locator("#content p").first.wait_for()
-                page.locator('button[data-view="desk"]').click()
+                choose_view(page, 'desk')
                 page.get_by_role("button", name="更多", exact=True).click()
                 for selector in ("#publishEdit", "#reviewContribution"):
                     self.assertFalse(page.locator(selector).is_visible())
@@ -163,7 +164,7 @@ class OfflineBrowser(unittest.TestCase):
                 context.set_offline(True)
                 page.goto(origin + "/#/read/test/C001")
                 page.locator("#content p").first.wait_for()
-                page.select_option("#compact", "desk")
+                choose_view(page, "desk")
                 self.assert_export(page, True)
 
                 # Model a previously saved reader shell missing its lazy Word writer.
@@ -201,7 +202,7 @@ class OfflineBrowser(unittest.TestCase):
                 context.set_offline(True)
                 page.goto(origin + "/#/read/test/C002")
                 page.locator("#content p").first.wait_for()
-                page.locator('button[data-view="desk"]').click()
+                choose_view(page, 'desk')
                 self.assert_export(page, False)
                 # Mode links are supported reader entry points, including cold navigation offline.
                 for mode, chapter in (("pure", "C001"), ("desk", "C003"), ("parallel", "C002")):
