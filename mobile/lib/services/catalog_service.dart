@@ -216,15 +216,19 @@ class CatalogService {
   // Restore an interrupted last-step swap before scanning the offline shelf.
   static Future<void> recover(Directory booksDir) async {
     final root = copies(booksDir);
-    if (!await root.exists()) return;
-    await for (final dir in root.list(followLinks: false)) {
+    if (!root.existsSync()) return;
+    for (final dir in root.listSync(followLinks: false)) {
       if (dir is! Directory) continue;
+      if (p.basename(dir.path).startsWith('.incoming-') && _busy.isEmpty) {
+        await dir.delete(recursive: true);
+        continue;
+      }
       final match = RegExp(r'^\.previous-(catalog-[a-f0-9]{64})$')
           .firstMatch(p.basename(dir.path));
       if (match == null) continue;
       final target = Directory(p.join(root.path, match.group(1)!));
       if (_busy.contains(target.path)) continue;
-      if (!await target.exists()) {
+      if (!target.existsSync()) {
         await dir.rename(target.path);
       } else if (receipt(target) != null) {
         await dir.delete(recursive: true);

@@ -170,5 +170,12 @@ void main() {
     expect(again.id, a.id);
     expect((await storage.loadAllProgress())[again.id]?.pageIndex, 3);
     expect(await file.readAsBytes(), old);
+    final cached = Directory(again.dirPath);
+    await cached.rename(p.join(cached.parent.path, '.previous-${again.id}'));
+    final partial = await CatalogService.copies(storage.booksDir)
+        .createTemp('.incoming-');
+    expect((await LocalStorage(rootDir: root).listBooks()).single.id, again.id);
+    expect(await partial.exists(), isFalse);
+    expect(await file.readAsBytes(), old);
   });
 }

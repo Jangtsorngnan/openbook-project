@@ -20,6 +20,8 @@ class LocalStorage {
   final Directory rootDir;
   final OpenBookParser parser;
 
+  bool _restoredCatalogCopies = false;
+
   Directory get booksDir => Directory(p.join(rootDir.path, 'books'));
   Directory get stateDir => Directory(p.join(rootDir.path, 'state'));
   File get settingsFile => File(p.join(stateDir.path, 'settings.json'));
@@ -87,9 +89,12 @@ class LocalStorage {
     await ensureDirectories();
     final books = <BookSummary>[];
     final managed = CatalogService.copies(booksDir);
-    await CatalogService.recover(booksDir);
+    if (!_restoredCatalogCopies) {
+      await CatalogService.recover(booksDir);
+      _restoredCatalogCopies = true;
+    }
     for (final root in [booksDir, managed]) {
-      if (!await root.exists()) continue;
+      if (!root.existsSync()) continue;
       for (final entity in root.listSync(followLinks: false)) {
         if (entity is! Directory || p.basename(entity.path).startsWith('.')) continue;
         final source = root == managed ? CatalogService.sourceLabel(entity) : null;
