@@ -1,6 +1,6 @@
 # OpenBook Project · 开放书库
 
-把标准章节 JSON 放到独立站点。游客免登录阅读上架书籍，手机默认纯读，电脑默认对照，管理员用一个密码管理上下架、按段修改译文。程序自带原创短文《山谷来信》。本机导入的书、密码和编辑记录保存在 data 目录，不随发布包传播。
+把标准章节 JSON 放到独立站点。游客免登录阅读上架书籍，首次默认纯读，管理员用一个密码管理上下架、按段修改译文。程序自带原创短文《山谷来信》。本机导入的书、密码和编辑记录保存在 data 目录，不随发布包传播。
 
 ## Windows 快速使用
 
@@ -80,6 +80,21 @@ node --test app/tests/*.test.cjs
 
 安装 Playwright 与 Chromium 后可运行 `app/tests/browser_parity.py` 和 `app/tests/offline-browser.py`，测试合成数据，不使用真实书稿。性能验证见 `tools/benchmark_reader.py`。
 
+
+## 外部 Agent 接入
+
+已有 Agent 可以直接读取本地标准书稿 JSON，或调用用户已授权访问的运行中 OpenBook 服务。默认本地地址 `http://127.0.0.1:8787`，不需要内置 AI 的 API Key。按以下顺序查询；以书架与书目接口实际返回的书目 ID、章节 ID 与版次为准，不虚构段号。
+
+| 只读 HTTP（GET） | 用途 |
+| --- | --- |
+| `/api/books` | 获取当前权限可见书目 |
+| `/api/book/{key}?edition=V1` | 获取书目及章节目录 |
+| `/api/book/{key}/chapter/{cid}?edition=V1` | 读取该版原文、译文和段号；响应头含 `x-chapter-revision` |
+| `/api/search?q=关键词&mode=exact` | 精确检索 |
+
+将 `{key}`、`{cid}` 替换为实际书目 ID 和章节 ID，用实际版次替换示例 `V1`；路径和查询内容按 URL 编码。语义搜索是可选能力，先查看 `/api/search/status`，仅处理公开站内书籍。个人改稿须先由用户导出，不会通过只读接口任意读取浏览器里的私人稿。
+
+书稿按 [Skill](../Skill/SKILL.md) 生成或校订。CLI 的 `import`、`batch` 默认只预检，`preflight` 检查改稿包；先运行对应命令的 `--help` 确认参数。明确获准时才使用 `--apply` 写入未公开副本；公开、修改原稿、向 GitHub 投稿均须另有明确授权。详见 [校订提交](CONTRIBUTIONS.md)。外部 Agent 使用自己的模型，不需调用 OpenBook 内置 AI 接口。
 
 ## 可选 AI 伴读（默认关闭）
 

@@ -34,6 +34,14 @@ Windows 从 [Actions](https://github.com/Jangtsorngnan/openbook-project/actions)
 | --- | --- | --- |
 | 只看一种语言 | 左右读原文与译文 | 边看参照，边改译文 |
 
+## 交给 AI Agent
+
+有自己的 Agent？把[项目地址](https://github.com/Jangtsorngnan/openbook-project)交给它即可，无需另配 OpenBook 的 AI API。复制下面这句话：
+
+> 获取 OpenBook Project 最新主线，先读 README.md 和 AGENTS.md，根据我的任务使用 Skill 或现有只读接口。先确认书名、版次和操作范围，再处理并给出验证结果。
+
+内置 AI 伴读是另一种方式，使用自己的模型 API，可在阅读中提问、查找原译文与引用。详见 [Agent 接入与内置 AI](app/README.md#外部-agent-接入)。
+
 ## 一起完善
 
 改一句，注明书名、版本和段号。译一本，把 [Skill](Skill/SKILL.md) 交给自己的 Agent。新译本保留原段号，方便大家切换比较。
