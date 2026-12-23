@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import re
-from book_layout import source_dir, version_dir, edition_language
+from book_layout import source_dir, version_dir, edition_language, normalize_language
 from book_records import read_chapters, read_json, NOTE_REF, TRANSLATABLE
 from library import atomic, dump, config
 from term_engine import TermEngine
@@ -10,7 +10,7 @@ from editions import pending as pending_edits, inherited, inherit, finish, recor
 
 RULES = [
     "只翻译 blocks，逐一返回 keys 中的段号和整段译文。context 仅供参照。保留注码顺序和相对位置，不拆合段或插入换行。",
-    "保持原意、语气、限定和论断力度。精修时对照原文与底稿，保留准确自然的句子。",
+    "用目标语言自然表达，保留原意、语气、限定和论断力度。精修时对照原文与底稿，保留准确自然的句子。",
 ]
 ZH_DEFAULTS = [
     "默认文风服从本书约定。用简洁、自然的现代中文和全角标点。若非必要，尽量少用破折号和分号。",
@@ -90,7 +90,9 @@ def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words
     notes={b["id"]:b["text"] for rows in src.values() for b in rows if b["kind"]=="note"}
     if chapters and set(chapters)-src.keys():
         raise ValueError("未知章节")
-    engine=TermEngine(book,glossary)
+    # The shared glossary belongs to the book's default target, not every edition.
+    shared_target=normalize_language(rule.get("target_language","zh"))
+    engine=TermEngine(book,glossary) if glossary or normalize_language(target)==shared_target else None
     markers=pending_edits(book,version)
     selected = set(chapters) if chapters else src.keys() - set(rule.get("skip", []))
     for cid,rows in src.items():
@@ -128,7 +130,7 @@ def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words
             visible={x["id"] for x in before+chunk+after}
             linked={n:notes[n] for x in chunk for n in NOTE_REF.findall(x["text"]) if n not in visible}
             context=dict(before=before,after=after,notes=linked)
-            terms=engine.match_relevant_terms("\n".join(x["text"] for x in chunk),max_terms=None)
+            terms=engine.match_relevant_terms("\n".join(x["text"] for x in chunk),max_terms=None) if engine else []
             yield dict(cid=cid,title_hint=title,version=version,source_language=rule.get("source_language","auto"),
                        target_language=target,rules=rules,terms=terms,context=context,
                        blocks=chunk,keys=[b["id"] for b in chunk])

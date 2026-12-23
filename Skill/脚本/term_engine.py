@@ -48,14 +48,17 @@ class TermEngine:
             data = json.loads(self.glossary_json.read_text(encoding="utf-8-sig"))
             if isinstance(data,dict) and "terms" in data:
                 data = data["terms"]
-            def collect(value, key=""):
+            def collect(value, key="", entry=False):
                 if isinstance(value,list):
                     for item in value:
                         if isinstance(item,dict):
-                            collect(item)
+                            collect(item,entry=True)
                 elif isinstance(value,dict):
                     target = value.get("cn") or value.get("zh") or value.get("cn_standard")
                     source = value.get("en") or value.get("term") or value.get("de") or value.get("fr") or key
+                    # Recognize paired aliases on array entries only; a bare dictionary remains a word map.
+                    if entry and isinstance(value.get("source"),str) and isinstance(value.get("target"),str):
+                        source,target=source or value["source"],target or value["target"]
                     if isinstance(target,str) and isinstance(source,str) and source.strip():
                         items.append({**value,"en":source.strip(),"cn":target})
                     elif not target:
