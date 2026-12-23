@@ -27,6 +27,21 @@ class _MemoryController extends AppController {
 class _PickerService extends CatalogService {
   _PickerService(http.Client client) : super(defaultClient: client);
   String? selected;
+  late List<CatalogBook> entries;
+  int browseCalls = 0;
+  Future<void> prepare() async {
+    entries = await super.load(GitRepoSource.defaultPreset());
+  }
+
+  @override
+  Future<List<CatalogBook>> load(
+    GitRepoSource source, {
+    http.Client? client,
+  }) async {
+    browseCalls++;
+    return entries;
+  }
+
   @override
   Future<void> install(
     CatalogBook book, {
@@ -69,6 +84,7 @@ void main() {
           );
         }),
       );
+      await tester.runAsync(service.prepare);
       await tester.pumpWidget(
         MaterialApp(
           home: GitSyncScreen(controller: controller, catalogService: service),
@@ -79,7 +95,15 @@ void main() {
       await tester.tap(browse);
       await tester.pumpAndSettle();
       expect(calls.map((u) => u.pathSegments.last), ['catalog.json']);
-      expect(find.text('作品A'), findsOneWidget);
+      expect(service.browseCalls, 1);
+      expect(
+        find.text('作品A'),
+        findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.data)
+            .join('|'),
+      );
       await tester.tap(find.text('作品B'));
       await tester.pumpAndSettle();
       expect(service.selected, 'B');
