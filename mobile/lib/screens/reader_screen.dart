@@ -1200,13 +1200,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                           IconButton(
                             key: const Key('reader_settings_button'),
                             tooltip: '阅读设置',
-                            icon: const Text(
-                              'Aa',
-                              style: TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
+                            icon: const Icon(Icons.settings_outlined),
                             onPressed: () => _showSettingsSheet(context),
                           ),
                         ],

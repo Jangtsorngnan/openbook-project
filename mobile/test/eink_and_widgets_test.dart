@@ -262,6 +262,13 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('reading_mode_translation')), findsNothing);
       expect(find.byKey(const Key('reader_settings_button')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('reader_settings_button')),
+          matching: find.byIcon(Icons.settings_outlined),
+        ),
+        findsOneWidget,
+      );
 
       // Keyboard ArrowRight turns page cleanly.
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
