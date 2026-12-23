@@ -6,19 +6,18 @@ import os
 import sys
 import time
 from pathlib import Path
-import requests
 
-from batches import tasks, validate, load_map, create_snapshot
+from batches import DEFAULT_BATCH_TOKENS, estimate_tokens, tasks, validate, load_map, create_snapshot
 from editions import finish, pending, inherited
 from book_layout import version_dir
 from library import atomic, dump
 from term_engine import TermEngine
 
 # ==================== 1. 默认配置项（可通过命令行参数覆盖） ====================
-API_KEY = os.environ.get("LLM_API_KEY", "YOUR_API_KEY_HERE")
-BASE_URL = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1")
-MODEL_NAME = os.environ.get("LLM_MODEL_NAME", "deepseek-chat")
-BATCH_SIZE = 12
+API_KEY = os.environ.get("LLM_API_KEY")
+BASE_URL = os.environ.get("LLM_BASE_URL")
+MODEL_NAME = os.environ.get("LLM_MODEL_NAME")
+LEGACY_BATCH_SIZE = 12  # Unstructured drafts have no single source-text field.
 TEMPERATURE = 0.3
 # ==============================================================================
 
@@ -35,7 +34,8 @@ def build_system_prompt(target_field: str, matched_terms: list) -> str:
 
 
 def call_ai_api(batch_items, target_field, matched_terms, api_key, base_url, model_name, temperature):
-    user_prompt = f"请翻译并润色以下批次的内容，输出目标字段【{target_field}】：\n\n" + json.dumps(batch_items, ensure_ascii=False, indent=2)
+    import requests  # Only needed for an explicitly configured external request.
+    user_prompt = json.dumps(batch_items, ensure_ascii=False, separators=(",", ":"))
     payload = {
         "model": model_name,
         "messages": [
@@ -79,13 +79,14 @@ def process_split_project(project_dir: Path, version: str, args):
     project_dir=project_dir.resolve()
     out=version_dir(project_dir,version)
     count=0
-    for batch in tasks(project_dir,version,base=args.base,chapters=args.chapter,size=args.batch_size,glossary=args.glossary):
+    for batch in tasks(project_dir,version,base=args.base,chapters=args.chapter,size=args.batch_size,tokens=args.tokens,glossary=args.glossary):
         if not count and not args.dry_run:
             create_snapshot(project_dir,version,args.base)
         path=out/(batch["cid"]+".json")
         before=load_map(path)
         count+=1
-        print(batch["cid"],version,len(batch["blocks"]),"段",len(batch["terms"]),"个术语")
+        source_tokens=sum(estimate_tokens(b["text"]) for b in batch["blocks"])
+        print(batch["cid"],version,len(batch["blocks"]),"段，原文约",source_tokens,"tokens，",len(batch["terms"]),"个术语")
         if args.dry_run:
             continue
         result=call_ai_api(batch,version,[],args.api_key,args.base_url,args.model,args.temperature)
@@ -104,6 +105,7 @@ def process_split_project(project_dir: Path, version: str, args):
 
 def process_legacy_dir(draft_dir: Path, target_field: str, args, project_dir: Path = None):
     engine = TermEngine(project_dir) if (TermEngine and project_dir) else None
+    size = args.batch_size or LEGACY_BATCH_SIZE
     files = sorted(draft_dir.glob("*.json"))
     print(f"=== 启动草稿目录批量翻译：{draft_dir} | 目标字段 {target_field} | 共 {len(files)} 章 ===")
 
@@ -118,10 +120,10 @@ def process_legacy_dir(draft_dir: Path, target_field: str, args, project_dir: Pa
             continue
 
         print(f"\n🚀 开始处理 [{json_path.name}]: 待译 {len(pending)} / 总计 {len(blocks)} 块")
-        total_batches = (len(pending) + args.batch_size - 1) // args.batch_size
-        for b_idx in range(0, len(pending), args.batch_size):
-            batch = pending[b_idx : b_idx + args.batch_size]
-            cur_num = b_idx // args.batch_size + 1
+        total_batches = (len(pending) + size - 1) // size
+        for b_idx in range(0, len(pending), size):
+            batch = pending[b_idx : b_idx + size]
+            cur_num = b_idx // size + 1
             batch_input = []
             for b in batch:
                 item = {"id": b["id"], "kind": b.get("kind")}
@@ -160,22 +162,27 @@ def main():
     parser.add_argument("--api-key", default=API_KEY)
     parser.add_argument("--base-url", default=BASE_URL)
     parser.add_argument("--model", default=MODEL_NAME)
-    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    limits = parser.add_mutually_exclusive_group()
+    limits.add_argument("--tokens", type=int, help=f"正式书稿每批待译原文的估算 token 数，默认 {DEFAULT_BATCH_TOKENS}；不拆长段")
+    limits.add_argument("--batch-size", type=int, help=f"改按完整段数分批；旧格式 --draft-dir 默认 {LEGACY_BATCH_SIZE} 段")
     parser.add_argument("--temperature", type=float, default=TEMPERATURE)
     parser.add_argument("--chapter",action="append",help="只处理指定章，可重复")
     parser.add_argument("--base",action="append",help="指定底本，可重复，按顺序回退")
     parser.add_argument("--glossary",type=Path,help="本次专项术语表")
     parser.add_argument("--dry-run",action="store_true",help="只列出待处理批次，不调用 API")
     args = parser.parse_args()
-    if args.batch_size<=0:
-        parser.error("每批段数必须大于零")
+    if any(x is not None and x < 1 for x in (args.batch_size, args.tokens)):
+        parser.error("每批预算必须大于零")
+    if args.draft_dir and args.tokens is not None:
+        parser.error("--tokens 仅用于有标准原文字段的 --project；旧草稿可用 --batch-size")
     if args.dry_run and not args.project:
         parser.error("预览请使用 --project")
 
 
-    if not args.dry_run and args.api_key == "YOUR_API_KEY_HERE":
-        print("⚠️ 请通过 --api-key 或环境变量 LLM_API_KEY 提供有效的 API Key。")
-        return
+    if not args.dry_run and (not args.base_url or not args.model):
+        parser.error("未发送：请显式设置 --base-url 和 --model（或 LLM_BASE_URL / LLM_MODEL_NAME）。如沿用旧 DeepSeek 配置，可指定 --base-url https://api.deepseek.com/v1 --model deepseek-chat。")
+    if not args.dry_run and (not args.api_key or args.api_key == "YOUR_API_KEY_HERE"):
+        parser.error("未发送：请通过 --api-key 或环境变量 LLM_API_KEY 提供有效的 API Key。")
 
     if args.project:
         proj = Path(args.project)
