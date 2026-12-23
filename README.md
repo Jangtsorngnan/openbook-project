@@ -10,11 +10,13 @@
 
 源于我的外文阅读经验。我设计了翻译 Skill，借助 AI Agent 与 ChatGPT 实现：打开即可读，随时对照原文、校订译文。
 
-<p align="center"><img src="docs/screenshots/workbench.png" width="1080" alt="在真实译文中划选词句，右侧自动定位对应原文，波浪线表示近似对应"></p>
+<p align="center"><img src="docs/screenshots/bookshelf.png" width="672" alt="真实公版书架，封面、书名、作者与原译语言"></p>
 <details>
-<summary>公版书架、手机阅读与 Word 成书</summary>
-<p align="center"><img src="docs/screenshots/bookshelf.png" width="840" alt="公版书库，两本书的封面与书名"></p>
-<p align="center"><img src="docs/screenshots/mobile-reading.png" width="320" alt="手机网页端纯读模式"><img src="docs/screenshots/word-cover.png" width="320" alt="真实公版书《克苏鲁的呼唤》的 Word 导出扉页"></p>
+<summary>更多展示</summary>
+<p align="center"><img src="docs/screenshots/workbench.png" width="864" alt="划选译文词句，右侧近似定位对应原文"></p>
+<p align="center">选中文字，定位原文。</p>
+<p align="center"><img src="docs/screenshots/mobile-reading.png" width="256" alt="手机网页端纯读模式"><img src="docs/screenshots/word-cover.png" width="256" alt="真实公版书《克苏鲁的呼唤》的 Word 扉页"></p>
+<p align="center">手机阅读 · Word 成书</p>
 </details>
 
 ## 开始使用
