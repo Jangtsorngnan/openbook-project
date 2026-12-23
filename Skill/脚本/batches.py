@@ -49,11 +49,11 @@ def validate(rows, mapping):
             raise ValueError(f"{b['id']} 脚注标记序列不一致")
 
 
-def chunks(items, size, words):
+def chunks(items, size, words, chars=None):
     group, total = [], 0
     for item in items:
-        weight = len(item["text"].split()) if words else 1
-        if group and total + weight > (words or size):
+        weight = len(item["text"]) if chars else len(item["text"].split()) if words else 1
+        if group and total + weight > (chars or words or size):
             yield group
             group, total = [], 0
         group.append(item)
@@ -62,9 +62,11 @@ def chunks(items, size, words):
         yield group
 
 
-def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words=None):
-    if size<1 or (words is not None and words<1):
+def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words=None, chars=None):
+    if size<1 or any(x is not None and x<1 for x in (words,chars)):
         raise ValueError("批次大小须大于零")
+    if words is not None and chars is not None:
+        raise ValueError("词数与字符数限制请选择其一")
     out=version_dir(book,version)
     parents=previous(version,base,config(book))
     if parents==["source"]:
@@ -123,7 +125,7 @@ def tasks(book, version, base=None, chapters=None, size=24, glossary=None, words
                     raise ValueError(f"{version}/{bid} 缺少底稿，请限定已译章节或明确底本")
                 item.update(base_version=match,base=choices[match][bid])
             pending.append(item)
-        for chunk in chunks(pending,size,words):
+        for chunk in chunks(pending,size,words,chars):
             start=positions[chunk[0]["id"]]
             stop=positions[chunk[-1]["id"]]+1
             before,after=items[max(0,start-2):start],items[stop:stop+2]
@@ -231,12 +233,13 @@ if __name__=="__main__":
     limit=new.add_mutually_exclusive_group()
     limit.add_argument("--size",type=int,default=24,help="每批可译块数，默认 24")
     limit.add_argument("--words",type=int,help="按原文空白分词估算每批词数，整段保留")
+    limit.add_argument("--chars",type=int,help="按原文 Unicode 字符数分批（含标点与空白），整段保留")
     new.add_argument("--glossary",type=Path)
     join=sub.add_parser("merge")
     join.add_argument("book",type=Path)
     join.add_argument("folder",type=Path)
     a=parser.parse_args()
     if a.action=="prepare":
-        prepare(a.book.resolve(),a.version,base=a.base,chapters=a.chapter,size=a.size,glossary=a.glossary,words=a.words)
+        prepare(a.book.resolve(),a.version,base=a.base,chapters=a.chapter,size=a.size,glossary=a.glossary,words=a.words,chars=a.chars)
     else:
         merge(a.book.resolve(),a.folder)

@@ -6,7 +6,6 @@ import os
 import sys
 import time
 from pathlib import Path
-import requests
 
 from batches import tasks, validate, load_map, create_snapshot
 from editions import finish, pending, inherited
@@ -15,9 +14,9 @@ from library import atomic, dump
 from term_engine import TermEngine
 
 # ==================== 1. 默认配置项（可通过命令行参数覆盖） ====================
-API_KEY = os.environ.get("LLM_API_KEY", "YOUR_API_KEY_HERE")
-BASE_URL = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1")
-MODEL_NAME = os.environ.get("LLM_MODEL_NAME", "deepseek-chat")
+API_KEY = os.environ.get("LLM_API_KEY")
+BASE_URL = os.environ.get("LLM_BASE_URL")
+MODEL_NAME = os.environ.get("LLM_MODEL_NAME")
 BATCH_SIZE = 12
 TEMPERATURE = 0.3
 # ==============================================================================
@@ -35,7 +34,8 @@ def build_system_prompt(target_field: str, matched_terms: list) -> str:
 
 
 def call_ai_api(batch_items, target_field, matched_terms, api_key, base_url, model_name, temperature):
-    user_prompt = f"请翻译并润色以下批次的内容，输出目标字段【{target_field}】：\n\n" + json.dumps(batch_items, ensure_ascii=False, indent=2)
+    import requests  # Only needed for an explicitly configured external request.
+    user_prompt = json.dumps(batch_items, ensure_ascii=False, separators=(",", ":"))
     payload = {
         "model": model_name,
         "messages": [
@@ -173,9 +173,10 @@ def main():
         parser.error("预览请使用 --project")
 
 
-    if not args.dry_run and args.api_key == "YOUR_API_KEY_HERE":
-        print("⚠️ 请通过 --api-key 或环境变量 LLM_API_KEY 提供有效的 API Key。")
-        return
+    if not args.dry_run and (not args.base_url or not args.model):
+        parser.error("未发送：请显式设置 --base-url 和 --model（或 LLM_BASE_URL / LLM_MODEL_NAME）。如沿用旧 DeepSeek 配置，可指定 --base-url https://api.deepseek.com/v1 --model deepseek-chat。")
+    if not args.dry_run and (not args.api_key or args.api_key == "YOUR_API_KEY_HERE"):
+        parser.error("未发送：请通过 --api-key 或环境变量 LLM_API_KEY 提供有效的 API Key。")
 
     if args.project:
         proj = Path(args.project)

@@ -17,7 +17,7 @@ cd app
 
 ## Docker Compose
 
-在 `app/` 目录运行。原先 Compose 的 `library` 服务、命名卷和容器目录 `/opt/obl/data` 均保留，容器仍由非 root 用户运行；不要更换 Compose 项目名，否则默认卷名会改变。已有数据卷先停服务并备份，再重建：
+在 `app/` 目录运行。服务名和数据卷名均为 `library`，卷挂载到 `/opt/obl/data`，容器以非 root 用户运行。升级时保留 Compose 项目名以沿用数据卷，先停服务并备份，再重建：
 
 ~~~sh
 docker compose stop library
@@ -39,11 +39,12 @@ docker compose up -d library
 
 ## Linux 用户级服务（公开直读书库）
 
-主仓仍为 `~/openbook-project`，公开直读书库单独克隆至 `~/openbook-public-library`。模板通过 `OBL_BOOKS_DIR` 显式只读该目录，并使用独立的 `OBL_DATA`（`~/.local/share/openbook-public-demo`）、关闭 AI。原私人工作区 `~/openbook-library`、个人数据与旧服务均不自动迁移。GitHub 仓库改为私有不会使已部署的副本自动停止公开：首先停掉旧公开服务，确认新目录仅含获准公开的书稿。构建完成后：
+下例在主仓根目录执行，按[服务模板](openbook.service)使用 `~/openbook-project` 存程序、`~/openbook-public-library` 存公开书稿、`~/.local/share/openbook-public-demo` 存站点数据。模板关闭 AI，只挂载指定公开书库。若使用其他路径，在启用服务前调整安装副本的 `WorkingDirectory`、`ExecStart`、`OBL_BOOKS_DIR`、`OBL_DATA` 和目录访问限制；不要把私人工作区设为公开源。
+
+按上述示例路径完成构建后，首次安装：
 
 ~~~sh
-systemctl --user stop openbook.service
-# 仅首次安装；已有公共目录时先核对 origin 和数据，再按需 git pull。
+# 已有公共目录时核对其来源和内容，跳过 clone。
 git clone https://github.com/Jangtsorngnan/openbook-public-library.git ~/openbook-public-library
 mkdir -p ~/.config/systemd/user ~/.local/share/openbook-public-demo
 cp deploy/openbook.service ~/.config/systemd/user/
@@ -58,7 +59,13 @@ systemctl --user enable --now openbook.service
 Environment=OPENBOOK_HOST=192.168.x.x
 ~~~
 
-保存后重新加载并重启服务。核验实际生效的 OBL_BOOKS_DIR、OBL_DATA 和旧覆盖文件；匿名验证首页、书架仅有公版示例、章节、私有书稿的旧 URL 不可读，清理旧对外副本及代理/CDN 缓存。外部代理仍需 HTTPS。直读书库和站内可编辑副本是独立模式。
+保存后重启服务，核验有效的书库和数据路径；以未登录用户打开书架和章节，确认只展示预期公开的内容。外部代理使用 HTTPS。直读书库和站内可编辑副本是独立模式。
+
+<details><summary>从旧公开部署迁移</summary>
+
+先停止旧服务并备份。仅更改远端仓库的可见性不会撤回已经部署的副本。核对 systemd 覆盖配置，确认旧地址不再提供已撤下的书稿，按需清理旧公开副本和代理缓存。
+
+</details>
 
 ## 低功耗 ARM 设备
 

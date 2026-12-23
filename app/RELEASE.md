@@ -18,7 +18,7 @@
 ./app/openbook-server serve --host 127.0.0.1 --port 8787
 ```
 
-安装包按 Ubuntu 22.04 的 glibc 环境构建；ARM64 不代表所有 ARM 设备，Android/Termux 的 Bionic、32 位 ARM 和更旧的 glibc 未在此构建矩阵中验证。若不兼容，需按实际设备 ABI 从源码构建。局域网或容器部署仍按 [部署说明](README.md) 配置。
+安装包按 Ubuntu 22.04 的 glibc 环境构建；ARM64 不代表所有 ARM 设备，Android/Termux 的 Bionic、32 位 ARM 和更旧的 glibc 未在此构建矩阵中验证。若不兼容，需按实际设备 ABI 从源码构建。局域网或容器部署仍按 [部署说明](../deploy/README.md) 配置。
 
 **源码构建：** 可在安装 Rust stable 后，在仓库根目录运行：
 

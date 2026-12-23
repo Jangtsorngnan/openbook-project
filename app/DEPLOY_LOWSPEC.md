@@ -1,6 +1,6 @@
 # OpenBook Rust 后端低配与 ARM64 设备部署指南
 
-本文面向内存或算力受限的 ARM64 设备（如旧手机 Linux / Android Termux、树莓派、入门 NAS、轻量云服务器），介绍如何以极低内存运行 `openbook-server`，以及如何通过「电脑离线预建向量分片 + 低配设备只读查询」获得轻量语义检索能力。
+本文面向内存或算力受限的 ARM64 设备（如旧手机 Linux / Android Termux、树莓派、入门 NAS、轻量云服务器），介绍如何以轻量配置运行 `openbook-server`，以及如何通过「电脑离线预建向量分片 + 低配设备只读查询」获得轻量语义检索能力。
 
 ## 一、运行模式对比
 
@@ -12,6 +12,8 @@
 | 只读轻量中文语义模式 | `--features semantic-local` | `OBL_SEMANTIC=local` + `OBL_LOCAL_MODEL=bge-small-zh` + `--query-only-vector` | 3–4 GB ARM64 设备（~33 MB INT8 模型，512 维，仅编码单次查询） |
 | 只读多语言语义模式 | `--features semantic-local` | `OBL_SEMANTIC=local` + `--query-only-vector`（默认 `multilingual-e5-small`） | 4 GB+ ARM64 设备 / 轻量云主机（~113 MB INT8 模型，384 维） |
 | 完整自动建索引模式 | `--features semantic-local` | `OBL_SEMANTIC=local`（不传 `--query-only-vector`） | 个人电脑 / 桌面主机（首次语义检索时后台增量建分片） |
+
+表中内存和模型体积供选型参考，不是全平台实测门槛；性能还取决于书量、架构和系统。Linux 安装包和 Android/Termux 的 ABI 不同，见[安装说明](RELEASE.md)。
 
 > 隐私与离线说明：本地模型不会静默联网下载；如需首次拉取模型文件，请显式设置 `OBL_MODEL_DOWNLOAD=1`（或提前将模型放入 `OBL_MODEL_CACHE_DIR`）。站内语义检索仅作用于当前已公开的站内副本章节。
 
@@ -26,7 +28,7 @@
 ```sh
 cargo build --manifest-path app/Cargo.toml --locked --release --features semantic-local
 
-# 方案 1：默认中英双语模型（intfloat/multilingual-e5-small，384 维）
+# 方案 1：默认多语言模型（intfloat/multilingual-e5-small，384 维）
 OBL_MODEL_DOWNLOAD=1 ./app/target/release/openbook-server index-vectors \
   --data-dir /path/to/data \
   --out-dir /path/to/export-vectors
@@ -39,7 +41,7 @@ OBL_MODEL_DOWNLOAD=1 OBL_LOCAL_MODEL=bge-small-zh ./app/target/release/openbook-
 
 说明：
 - 默认索引 `<data-dir>/books` 中已公开的站内副本，输出到 `<out-dir>/<model_slug>/<book_id>.bin`（不同模型的分片目录完全隔离）。
-- 如需为本机工作区书库预建，可显式传入 `--library-dir /path/to/openbook-library`（需要同时包含已公开站内副本时追加 `--include-site`）。
+- 如需为本机工作区书库预建，可显式传入 `--library-dir /path/to/library`（需要同时包含已公开站内副本时追加 `--include-site`）。
 - 重复执行会自动跳过签名未变化的已有分片，支持断点续建。
 
 ### 2. 拷贝到 ARM64 设备并以只读模式启动
@@ -69,18 +71,18 @@ OBL_LOCAL_MODEL=bge-small-zh \
 
 ### 1. Docker 多架构构建（`app/Dockerfile.arm64`）
 
-构建上下文与 `app/Dockerfile` 一致，均为 `app/`：
+在仓库根目录执行。从下面两个镜像中选一个；本机运行用 `--load` 把镜像载入 Docker。两种示例使用同一容器名和端口，不要同时启动。
 
 ```sh
 # 极轻量默认镜像（零 ONNX 依赖）
-docker buildx build --platform linux/arm64 -f app/Dockerfile.arm64 -t openbook-server:arm64 app
+docker buildx build --load --platform linux/arm64 -f app/Dockerfile.arm64 -t openbook-server:arm64 app
 
 docker run -d --name openbook -p 127.0.0.1:8787:8787 \
   -v /srv/openbook/data:/opt/obl/data \
   openbook-server:arm64
 
 # 带本地只读语义检索的 ARM64 镜像
-docker buildx build --platform linux/arm64 \
+docker buildx build --load --platform linux/arm64 \
   --build-arg CARGO_FEATURES=semantic-local \
   -f app/Dockerfile.arm64 -t openbook-server:arm64-semantic app
 
@@ -124,7 +126,9 @@ WantedBy=multi-user.target
 
 ---
 
-## 四、方案 C：Android Termux 极轻量运行
+## 四、方案 C：Android Termux 源码构建
+
+在已拉取的主仓根目录运行。不要使用 GNU/Linux 的预编译包；以下命令需在实际设备上验证，不能视为已通过真机测试。
 
 ```sh
 pkg update && pkg install git rust openssl pkg-config

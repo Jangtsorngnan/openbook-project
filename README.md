@@ -22,12 +22,12 @@
 ## 开始使用
 
 1. **下载程序**：Windows 从 Actions 下载最新构建（需登录 GitHub），解压双击「启动.bat」。[安装说明](app/RELEASE.md)
-2. **下载书库**：将公版书库解压为程序旁的 `openbook-public-library`；手机端在 Git 同步选公版源。已有私人书库不受影响。[部署与书库选择](app/README.md)
-3. **交给 Agent**：让自己的 Agent 读取本项目 [Skill](Skill/SKILL.md)，即可按统一格式整理、翻译和校订书籍。
+2. **添加书库（可选）**：程序内置示例书。要读更多书，将公版书库解压为程序旁的 `openbook-public-library`；手机端在 Git 同步选公版源。已有私人书库不受影响。[部署与书库选择](app/README.md)
+3. **制作译本（可选）**：让自己的 Agent 读取本项目 [Skill](Skill/SKILL.md)，即可按统一格式整理、翻译和校订书籍。
 
 [公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [进度](TODO.md)
 
-当前开发版：0.2.1-dev.2 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
+当前开发版：0.2.1-dev.3 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
 
 项目许可：[MITNC-1.0](LICENSE)。
 
