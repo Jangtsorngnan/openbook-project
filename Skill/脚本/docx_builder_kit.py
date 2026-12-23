@@ -3,7 +3,7 @@
 docx_builder_kit.py - 通用出版级 Word 排版构建套件。
 封装了以下核心规范：
   1. A5 文库本 / 32 开标准版式与四周边距
-  2. 扉页格式：标题居中，第一页版心最底端严格居中题词“献给互联网的广大朋友们”（浅灰色）
+  2. 扉页格式：标题居中，第一页版心最底端严格居中双语题词（浅灰色）
   3. 目录格式：原生 Word 动态目录域（TOC \\o "1-1" \\h \\z \\u），行间距绝对紧凑为 1.0，支持 Word/WPS 打开与 F9 实时全书刷新
   4. 尾页署名：全书最后一页右下角输出浅灰色规范模型署名（翻译模型在上行，润色模型在下行）
   5. 真正的 OpenXML 页下注（Footnotes）挂载
@@ -86,10 +86,10 @@ def add_page_number_to_footer(sec):
     p._p.append(fld)
 
 
-def render_cover_page(doc, title, subtitle=None, author=None, translator=None):
+def render_cover_page(doc, title, subtitle=None, author=None, translator=None, dedication=True):
     """渲染符合规范的扉页：
     - 垂直居中分布
-    - 底部沉底致敬题词：“献给互联网的广大朋友们”（浅灰色）
+    - 默认页底中英双语献词，明确要求时可取消（浅灰色）
     """
     sec = doc.sections[0]
     apply_a5_section_format(sec, is_first_page=True)
@@ -117,25 +117,26 @@ def render_cover_page(doc, title, subtitle=None, author=None, translator=None):
         trp.paragraph_format.space_after = Pt(0)
         set_run(trp.add_run(translator), font_cn="宋体", font_en="Cambria", size=11, color=DARK_GRAY_COLOR)
 
-    # 沉底致敬题词（用 framePr 锚定到第1页页面底端，不占版心高度——
-    # 标题再长也不会把题词挤到下一页开头，也不会产生第2空白页）
-    dp = doc.add_paragraph()
-    dp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    dp.paragraph_format.space_before = Pt(0)
-    dp.paragraph_format.space_after = Pt(0)
-    _pPr = dp._p.get_or_add_pPr()
-    _frame = OxmlElement("w:framePr")
-    _frame.set(qn("w:w"), "4000")
-    _frame.set(qn("w:hSpace"), "0")
-    _frame.set(qn("w:vSpace"), "120")
-    _frame.set(qn("w:wrap"), "none")
-    _frame.set(qn("w:hAnchor"), "page")
-    _frame.set(qn("w:vAnchor"), "page")
-    _frame.set(qn("w:xAlign"), "center")
-    _frame.set(qn("w:yAlign"), "bottom")
-    _frame.set(qn("w:y"), "14420")
-    _pPr.append(_frame)
-    set_run(dp.add_run("献给互联网的广大朋友们"), font_cn="宋体", font_en="Cambria", size=9.5, color=GRAY_COLOR)
+    if dedication is not False:
+        # 沉底致敬题词（用 framePr 锚定到第1页页面底端，不占版心高度——
+        # 标题再长也不会把题词挤到下一页开头，也不会产生第2空白页）
+        dp = doc.add_paragraph()
+        dp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        dp.paragraph_format.space_before = Pt(0)
+        dp.paragraph_format.space_after = Pt(0)
+        _pPr = dp._p.get_or_add_pPr()
+        _frame = OxmlElement("w:framePr")
+        _frame.set(qn("w:w"), "4000")
+        _frame.set(qn("w:hSpace"), "0")
+        _frame.set(qn("w:vSpace"), "120")
+        _frame.set(qn("w:wrap"), "none")
+        _frame.set(qn("w:hAnchor"), "page")
+        _frame.set(qn("w:vAnchor"), "page")
+        _frame.set(qn("w:xAlign"), "center")
+        _frame.set(qn("w:yAlign"), "bottom")
+        _frame.set(qn("w:y"), "14420")
+        _pPr.append(_frame)
+        set_run(dp.add_run("献给互联网的广大朋友们\nTo all our friends on the Internet."), font_cn="宋体", font_en="Cambria", size=9.5, color=GRAY_COLOR)
 
 
 def add_dynamic_toc(doc, toc_entries, depth=1):

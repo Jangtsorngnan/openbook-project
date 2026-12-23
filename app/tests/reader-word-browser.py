@@ -20,6 +20,7 @@ def exercise(binary, automation, root):
             dialog = page.get_by_role('dialog', name='导出 Word')
             translated = dialog.locator('#word-translation')
             parallel = dialog.get_by_role('button', name='双语对照')
+            dedication = dialog.locator('#word-dedication')
 
             def open_export():
                 page.get_by_role('button', name='更多', exact=True).click()
@@ -36,6 +37,7 @@ def exercise(binary, automation, root):
             dialog.get_by_role('button', name='关闭').click()
             open_export()
             expect(parallel).to_be_enabled(timeout=2000)
+            expect(dedication).to_be_checked()
             parallel.click()
             with page.expect_download() as result:
                 loads.pop().continue_()
@@ -48,15 +50,21 @@ def exercise(binary, automation, root):
                 doc = ET.fromstring(package.read('word/document.xml'))
                 text = ''.join(doc.itertext())
                 assert 'Read this paragraph' in text
+                assert '献给互联网的广大朋友们' in text and 'To all our friends on the Internet.' in text
                 assert all(code + ' 原始译文' in text for code in ('C001', 'C002', 'C003'))
 
             # A separate translation-only export must still work after the retry.
             open_export()
+            dedication.uncheck()
             with page.expect_download() as result:
                 translated.click()
             with zipfile.ZipFile(result.value.path()) as package:
                 text = ''.join(ET.fromstring(package.read('word/document.xml')).itertext())
                 assert '原始译文' in text and 'Read this paragraph' not in text
+                assert '献给互联网的广大朋友们' not in text and 'To all our friends on the Internet.' not in text
+            open_export()
+            expect(dedication).to_be_checked()
+            dialog.get_by_role('button', name='关闭').click()
         finally:
             browser.close()
     print('PASS real Word downloads: cancel/retry, both formats, chapters and image')
