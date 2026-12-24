@@ -1,5 +1,10 @@
 # Done
 
+## 0.2.1-dev.16 · 多语书架统一排序
+
+- Web 与原生书架保留原语首位，译语按可用的当前语言筛选（精确或基础语言匹配）、现有中文界面默认、书目默认可读译本及稳定语言代码排序；去重，折叠两个译语和 +N，按需展开。无新增设置，不改真实书稿或译本。
+- [PR #28](https://github.com/Jangtsorngnan/openbook-project/pull/28) 精确 `5d63ddb` 的 [Rust 三平台、Node 27 项及 Chromium 真实界面](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51657267566)、[Flutter 85 项、Android APK、iOS 无签名归档](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51657267080) 均通过，iOS 环境初始化失败后单项重跑成功。真实桌面与手机浏览器用公版封面模拟六种译语的折叠/展开，非新增实际译本；未改 README 截图，真机仍待验。
+
 ## 0.2.1-dev.15 · 书架长标题省略
 
 - 公共与私人书架的封面、列表均使用单行省略号；卡片保留完整书名及悬停提示，不改封面题字、原始书目、检索与阅读详情。原生端已有单行规则，仅补四项实际溢出及点击测试。
