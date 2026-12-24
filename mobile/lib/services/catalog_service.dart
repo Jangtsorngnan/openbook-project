@@ -409,18 +409,30 @@ class CatalogService {
       ],stale:stale);
 
   Future<({Uint8List bytes,String? mode})> _getRegistry(http.Client client,Uri uri) async {
-    final response = await client.send(http.Request('GET',uri)..followRedirects=false)
-        .timeout(const Duration(seconds:10));
-    if (response.statusCode != 200 || (response.contentLength ?? 0) > _registryLimit) {
-      await response.stream.listen(null).cancel();
-      _invalid('无法获取书库登记');
+    const total=Duration(seconds:10);
+    final clock=Stopwatch()..start();
+    final abort=Completer<void>();
+    void stop(){if(!abort.isCompleted)abort.complete();}
+    final deadline=Timer(total,stop);
+    StreamIterator<List<int>>? iterator;
+    Duration remaining(){final left=total-clock.elapsed;return left.isNegative?Duration.zero:left;}
+    try{
+      final request=http.AbortableRequest('GET',uri,abortTrigger:abort.future)..followRedirects=false;
+      final response=await client.send(request).timeout(remaining());
+      final body=StreamIterator<List<int>>(response.stream);
+      iterator=body;
+      if(response.statusCode!=200||(response.contentLength??0)>_registryLimit)_invalid('无法获取书库登记');
+      final out=BytesBuilder(copy:false);
+      while(await body.moveNext().timeout(remaining())){
+        final chunk=body.current;
+        if(out.length+chunk.length>_registryLimit)_invalid('书库登记超过大小上限');
+        out.add(chunk);
+      }
+      return (bytes:out.takeBytes(),mode:response.headers['x-openbook-registry']);
+    }finally{
+      deadline.cancel();stop();
+      try{await iterator?.cancel().timeout(const Duration(milliseconds:200));}catch(_){/* request aborted */}
     }
-    final out=BytesBuilder(copy:false);
-    await for(final chunk in response.stream.timeout(const Duration(seconds:10))){
-      if(out.length+chunk.length>_registryLimit)_invalid('书库登记超过大小上限');
-      out.add(chunk);
-    }
-    return (bytes:out.takeBytes(),mode:response.headers['x-openbook-registry']);
   }
 
   /// Fixed root only: a configured HTTPS site is an optional registry authority,
