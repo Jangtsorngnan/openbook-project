@@ -90,6 +90,9 @@ class CatalogService {
 
   static Uri catalogUri(GitRepoSource source) {
     final text = source.url.trim();
+    if (text.length > 1024 || text.contains('\\')) {
+      _invalid('书库地址无效');
+    }
     final uri = Uri.tryParse(text.contains('://') ? text : 'https://$text');
     if (uri == null ||
         uri.scheme != 'https' ||
@@ -107,10 +110,17 @@ class CatalogService {
     if (seg.length != 2 || !{'github.com', 'gitee.com'}.contains(uri.host)) {
       _invalid('请使用完整的 HTTPS catalog.json 地址，或手动选择旧版 ZIP 同步');
     }
+    final repoId = RegExp(r'^[A-Za-z0-9_.-]{1,120}$');
+    if (seg.any(
+      (part) => !repoId.hasMatch(part) || part == '.' || part == '..',
+    )) {
+      _invalid('Git 仓库地址无效');
+    }
     final branch = _parts(
       source.branch.trim().isEmpty ? 'main' : source.branch.trim(),
     );
     final repo = seg[1].replaceFirst(RegExp(r'\.git$'), '');
+    if (repo.isEmpty || repo == '.' || repo == '..') _invalid('Git 仓库地址无效');
     return _canonicalCatalog(
       uri.replace(
         host: uri.host == 'github.com' ? 'raw.githubusercontent.com' : uri.host,

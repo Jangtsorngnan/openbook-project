@@ -23,6 +23,36 @@ void main() {
       )
       .toList();
 
+  test('shared catalog address contract', () {
+    final fixture = jsonDecode(
+      File('../app/tests/fixtures/source-links.json').readAsStringSync(),
+    ) as Map;
+    expect(
+      CatalogService.catalogUri(GitRepoSource.defaultPreset()).toString(),
+      fixture['official_url'],
+    );
+    for (final raw in fixture['cases'] as List) {
+      final source = GitRepoSource(
+        id: 'fixture',
+        name: 'fixture',
+        url: raw['input'] as String,
+      );
+      if (raw['expected'] == null) {
+        expect(
+          () => CatalogService.catalogUri(source),
+          throwsA(isA<GitSyncException>()),
+          reason: source.url,
+        );
+      } else {
+        expect(
+          CatalogService.catalogUri(source).toString(),
+          raw['expected'],
+          reason: source.url,
+        );
+      }
+    }
+  });
+
   test('catalog URLs are explicit; discovery never needs Git credentials or unselected content', () async {
     expect(
       CatalogService.catalogUri(GitRepoSource.defaultPreset()).host,
