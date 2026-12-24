@@ -97,6 +97,7 @@ jobs:
         if: matrix.platform == 'linux-x64'
         timeout-minutes: 4
         run: |
+          set -o pipefail
           python app/tests/perf_search_http.py --rust-bin "${{ matrix.binary }}" --books 10 --chapters 2 --blocks 8 --samples 10 --concurrency 1,5 | tee "$RUNNER_TEMP/openbook-search-smoke.jsonl"
       - name: Upload local search smoke measurements
         if: matrix.platform == 'linux-x64'
