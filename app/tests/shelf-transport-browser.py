@@ -161,21 +161,28 @@ def check(browser):
         card().locator('a').first.click()
         expect(page.locator('#content')).to_contain_text('中译 A/shared/r1')
         assert all(OTHER not in p for p in f.direct_log)
+        # Reading changes the chapter link from the initial placeholder to the
+        # saved chapter. Require BOTH canonical identity and the resumed chapter,
+        # not equality with the pre-read placeholder.
+        saved_href=href.rsplit('/',1)[0]+'/C001'
+        canonical_id=href.split('/')[2]
+        assert page.evaluate("(id)=>localStorage.getItem('obl.chapter.'+id)",canonical_id)=='C001'
         # HTTP 200 invalid catalog also falls back rather than replacing cache.
         f.server_ok=True;f.server_invalid=True;reset_requests();open_catalog()
         assert '/api/public-library/catalog.json' in f.server_log and 'catalog.json' in f.direct_log
-        assert card().locator('a').first.get_attribute('href')==href
+        assert card().locator('a').first.get_attribute('href')==saved_href, (saved_href,card().locator('a').first.get_attribute('href'))
         # Registry with malformed official must not suppress the canonical official.
         f.registry_invalid=True;reset_requests();open_catalog()
         assert 'catalog.json' in f.direct_log
-        assert card().locator('a').first.get_attribute('href')==href
+        assert card().locator('a').first.get_attribute('href')==saved_href, (saved_href,card().locator('a').first.get_attribute('href'))
         # No deployed registry = static website/local UI still uses the same official.
         f.registry_invalid=False;f.registry_ok=False;reset_requests();open_catalog()
         assert 'catalog.json' in f.direct_log
-        assert card().locator('a').first.get_attribute('href')==href
+        assert card().locator('a').first.get_attribute('href')==saved_href, (saved_href,card().locator('a').first.get_attribute('href'))
         # After successful browse, both transports fail. Last valid catalog
         # remains, and visiting the private shelf never exposes server private files.
         f.direct_ok=False;reset_requests();open_catalog()
+        assert card().locator('a').first.get_attribute('href')==saved_href
         private.click();assert_navigation()
         expect(page.locator('.card:visible').filter(has_text=PRIVATE_SENTINEL)).to_have_count(0)
         more=page.locator('#advancedSearch')
