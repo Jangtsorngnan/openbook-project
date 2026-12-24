@@ -162,6 +162,20 @@ class Portable(unittest.TestCase):
         export(self.book,"V2",out,materialize=True)
         self.assertEqual(json.loads((out/"数据/V2/C001.json").read_bytes()),{"a":"新一","b":""})
 
+    def test_v1_v0_and_out_of_range_numbers_require_explicit_snapshot(self):
+        meta=json.loads((self.data/"项目.json").read_bytes())
+        meta["edition_languages"]["V0"]="zh"
+        write(self.data/"项目.json",meta)
+        write(self.data/"V0/C001.json",{"b":"旧零"})
+        with self.assertRaisesRegex(ValueError,"歧义"):
+            export(self.book,"V1",self.root/"v1-v0",materialize=True)
+        huge="V9223372036854775808"
+        meta["edition_languages"][huge]="zh"
+        write(self.data/"项目.json",meta)
+        write(self.data/huge/"C001.json",{"a":"大版本号"})
+        with self.assertRaisesRegex(ValueError,"整数范围"):
+            export(self.book,huge,self.root/"huge",materialize=True)
+
 
 if __name__=="__main__":
     unittest.main()

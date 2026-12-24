@@ -26,6 +26,8 @@ def reader_chain(book, version, info):
         return [version]
     language = edition_language(info, version)
     current = int(number[1])
+    if current > (1 << 63) - 1:
+        raise ValueError("数字版次超出跨端一致的整数范围；请使用独立命名版或快照")
     older = []
     equal = []
     for name, folder in versions(book):
@@ -42,7 +44,7 @@ def reader_chain(book, version, info):
     # Rust recognizes ^V and Flutter recognizes ^[vV]. A lowercase numeric
     # predecessor, or equal ranks like V02/V2, may yield conflicting readers.
     # Do not silently select one: create an explicit independent snapshot first.
-    if (equal or len({n for n, _ in older}) != len(older) or
+    if (equal or (current <= 1 and older) or len({n for n, _ in older}) != len(older) or
             (older and (version.startswith("v") or any(name.startswith("v") for _, name in older)))):
         raise ValueError("数字版次回退存在大小写或等价编号歧义；请先明确独立快照，不会擅自物化")
     if current <= 1 or version.startswith("v"):
