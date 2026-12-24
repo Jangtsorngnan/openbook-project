@@ -34,7 +34,7 @@ git diff --cached
 
 ## Git 书库单章文字校订
 
-先确认改稿包可公开分享；包内 `book.id`、`edition` 必须对应目标目录的确切书号、译本。若站内编号不同，请人工核对后仅在审核副本上写清对应的 Git 书号。不自动替换映射或发送私人改稿。核对底本的完整 `git rev-parse HEAD` 和该目录条目的 `locator.sha256`，再生成投稿补丁：
+先确认改稿包可公开分享；包内 `book.id`、`edition` 必须对应确切书号、译本。公共书库下载后的读者改稿包使用派生编号：额外指定 `--source-catalog-url` 为该来源的确切 canonical HTTPS catalog.json 地址（不是中转镜像），自动严格校验派生编号；其他站内编号需人工核对后仅在审核副本中写明 Git 书号。不猜测映射、不发送私人改稿。核对底本的完整 `git rev-parse HEAD` 和该目录条目的 `locator.sha256`，再生成投稿补丁：
 
 ```sh
 python -B "Skill/脚本/prepare_revision_pr.py" /path/to/审核改稿.json --repo /path/to/书库fork --id my-book --edition V1 --chapter C001 --base-head 完整提交SHA --base-manifest 清单SHA256 --confirm-public-rights --patch /path/to/校订.patch
