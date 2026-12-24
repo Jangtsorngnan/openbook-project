@@ -139,19 +139,22 @@ class LocalStorage {
   Future<List<BookSummary>> listBooks() async {
     await ensureDirectories();
     final books = <BookSummary>[];
-    final managed = CatalogService.copies(booksDir);
+    // Keep the same directory instances for the scan. booksDir is a getter
+    // that constructs a new Directory, not a value-equal filesystem handle.
+    final localRoot = booksDir;
+    final managed = CatalogService.copies(localRoot);
     if (!_restoredCatalogCopies) {
-      await CatalogService.recover(booksDir);
+      await CatalogService.recover(localRoot);
       _restoredCatalogCopies = true;
     }
-    for (final root in [booksDir, managed]) {
+    for (final root in [localRoot, managed]) {
       if (!root.existsSync()) continue;
       for (final entity in root.listSync(followLinks: false)) {
         if (entity is! Directory || p.basename(entity.path).startsWith('.')) {
           continue;
         }
         // A killed metadata save may have left the previous project file.
-        if (root == booksDir) _recoverAtomicFile(_projectFile(entity));
+        if (root == localRoot) _recoverAtomicFile(_projectFile(entity));
         final source = root == managed
             ? CatalogService.sourceLabel(entity)
             : null;
