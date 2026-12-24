@@ -68,14 +68,19 @@ class LocalImportService {
       }
       final names = <String>{};
       final localIdentities = <String>{};
+      final localManifestIds = <String>{};
       for (final root in [booksDir, CatalogService.copies(booksDir)]) {
         if (!root.existsSync()) continue;
         for (final entity in root.listSync(followLinks: false)) {
           names.add(p.basename(entity.path).toLowerCase());
           if (root == booksDir &&
               entity is Directory &&
-              zipService.parser.isValidBookDir(entity)) {
-            localIdentities.add(_identity(entity, p.basename(entity.path)));
+              !p.basename(entity.path).startsWith('.')) {
+            if (zipService.parser.isValidBookDir(entity)) {
+              localIdentities.add(_identity(entity, p.basename(entity.path)));
+            }
+            final manifestId = _existingManifestId(entity);
+            if (manifestId != null) localManifestIds.add(manifestId);
           }
         }
       }
@@ -107,6 +112,9 @@ class LocalImportService {
             )
             .toList();
         final manifest = await _verifiedManifest(folder, files);
+        if (manifest != null && !localManifestIds.add(manifest['id'] as String)) {
+          throw const GitSyncException('便携书目 ID 已存在；未覆盖或导入重复书籍');
+        }
         await CatalogService.validateBook(
           folder,
           manifest ?? const {},
@@ -223,7 +231,7 @@ class LocalImportService {
     final declaredChapters = <String>{};
     if (chapters.isEmpty) invalid();
     for (final chapter in chapters) {
-      if (chapter is! String || !_safeManifestPart(chapter) ||
+      if (chapter is! String || !_validChapterId(chapter) ||
           !declaredChapters.add(chapter.toLowerCase()) ||
           !actual.contains('数据/原文/$chapter.json')) invalid();
     }
@@ -248,6 +256,7 @@ class LocalImportService {
               parts[3].endsWith('.json') && _portableEdition(p.basenameWithoutExtension(parts[3]));
     }
     return parts.length == 3 && parts[2].endsWith('.json') &&
+        _validChapterId(p.basenameWithoutExtension(parts[2])) &&
         (parts[1] == '原文' || _portableEdition(parts[1]));
   }
 
@@ -262,6 +271,32 @@ class LocalImportService {
       !RegExp(r'[<>:"/\\|?*%#\x00-\x1f\x7f]').hasMatch(part) &&
       !RegExp(r'^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$',
           caseSensitive: false).hasMatch(part.split('.').first.trimRight());
+
+  bool _validChapterId(String chapter) =>
+      chapter.runes.length <= 128 &&
+      _safeManifestPart(chapter) &&
+      RegExp(r'^[\p{L}\p{N}_-]+$', unicode: true).hasMatch(chapter);
+
+  String? _existingManifestId(Directory book) {
+    // Book IDs belong to the private library only, not downloaded copies
+    // from separate source catalogs. Ignore malformed historical manifests
+    // without changing their contents. Never follow a symlink or large file.
+    final file = File(p.join(book.path, 'manifest.json'));
+    try {
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+          FileSystemEntityType.file ||
+          file.lengthSync() > (1 << 20)) return null;
+      final raw = jsonDecode(file.readAsStringSync());
+      final id = raw is Map ? raw['id'] : null;
+      if (id is String && id != '.' && id != '..' &&
+          RegExp(r'^[A-Za-z0-9_.-]{1,120}$').hasMatch(id)) return id;
+    } on FormatException {
+      return null;
+    } on FileSystemException {
+      return null;
+    }
+    return null;
+  }
 
   String _identity(Directory dir, String name) {
     final saved = zipService.parser

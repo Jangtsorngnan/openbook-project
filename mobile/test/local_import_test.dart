@@ -34,8 +34,11 @@ Map<String, String> fixture(
   };
 }
 
-Map<String, String> portable(String folder) {
-  final entries = fixture(folder);
+Map<String, String> portable(String folder, {String chapter = 'C001', String id = 'portable-test'}) {
+  final entries = {
+    for (final entry in fixture(folder).entries)
+      entry.key.replaceAll('C001.json', '$chapter.json'): entry.value,
+  };
   final files = [
     for (final entry in entries.entries)
       {
@@ -46,9 +49,9 @@ Map<String, String> portable(String folder) {
   ];
   entries['$folder/manifest.json'] = jsonEncode({
     'schema': 1,
-    'id': 'portable-test',
+    'id': id,
     'edition': 'V1',
-    'chapters': ['C001'],
+    'chapters': [chapter],
     'bytes': files.fold<int>(0, (n, f) => n + (f['bytes'] as int)),
     'files': files,
   });
@@ -258,6 +261,42 @@ void main() {
     expect(File(imported.dirPath + '/manifest.json').readAsStringSync(), book[manifestPath]);
     // Existing copy is not overwritten even with an internally consistent package.
     await expectLater(service.importArchive(zip(book), booksDir: storage.booksDir), throwsA(isA<GitSyncException>()));
+  });
+
+  test('portable manifest ID is unique across private folders and batch, not legacy', () async {
+    final original = portable('第一目录');
+    await service.importArchive(zip(original), booksDir: storage.booksDir);
+    final preexisting = (await storage.listBooks()).single;
+    await expectLater(
+      service.importArchive(zip(portable('另一目录')), booksDir: storage.booksDir),
+      throwsA(isA<GitSyncException>()),
+    );
+    await expectLater(
+      service.importArchive(zip({...portable('甲', id: 'batch-id'), ...portable('乙', id: 'batch-id')}),
+          booksDir: storage.booksDir),
+      throwsA(isA<GitSyncException>()),
+    );
+    expect((await storage.listBooks()).single.id, preexisting.id);
+    expect(storage.parser.loadChapter(preexisting, 'C001').blocks.single.translatedText, '译文');
+    // Two genuinely distinct portable books and old no-manifest archives remain valid.
+    await service.importArchive(zip(portable('新书', id: 'distinct-id')), booksDir: storage.booksDir);
+    await service.importArchive(zip(fixture('旧书')), booksDir: storage.booksDir);
+    expect((await storage.listBooks()).map((b) => b.title),
+        unorderedEquals(['第一目录', '新书', '旧书']));
+  });
+
+  test('portable chapter identifiers preserve Unicode but reject dots and excessive length', () async {
+    for (final chapter in ['C.001', List.filled(129, 'a').join()]) {
+      await expectLater(
+        service.importArchive(zip(portable('坏章节', chapter: chapter)), booksDir: storage.booksDir),
+        throwsA(isA<GitSyncException>()),
+      );
+      expect(await storage.listBooks(), isEmpty);
+    }
+    await service.importArchive(zip(portable('Unicode书', chapter: '序章一')), booksDir: storage.booksDir);
+    final book = (await storage.listBooks()).single;
+    expect(book.chapterIds, ['序章一']);
+    expect(storage.parser.loadChapter(book, '序章一').blocks.single.translatedText, '译文');
   });
 
   testWidgets(
