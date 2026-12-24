@@ -1,5 +1,12 @@
 # Done
 
+## 0.2.1-dev.14 · 官方 Git 根索引与单章校订投稿
+
+- Rust、Web、App 统一固定 Git 根索引；有官网时优先可信有效登记（包括明确空配置），无官网或失败时直接获取 Git 根，再回退最后有效登记缓存或内置公版目录。校验 canonical 来源 ID、必需字段、Unicode 长度和时间戳，损坏登记不覆盖有效缓存、旧后端快照不复活已撤回分仓；过时登记只能读缓存目录及已有私人副本，不自动获取新内容。独立私人订阅、已下载书、收藏和进度保留。Web 显示缓存时间，App 显示缓存状态。
+- [官方公版书库 Git 根清单](https://github.com/Jangtsorngnan/openbook-public-library/blob/011eba3080777b41c6f56d0328d8c1c9bf9d3c86/sources.json) 已实际发布并确认可读取，schema 1、revision `2026-12-25.1`、空附加分仓列表；未登记外部来源或改动书稿。真实网站/App 公网访问、外部分仓收录与撤回现场效果仍待验。
+- Git 单章文字修订可通过 `prepare_revision_pr.py` 生成离线审核补丁，严格匹配书号、版本、章段及原底本、Git HEAD、清单哈希和确切来源；拒绝过期/冲突、图片或跨章改动、清空译文、注码异常和影响其他版次回退。仅更新该章译文、单书清单和总目录校验，不改原文、不自动上架或上传；保留人工核对及 Git PR 审核。真实隔离 Git 回归含补丁合入与边界保护；跨章、图片审核及真实投稿链路另列。
+- [PR #26](https://github.com/Jangtsorngnan/openbook-project/pull/26) 精确 `050121f` 的 [Rust Windows/Linux x64/ARM64、Node 27 项、Python Git 投稿回归 11 项、真实 Chromium 320/390/1440](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51637518716)、[Flutter 分析及 79 项测试、Android APK、iOS 无签名归档](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51637518758) 六项与 [独立 Linux release 性能基准](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51637518720) 均通过，已合主仓。跨仓全局检索、Gitee 镜像、真实公益部署、设备/物理目录和公网环境尚待验；未修改 README 或截图。
+
 ## 0.2.1-dev.13 · 分仓分类、检索复用与投稿回归
 
 - 公共索引登记官方/社区分仓，支持分类分组、说明、启用状态及来源选择，复用同一目录和单书清单。管理入口仅公共书架登录管理员可见；暂停/恢复不删除外部分仓、本地副本、个人订阅或收藏进度，停用来源从公开登记列表隐藏。来源 ID 按 canonical URL 校验，镜像传输不改变身份；官方默认及自定义来源隔离。
