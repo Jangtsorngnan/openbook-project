@@ -28,6 +28,8 @@ void main() {
           ('traversal', '../private.svg'),
           ('unsafe', '数据/资源/封面.svg'),
           ('large', '数据/资源/封面.svg'),
+          ('huge', '数据/资源/封面.svg'),
+          ('cycle', '数据/资源/封面.svg'),
         ])
           {
             'id': entry.$1,
@@ -53,8 +55,18 @@ void main() {
         );
       if (request.url.path.contains('/large/'))
         return http.Response('x' * (257 * 1024), 200);
+      if (request.url.path.contains('/huge/'))
+        return http.Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="800000" height="110" viewBox="0 0 80 110"><rect/></svg>',
+          200,
+        );
+      if (request.url.path.contains('/cycle/'))
+        return http.Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="110" viewBox="0 0 80 110"><defs><pattern id="x"><rect fill="url(#x)"/></pattern></defs><rect fill="url(#x)"/></svg>',
+          200,
+        );
       return http.Response(
-        '<svg xmlns="http://www.w3.org/2000/svg"><rect width="80" height="110" fill="#345678"/></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="110" viewBox="0 0 80 110"><defs><pattern id="linen"><rect width="2" height="2" fill="#345678"/></pattern></defs><rect width="80" height="110" fill="url(#linen)"/></svg>',
         200,
       );
     });
@@ -71,7 +83,9 @@ void main() {
     expect(await service.loadCover(entries[2]), isNull);
     expect(await service.loadCover(entries[3]), isNull);
     expect(await service.loadCover(entries[4]), isNull);
-    expect(seen.length, 4);
+    expect(await service.loadCover(entries[5]), isNull);
+    expect(await service.loadCover(entries[6]), isNull);
+    expect(seen.length, 6);
     expect(
       seen.every(
         (uri) =>

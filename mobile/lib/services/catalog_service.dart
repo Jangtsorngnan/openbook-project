@@ -372,7 +372,38 @@ class CatalogService {
     ).hasMatch(source))
       return false;
     final document = XmlDocument.parse(source);
-    if (document.rootElement.name.local != 'svg') return false;
+    final root = document.rootElement;
+    if (root.name.local != 'svg') return false;
+    final width = double.tryParse(root.getAttribute('width') ?? '');
+    final height = double.tryParse(root.getAttribute('height') ?? '');
+    final viewBox = (root.getAttribute('viewBox') ?? '')
+        .trim()
+        .split(RegExp(r'[ ,]+'))
+        .map(double.tryParse)
+        .toList();
+    if (width == null ||
+        height == null ||
+        !width.isFinite ||
+        !height.isFinite ||
+        width <= 0 ||
+        height <= 0 ||
+        width > 2048 ||
+        height > 2048 ||
+        viewBox.length != 4 ||
+        viewBox.any(
+          (value) => value == null || !value.isFinite || value.abs() > 4096,
+        ) ||
+        viewBox[2]! <= 0 ||
+        viewBox[3]! <= 0)
+      return false;
+    const resources = {
+      'pattern',
+      'linearGradient',
+      'radialGradient',
+      'clipPath',
+    };
+    final ids = <String, XmlElement>{};
+    final references = <String>{};
     const tags = {
       'svg',
       'g',
@@ -398,7 +429,27 @@ class CatalogService {
     ];
     if (nodes.length > 2000) return false;
     for (final node in nodes) {
-      if (!tags.contains(node.name.local)) return false;
+      if (!tags.contains(node.name.local) ||
+          (node != root && node.name.local == 'svg'))
+        return false;
+      var depth = 0;
+      var inResource =
+          resources.contains(node.name.local) || node.name.local == 'defs';
+      for (
+        XmlNode? parent = node.parent;
+        parent is XmlElement;
+        parent = parent.parent
+      ) {
+        if (++depth > 24) return false;
+        if (resources.contains(parent.name.local) ||
+            parent.name.local == 'defs')
+          inResource = true;
+      }
+      final id = node.getAttribute('id');
+      if (id != null) {
+        if (ids.containsKey(id)) return false;
+        ids[id] = node;
+      }
       for (final attr in node.attributes) {
         final key = attr.name.qualified.toLowerCase(), value = attr.value;
         if (key.startsWith('xmlns')) {
@@ -416,12 +467,19 @@ class CatalogService {
           caseSensitive: false,
         ).hasMatch(value))
           return false;
-        if (value.toLowerCase().contains('url(') &&
-            !RegExp(r'^url\(#[A-Za-z0-9_.-]+\)$').hasMatch(value))
-          return false;
+        if (value.toLowerCase().contains('url(')) {
+          // Resource definitions cannot refer to any other definition; this
+          // rules out recursive patterns/gradients while allowing ordinary art.
+          final reference = RegExp(r'^url\(#([A-Za-z0-9_.-]+)\)$')
+              .firstMatch(value);
+          if (inResource || reference == null) return false;
+          references.add(reference.group(1)!);
+        }
       }
     }
-    return true;
+    return references.every(
+      (id) => ids.containsKey(id) && resources.contains(ids[id]!.name.local),
+    );
   }
 
   static bool needsUpdate(Directory dir, CatalogBook book) {
