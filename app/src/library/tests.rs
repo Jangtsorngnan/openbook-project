@@ -549,3 +549,98 @@ async fn federated_registry_pause_keeps_private_copy_and_only_builtin_proxy() {
     fixture_task.abort();
     server_task.abort();
 }
+
+fn root_fixture(status: &str) -> Value {
+    let source = Source::new("登记 A","https://library.example/A/catalog.json",SourceKind::Community).unwrap();
+    json!({"schema":1,"revision":"fixture-1","sources":[{
+        "id":source.id,"name":source.name,"url":source.url,"kind":"community",
+        "status":status,"category":"测试","description":"合成来源"
+    }]})
+}
+
+#[tokio::test]
+async fn fixed_root_fallback_stale_and_explicit_subscription() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = Arc::new(Remote::default());
+    remote.publish("A","合成",false);
+    let root_path = "/jangtsorngnan/openbook-public-library/main/sources.json";
+    remote.content.lock().unwrap().insert(root_path.into(),serde_json::to_vec(&root_fixture("active")).unwrap());
+    let (fixture, server) = start(Router::new().fallback(fixture_file).with_state(remote.clone())).await;
+    let mut state = AppState::from_config(AppConfig {
+        app_root:root.path().into(),web_dir:root.path().into(),data_dir:root.path().join("data"),
+        books_dir:root.path().join("site"),workspace:None,direct:false,embedder:None,vector_readonly:true,
+    });
+    let mut lib=Library::new(&state.data_dir);
+    lib.fixture=Some(fixture);
+    Arc::get_mut(&mut state).unwrap().library=Some(lib);
+    let (base, app)=start(build_router(state.clone())).await;
+    let api=Api{base,client:reqwest::Client::builder().no_proxy().build().unwrap()};
+    let library=state.library.as_ref().unwrap();
+    let id=root_fixture("active")["sources"][0]["id"].as_str().unwrap().to_owned();
+
+    let response=api.client.get(api.base.join("/api/public-sources").unwrap()).send().await.unwrap();
+    assert_eq!(response.headers()["x-openbook-registry"],"git");
+    assert!(response.headers()["x-openbook-registry-time"].to_str().unwrap().parse::<u64>().is_ok());
+    let rows:Value=response.json().await.unwrap();
+    assert_eq!(rows.as_array().unwrap().len(),2);
+    assert_eq!(remote.seen(),[root_path]);
+    assert_eq!(api.get("/api/libraries").await["sources"].as_array().unwrap().len(),2);
+    assert!(remote.seen().is_empty());
+    let catalog=format!("/api/libraries/{id}/catalog");
+    api.post(&catalog,Value::Null,StatusCode::OK).await;
+    assert_eq!(remote.seen(),["/A/catalog.json"]);
+
+    // Expired offline cache permits directory display only; downloading and
+    // remote previews are blocked. A failed root fetch is negatively cached.
+    atomic_write_json(&library.root_cache_path(),&PublicRootCache{fetched_at:now_ms()-ROOT_TTL_MS-1,root:root_fixture("active")}).unwrap();
+    root_attempts().lock().unwrap().remove(&library.root);
+    remote.content.lock().unwrap().remove(root_path);
+    let response=api.client.get(api.base.join("/api/public-sources").unwrap()).send().await.unwrap();
+    assert_eq!(response.headers()["x-openbook-registry"],"cache");
+    assert_eq!(remote.seen(),[root_path]);
+    let list=api.get("/api/libraries").await;
+    assert_eq!(list["sources"][1]["stale"],true);
+    let cached=api.get(&catalog).await;
+    assert_eq!(cached["books"][0]["available"],false);
+    assert_eq!(cached["books"][0]["stale"],true);
+    api.post(&catalog,Value::Null,StatusCode::CONFLICT).await;
+    assert!(remote.seen().is_empty());
+    let restarted=Library::new(&state.data_dir);
+    assert_eq!(restarted.public_registration().unwrap().1,"cache");
+    api.post("/api/libraries",json!({"name":"自己的订阅","url":"https://library.example/A/catalog.json"}),StatusCode::OK).await;
+    assert_eq!(api.get("/api/libraries").await["sources"][1]["kind"],"custom");
+    api.post(&catalog,Value::Null,StatusCode::OK).await;
+    assert_eq!(remote.seen(),["/A/catalog.json"]);
+
+    // Explicit empty maintainer configuration is authoritative, even with an
+    // existing cache. Removing it permits fixed-root refresh again.
+    atomic_write_json(&library.configured_path(),&json!([])).unwrap();
+    let response=api.client.get(api.base.join("/api/public-sources").unwrap()).send().await.unwrap();
+    assert_eq!(response.headers()["x-openbook-registry"],"configured");
+    assert_eq!(response.json::<Value>().await.unwrap().as_array().unwrap().len(),1);
+    assert!(remote.seen().is_empty());
+    fs::remove_file(library.configured_path()).unwrap();
+    root_attempts().lock().unwrap().remove(&library.root);
+    remote.content.lock().unwrap().insert(root_path.into(),serde_json::to_vec(&root_fixture("disabled")).unwrap());
+    let response=api.client.get(api.base.join("/api/public-sources").unwrap()).send().await.unwrap();
+    assert_eq!(response.headers()["x-openbook-registry"],"git");
+    assert_eq!(response.json::<Value>().await.unwrap().as_array().unwrap().len(),1);
+    let active=api.get("/api/libraries").await;
+    assert_eq!(active["sources"][1]["kind"],"custom");
+    assert_eq!(remote.seen(),[root_path]);
+    assert_eq!(library.root_cache().unwrap().root["sources"][0]["status"],"disabled");
+
+    let mut malformed=root_fixture("active");
+    malformed["sources"][0]["id"]=json!("wrong-id");
+    assert!(parse_root(&malformed).is_err());
+    let mut duplicate=root_fixture("active");
+    let row=duplicate["sources"][0].clone();
+    duplicate["sources"].as_array_mut().unwrap().push(row);
+    assert!(parse_root(&duplicate).is_err());
+    let mut overwrite=root_fixture("active");
+    let builtin=Source::builtin().unwrap();
+    overwrite["sources"][0]["id"]=json!(builtin.id);
+    overwrite["sources"][0]["url"]=json!(builtin.url);
+    assert!(parse_root(&overwrite).is_err());
+    app.abort();server.abort();
+}
