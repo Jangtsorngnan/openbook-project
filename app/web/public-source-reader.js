@@ -11,11 +11,12 @@ const safePart=p=>typeof p==='string'&&p.length>0&&enc.encode(p).length<=180&&!p
 const safePath=p=>typeof p==='string'&&enc.encode(p).length<=600&&p.split('/').length<=12&&p.split('/').every(safePart);
 const here=(base,path)=>{valid(safePath(path));return new URL(path.split('/').map(encodeURIComponent).join('/'),base).href};
 const json=b=>JSON.parse(utf8.decode(b));
-async function read(url,limit,expected){
-  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),30000);
+async function read(url,limit,expected,options={}){
+  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),options.timeout??30000);
   try{
     const response=await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:controller.signal});
     valid(response.ok,'书库暂时不可用，请换源或重试');
+    options.headers?.(response.headers);
     valid(Number(response.headers.get('content-length')||0)<=limit,'书库文件过大');
     const reader=response.body.getReader(), chunks=[];let length=0;
     while(true){const {value,done}=await reader.read();if(done)break;length+=value.length;
@@ -114,10 +115,15 @@ async function openBook(source,b,summary,local){
   return {info,chapter:(c,e)=>{const k=JSON.stringify([c,e]);if(!chapters.has(k))chapters.set(k,chapter(c,e).catch(x=>{chapters.delete(k);throw x}));return chapters.get(k)},close(){for(const u of images.values())URL.revokeObjectURL(u)}};
 }
 const officialUrl='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json';
+const officialRegistryUrl='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/sources.json';
+const registryCacheKey='obl.publicRegistry.v1',registryLimit=64*1024,registryMax=31;
 async function defaultSource(){
   return {id:await sha(enc.encode(officialUrl)),name:'公版书库',url:officialUrl,kind:'official'};
 }
 async function sourceRead(source,path,limit,expected,validateBytes){
+  // A stale registration is useful for browsing its previously validated
+  // catalog, not for initiating new remote traffic from an unverified source.
+  valid(!source.stale||source.url===officialUrl,'登记目录离线，仅显示已缓存书目和已下载副本；重新联网或主动私人订阅后再获取');
   const direct=path==='catalog.json'?source.url:here(source.url,path);
   if(source.kind==='official'&&source.url===officialUrl&&source.transport_url){
     const proxy=new URL(source.transport_url,location.origin);
@@ -143,15 +149,104 @@ function validSource(s){
   try{const u=new URL(s.url);return (s.status===undefined||s.status==='active')&&digestPattern.test(s.id)&&['community','official','custom'].includes(s.kind)&&u.protocol==='https:'&&!u.username&&!u.password&&!u.search&&!u.hash&&u.pathname.endsWith('/catalog.json')}
   catch{return false}
 }
-async function sourceRegistry(local){
-  const fallback=await defaultSource();let results=[];
+// The Git index is a small, fixed-origin list of additional approved sources,
+// never a list of books or arbitrary transport proxies. Keep the legacy site
+// array API readable, but strictly validate the new versioned root contract.
+function boundedText(v,limit,required=false){
+  return typeof v==='string'&&[...v].length<=limit&&!/[\u0000-\u001f\u007f]/u.test(v)&&(!required||v.trim().length>0);
+}
+function canonicalRegistryUrl(raw){
   try{
-    results=json(await read('/api/public-sources',64*1024));valid(Array.isArray(results));
-    const verified=await Promise.all(results.filter(validSource).map(async s=>s.id===await sha(enc.encode(s.url))?s:null));
-    results=verified.filter(Boolean);
-  }catch{results=[];}
-  if(!results.some(s=>s.id===fallback.id))results.unshift(fallback);
-  if(local)for(const s of await local.subscriptions())if(validSource(s)&&s.id===await sha(enc.encode(s.url))&&!results.some(x=>x.id===s.id))results.push(s);
+    if(typeof raw!=='string'||raw.length>1024||raw.includes('\\'))return false;
+    const u=new URL(raw);
+    if(u.href!==raw||u.protocol!=='https:'||u.username||u.password||u.search||u.hash||!u.pathname.endsWith('/catalog.json'))return false;
+    if(u.hostname==='raw.githubusercontent.com'){
+      const parts=u.pathname.split('/');
+      if(parts.length>=5&&(parts[1]!==parts[1].toLowerCase()||parts[2]!==parts[2].toLowerCase()))return false;
+    }
+    return true;
+  }catch{return false;}
+}
+async function verifiedRegistryRows(rows,{root=false}={}){
+  const builtin=await defaultSource();
+  valid(Array.isArray(rows)&&rows.length<=(root?registryMax:registryMax+1),'登记来源数量无效');
+  const ids=new Set(),out=[];
+  for(const s of rows){
+    valid(plain(s)&&['official','community'].includes(s.kind)&&digestPattern.test(s.id)&&!ids.has(s.id)
+      &&boundedText(s.name,120,true)&&enc.encode(s.name.trim()).length<=120&&typeof s.url==='string'&&s.url.length<=1024
+      &&(s.category===undefined||boundedText(s.category,40))&&(s.description===undefined||boundedText(s.description,160))
+      &&(root?(['active','disabled'].includes(s.status)&&canonicalRegistryUrl(s.url)):(s.status===undefined||['active','disabled'].includes(s.status))&&validSource({...s,status:'active'}))
+      &&s.id===await sha(enc.encode(s.url)),'登记来源格式或身份无效');
+    ids.add(s.id);
+    valid(!root||s.id!==builtin.id,'根索引不可覆盖内置公版书库');
+    if(s.status==='disabled')continue;
+    const item={id:s.id,name:s.name,url:s.url,kind:s.kind,category:s.category||'',description:s.description||'',status:'active'};
+    if(!root&&s.id===builtin.id&&s.transport_url==='/api/public-library/catalog.json')item.transport_url=s.transport_url;
+    out.push(item);
+  }
+  return out;
+}
+async function gitRegistry(){
+  const data=json(await read(officialRegistryUrl,registryLimit,undefined,{timeout:6000}));
+  valid(plain(data)&&data.schema===1&&boundedText(data.revision,120,true)&&safePart(data.revision),'登记根索引版本无效');
+  return verifiedRegistryRows(data.sources,{root:true});
+}
+function keepRegistry(entries,at=Date.now()){
+  try{localStorage.setItem(registryCacheKey,JSON.stringify({schema:1,at,entries}))}catch{}
+}
+async function cachedRegistry(){
+  try{
+    const raw=localStorage.getItem(registryCacheKey);
+    valid(typeof raw==='string'&&enc.encode(raw).length<=registryLimit+1024);
+    const value=JSON.parse(raw);
+    valid(value?.schema===1&&Number.isSafeInteger(value.at)&&value.at>0&&value.at<=Date.now());
+    return {entries:await verifiedRegistryRows(value.entries),at:value.at};
+  }catch{return null}
+}
+async function sourceRegistry(local){
+  const fallback=await defaultSource();let results=null,serverCache=null;
+  try{
+    let origin='',cacheTime='';
+    const rows=json(await read('/api/public-sources',registryLimit,undefined,{timeout:10000,headers:h=>{
+      origin=h.get('X-OpenBook-Registry')||'';cacheTime=h.get('X-OpenBook-Registry-Time')||'';
+    }}));
+    let entries;
+    if(!origin){
+      // Older servers supplied an unmarked array. Preserve its established
+      // per-row tolerance while the new authoritative response is strict.
+      valid(Array.isArray(rows)&&rows.length<=registryMax+1);
+      entries=[];const seen=new Set();
+      for(const row of rows)try{for(const s of await verifiedRegistryRows([row]))if(!seen.has(s.id)){entries.push(s);seen.add(s.id)}}catch{}
+    }else entries=await verifiedRegistryRows(rows);
+    if(origin==='configured'||origin==='git'||(!origin&&entries.length)){
+      results=entries;keepRegistry(entries);
+    }else if(origin==='cache'){
+      const at=Number(cacheTime);
+      if(Number.isSafeInteger(at)&&at>0&&at<=Date.now())serverCache={entries,at};
+    }
+    // 'builtin' means there is no authoritative configured/Git registration.
+    // Unknown headers and empty/unparseable legacy responses are not authority.
+  }catch{/* The site may be absent, malformed or unreachable. */}
+  if(results===null){
+    try{results=await gitRegistry();keepRegistry(results)}
+    catch{
+      const saved=await cachedRegistry();
+      const cache=serverCache&&(!saved||serverCache.at>=saved.at)?serverCache:saved;
+      if(cache===serverCache&&cache)keepRegistry(cache.entries,cache.at);
+      results=cache?cache.entries.map(s=>({...s,stale:true,cacheAt:cache.at})):[];
+    }
+  }
+  const found=results.find(s=>s.id===fallback.id);
+  if(found){
+    // Even when a stale optional index is used, the builtin is always usable.
+    Object.assign(found,fallback,{stale:false});
+  }else results.unshift(fallback);
+  if(local)for(const s of await local.subscriptions()){
+    if(!validSource(s)||s.id!==await sha(enc.encode(s.url)))continue;
+    const index=results.findIndex(x=>x.id===s.id);
+    if(index<0)results.push(s);
+    else if(results[index].stale&&s.kind==='custom')results[index]=s;
+  }
   return results;
 }
 const rewriteKey=(key,aliases)=>{
@@ -220,8 +315,9 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
       const groupName=labels[s.kind]+(category?' · '+category:'');
       let group=groups.get(groupName);
       if(!group){group=document.createElement('optgroup');group.label=groupName;groups.set(groupName,group);select.append(group);}
-      const o=document.createElement('option');o.value=s.id;o.textContent=s.name;
-      if(typeof s.description==='string')o.title=s.description.slice(0,160);
+      const o=document.createElement('option');o.value=s.id;o.textContent=s.name+(s.stale?'（缓存）':'');
+      const cacheLabel=s.stale?' · 登记缓存 '+new Date(s.cacheAt).toLocaleDateString():'';
+      o.title=(typeof s.description==='string'?s.description.slice(0,160):'')+cacheLabel;
       group.append(o);sourceCount++;
       if(s.id===chosen||(!chosen&&(!source||s.id===fallback.id)))source=s;
     }catch{/* Invalid entries do not hide the reader. */}
@@ -231,7 +327,7 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
   if(!source)error=Error('来源已撤回，请选择其他来源');
   else {
     select.value=source.id;
-    select.title=typeof source.description==='string'?source.description.slice(0,160):'';
+    select.title=(typeof source.description==='string'?source.description.slice(0,160):'')+(source.stale?' · 登记缓存 '+new Date(source.cacheAt).toLocaleDateString():'');
     try{books=await catalog(source)}catch(e){error=e;}
   }
   const aliases=new Map();
