@@ -17,8 +17,8 @@ from urllib.parse import urlsplit, unquote
 from source_fixture import build_sources, encode, digest, SHARED, OTHER
 
 APP = Path(__file__).resolve().parents[1]
-OFFICIAL = 'https://raw.githubusercontent.com/Jangtsorngnan/openbook-public-library/main/catalog.json'
-PREFIX = '/Jangtsorngnan/openbook-public-library/main/'
+OFFICIAL = 'https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json'
+PREFIX = '/jangtsorngnan/openbook-public-library/main/'
 OFFICIAL_ID = digest(OFFICIAL.encode())
 PRIVATE_SENTINEL = '服务器私书_不得对访客呈现'
 PRIVATE_ID = 'server-private-sentinel'
@@ -56,12 +56,12 @@ class Fixture:
                     if not owner.registry_ok:
                         return self.reply(503, b'{}')
                     return self.reply(200, encode([dict(id=OFFICIAL_ID, url=OFFICIAL,
-                        kind='official', name='官方书库', transport='/api/public-library/catalog.json')]))
+                        kind='official', name='官方书库', transport_url='/api/public-library/catalog.json')]))
                 if path == '/api/books':
                     # A genuine remote-mode API exposes public metadata only; sentinels
                     # in inappropriate response fields must never enter browser-local storage.
                     return self.reply(200, encode(dict(admin=False, direct_view=True,
-                        library_downloads=False, books=[], private_workspace=[dict(
+                        library_downloads=False, personal_local=False, books=[], private_workspace=[dict(
                         id=PRIVATE_ID,title=PRIVATE_SENTINEL,local=True,public=False)])))
                 if path.startswith('/api/public-library/'):
                     data = owner.book_data(path.removeprefix('/api/public-library/'))
@@ -95,7 +95,7 @@ class Fixture:
             route.fulfill(status=200 if self.direct_ok and data is not None else 503,
                           headers={'Content-Type':'application/json','Access-Control-Allow-Origin':'*'},
                           body=data if self.direct_ok and data is not None else b'{}')
-        page.route('https://raw.githubusercontent.com/Jangtsorngnan/openbook-public-library/main/**',dispatch)
+        page.route('https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/**',dispatch)
 
 
 def assert_fixture():
@@ -164,6 +164,8 @@ def check(browser):
         f.direct_ok=False;reset_requests();open_catalog()
         private.click();assert_navigation()
         expect(page.locator('.card:visible').filter(has_text=PRIVATE_SENTINEL)).to_have_count(0)
+        more=page.locator('#advancedSearch')
+        if not more.evaluate('d=>d.open'): more.locator('summary').click()
         expect(page.locator('#sourcesButton')).to_be_visible()
         assert not f.private_writes
         assert not any(PRIVATE_ID in p for p in f.server_log)
