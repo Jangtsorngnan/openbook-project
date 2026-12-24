@@ -329,19 +329,9 @@ class _ReaderScreenState extends State<ReaderScreen>
     try {
       final store = _draftStore;
       _textDrafts = store.list();
-      _draftConflictCount = _textDrafts
-          .where(
-            (d) =>
-                d.chapter == _chapterId &&
-                store.conflict(
-                  d,
-                  _baseChapter.blocks
-                      .where((block) => block.id == d.id)
-                      .firstOrNull,
-                ),
-          )
-          .length;
-      _chapter = store.overlay(_baseChapter, _textDrafts);
+      final inspection = store.inspectChapter(_baseChapter, _textDrafts);
+      _draftConflictCount = inspection.conflicts;
+      _chapter = inspection.chapter;
     } catch (_) {
       _textDrafts = [];
       _draftLoadError = '个人改稿不可读取，保留原译';

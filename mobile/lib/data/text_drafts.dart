@@ -84,8 +84,11 @@ class TextDraftStore {
     return data.cast<String, dynamic>();
   }
 
-  String? baseText(String chapter, String id) {
-    final value = _translations(chapter)[id];
+  String? baseText(String chapter, String id) =>
+      _exactText(_translations(chapter), id);
+
+  String? _exactText(Map<String, dynamic> translations, String id) {
+    final value = translations[id];
     // Web revisions/2 compares the exact stored string, not an object or
     // inherited edition. Non-standard rows remain read-only.
     return value is String && value.trim().isNotEmpty ? value : null;
@@ -110,6 +113,10 @@ class TextDraftStore {
       if (data is! Map) throw const FormatException('个人改稿格式无效');
       final draft = TextDraft.fromJson(data);
       if (_file(draft.chapter, draft.id).path != entity.path ||
+          draft.chapter.length > 128 ||
+          !RegExp(r'^[\w-]+$').hasMatch(draft.chapter) ||
+          draft.id.isEmpty ||
+          draft.id.length > 256 ||
           draft.previous.length > 100000 ||
           draft.text.length > 100000) {
         throw const FormatException('个人改稿标识无效');
@@ -124,11 +131,14 @@ class TextDraftStore {
   }
 
   bool conflict(TextDraft draft, TextBlock? block) =>
+      _conflict(draft, block, baseText(draft.chapter, draft.id));
+
+  bool _conflict(TextDraft draft, TextBlock? block, String? previous) =>
       block == null ||
       block.kind == BlockKind.figure ||
       block.kind == BlockKind.gap ||
       block.sourceText != draft.source ||
-      baseText(draft.chapter, draft.id) != draft.previous;
+      previous != draft.previous;
 
   void save(
     String chapter,
@@ -160,7 +170,8 @@ class TextDraftStore {
         .where((d) => d.chapter == chapter && d.id == block.id)
         .firstOrNull;
     if (actual?.text != existing?.text ||
-        actual?.previous != existing?.previous) {
+        actual?.previous != existing?.previous ||
+        actual?.source != existing?.source) {
       throw StateError('个人改稿已更新，请重新打开');
     }
     if (text == previous) {
@@ -196,37 +207,65 @@ class TextDraftStore {
         .where((d) => d.chapter == chapter && d.id == block)
         .firstOrNull;
     if (current?.text != expected?.text ||
-        current?.previous != expected?.previous) {
+        current?.previous != expected?.previous ||
+        current?.source != expected?.source) {
       throw StateError('个人改稿已更新，请重新打开');
     }
     final file = _file(chapter, block);
     if (file.existsSync()) file.deleteSync();
   }
 
-  ChapterData overlay(ChapterData base, List<TextDraft> drafts) {
+  ChapterData overlay(ChapterData base, List<TextDraft> drafts) =>
+      inspectChapter(base, drafts).chapter;
+
+  /// Load the exact edition map once, share the same decision for conflict
+  /// count and rendering, and never apply an invalid or missing paragraph.
+  ({ChapterData chapter, int conflicts}) inspectChapter(
+    ChapterData base,
+    List<TextDraft> drafts,
+  ) {
     final pending = {
       for (final d in drafts.where((d) => d.chapter == base.id)) d.id: d,
     };
-    return ChapterData(
-      id: base.id,
-      title: base.title,
-      order: base.order,
-      edition: base.edition,
-      bookDirPath: base.bookDirPath,
-      blocks: base.blocks.map((block) {
-        final d = pending[block.id];
-        if (d == null || conflict(d, block)) return block;
-        return TextBlock(
-          id: block.id,
-          kind: block.kind,
-          level: block.level,
-          sourceText: block.sourceText,
-          translatedText: d.text,
-          asset: block.asset,
-          caption: block.caption,
-          listItems: block.listItems,
-        );
-      }).toList(),
+    if (pending.isEmpty) return (chapter: base, conflicts: 0);
+    final translations = _translations(base.id);
+    final blocks = {for (final block in base.blocks) block.id: block};
+    final valid = <String, TextDraft>{};
+    int conflicts = 0;
+    for (final draft in pending.values) {
+      if (_conflict(
+        draft,
+        blocks[draft.id],
+        _exactText(translations, draft.id),
+      )) {
+        conflicts++;
+      } else {
+        valid[draft.id] = draft;
+      }
+    }
+    return (
+      chapter: ChapterData(
+        id: base.id,
+        title: base.title,
+        order: base.order,
+        edition: base.edition,
+        bookDirPath: base.bookDirPath,
+        blocks: base.blocks.map((block) {
+          final d = valid[block.id];
+          if (d == null) return block;
+          return TextBlock(
+            id: block.id,
+            kind: block.kind,
+            level: block.level,
+            sourceText: block.sourceText,
+            translatedText: d.text,
+            asset: block.asset,
+            caption: block.caption,
+            listItems: block.listItems,
+          );
+        }).toList(),
+      ),
+      conflicts: conflicts,
     );
   }
 
@@ -240,19 +279,29 @@ class TextDraftStore {
     final drafts = list();
     if (drafts.isEmpty) throw StateError('没有个人改稿');
     if (drafts.length > 10000) throw StateError('改稿条目过多');
-    final chapters = <String, ChapterData>{};
+    final chapters = <String, List<TextDraft>>{};
     for (final draft in drafts) {
-      final chapter = chapters.putIfAbsent(
-        draft.chapter,
-        () => const OpenBookParser().loadChapter(
-          book,
-          draft.chapter,
-          edition: edition,
-        ),
+      (chapters[draft.chapter] ??= []).add(draft);
+    }
+    for (final entry in chapters.entries) {
+      if (!book.chapterIds.contains(entry.key)) {
+        throw StateError('改稿章节已不存在：${entry.key}');
+      }
+      final chapter = const OpenBookParser().loadChapter(
+        book,
+        entry.key,
+        edition: edition,
       );
-      final block = chapter.blocks.where((b) => b.id == draft.id).firstOrNull;
-      if (conflict(draft, block)) {
-        throw StateError('改稿底本已变化：${draft.chapter}/${draft.id}，请先处理冲突');
+      final blocks = {for (final block in chapter.blocks) block.id: block};
+      final translations = _translations(entry.key);
+      for (final draft in entry.value) {
+        if (_conflict(
+          draft,
+          blocks[draft.id],
+          _exactText(translations, draft.id),
+        )) {
+          throw StateError('改稿底本已变化：${draft.chapter}/${draft.id}，请先处理冲突');
+        }
       }
     }
     final result = const JsonEncoder.withIndent('  ').convert({

@@ -138,6 +138,59 @@ void main() {
     expect(hashes(), updated);
   });
 
+  test(
+    'One chapter with many drafts shares overlay and conflict validation',
+    () {
+      final root = Directory.systemTemp.createTempSync('draft-multi-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final dir = Directory(p.join(root.path, 'books', 'multi'));
+      seed(dir);
+      final source = [
+        for (var i = 0; i < 24; i++)
+          {'id': 'p$i', 'kind': 'paragraph', 'text': 'original $i'},
+      ];
+      final translated = {for (var i = 0; i < 24; i++) 'p$i': '译$i'};
+      writeJson(dir, '数据/原文/C001.json', source);
+      writeJson(dir, '数据/V1/C001.json', translated);
+      const parser = OpenBookParser();
+      final book = parser.parseBookSummary(dir)!;
+      final store = TextDraftStore(
+        Directory(p.join(root.path, 'state')),
+        book,
+        'V1',
+      );
+      final base = parser.loadChapter(book, chapterId, edition: 'V1');
+      for (var i = 0; i < 24; i++) {
+        store.save(chapterId, base.blocks[i], '改$i');
+      }
+      final drafts = store.list();
+      final result = store.inspectChapter(base, drafts);
+      expect(result.conflicts, 0);
+      expect(result.chapter.blocks.map((b) => b.translatedText), [
+        for (var i = 0; i < 24; i++) '改$i',
+      ]);
+      expect(
+        (jsonDecode(
+                  store.exportBundle(stationId: 'test', confirmed: true),
+                )['changes']
+                as List)
+            .length,
+        24,
+      );
+      translated['p2'] = '底本更新';
+      writeJson(dir, '数据/V1/C001.json', translated);
+      final changed = parser.loadChapter(book, chapterId, edition: 'V1');
+      final conflicted = store.inspectChapter(changed, drafts);
+      expect(conflicted.conflicts, 1);
+      expect(conflicted.chapter.blocks[2].translatedText, '底本更新');
+      expect(conflicted.chapter.blocks[3].translatedText, '改3');
+      expect(
+        () => store.exportBundle(stationId: 'test', confirmed: true),
+        throwsStateError,
+      );
+    },
+  );
+
   testWidgets(
     'Reader starts locked; unlock, long press, save, reopen and restore',
     (tester) async {
