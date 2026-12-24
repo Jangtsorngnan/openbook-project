@@ -179,7 +179,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     let manifest;
     if(mh){const f=await mh.getFile();fail(f.size<=MiB);manifest=new Uint8Array(await f.arrayBuffer());}
     // Incomplete app-generated write folders are never treated as raw books.
-    if(handle.name?.startsWith('openbook-')&&!manifest)return null;
+    if(/^openbook-[A-Za-z0-9_.-]{1,48}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(handle.name||'')&&!manifest)return null;
     return {name:handle.name,files,manifest};
   }
   async function matchingInstalled(g){
@@ -207,9 +207,9 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     }
     const direct=await getChild(directory,'数据');
     if(direct)await ingest(directory,direct);
-    else for await(const [name,handle] of directory.entries()){
+    for await(const [name,handle] of directory.entries()){
       fail(++visited<=1000,'文件夹项目太多；请选择更具体的书库目录');
-      if(handle.kind!=='directory'||!part(name))continue;
+      if(handle.kind!=='directory'||name==='数据'||!part(name))continue;
       const data=await getChild(handle,'数据');if(data)await ingest(handle,data);
     }
     return {ids:[...new Set(results)],skipped};
