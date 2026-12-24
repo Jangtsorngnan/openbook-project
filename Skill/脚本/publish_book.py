@@ -2,7 +2,7 @@
 import argparse
 import json
 import shutil
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
 from book_layout import version_dir, normalize_language, edition_language
@@ -69,7 +69,7 @@ def export(book, edition, out):
                     raise ValueError(f"{path.name} {b['id']} 请先将原文确定为 text")
                 for key in b.keys() - BLOCK_FIELDS:
                     b.pop(key, None)
-                if isinstance(b.get("location"), str) and Path(b["location"]).anchor:
+                if isinstance(b.get("location"), str) and (Path(b["location"]).anchor or PureWindowsPath(b["location"]).anchor):
                     b.pop("location")
             if isinstance(record, dict):
                 record = {k: record[k] for k in ("code", "title", "order", "part", "volume", "section", "page_range", "blocks") if k in record}

@@ -10,6 +10,8 @@
 
 源于我的外文阅读经验。我设计了翻译 Skill，借助 AI Agent 与 ChatGPT 实现：打开即可读，随时对照原文、校订译文。
 
+程序与 Git 书库独立；官网只是阅读和协作入口，不是使用或贡献的前提。
+
 <p align="center"><img src="docs/screenshots/bookshelf.png" width="80%" alt="真实公版书架，封面、书名、作者与原译语言"></p>
 <details>
 <summary>更多展示</summary>
@@ -27,7 +29,7 @@
 
 [公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [进度](TODO.md)
 
-当前开发版：0.2.1-dev.4 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
+当前开发版：0.2.1-dev.5 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
 
 项目许可：[MITNC-1.0](LICENSE)。
 

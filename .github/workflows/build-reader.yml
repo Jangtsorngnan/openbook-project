@@ -70,6 +70,7 @@ jobs:
           python app/tests/startup.py --rust-bin "${{ matrix.binary }}"
           python app/tests/contract.py --rust-bin "${{ matrix.binary }}" --direct --auth-offline
           python app/tests/transaction_parity.py --rust-bin "${{ matrix.binary }}"
+          OPENBOOK_RUST_BIN="${{ matrix.binary }}" python -B 'Skill/脚本/测试/book_pr.py' -v
       - name: Package and smoke-test the bundled reader
         env:
           PYTHONUTF8: "1"
