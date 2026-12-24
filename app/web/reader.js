@@ -44,10 +44,9 @@ const BookLanguages=(()=>{
     const current=code(Object.hasOwn(book?.edition_languages||{},book?.edition)?book.edition_languages[book.edition]:null);
     const want=code(preferred), base=want.split('-')[0], ordered=[];
     const move=lang=>{const i=remaining.indexOf(lang);if(i>=0)ordered.push(...remaining.splice(i,1));};
-    if(want){
-      const match=remaining.includes(want)?want:remaining.find(lang=>lang===base)||remaining.find(lang=>lang.split('-')[0]===base);
-      if(match)move(match);
-    }
+    const find=(lang,root)=>lang&&(remaining.includes(lang)?lang:remaining.find(value=>value===root)||remaining.find(value=>value.split('-')[0]===root));
+    const match=find(want,base)||find('zh','zh');
+    if(match)move(match);
     if(current)move(current);
     return {source,translations:[...ordered,...remaining]};
   };
