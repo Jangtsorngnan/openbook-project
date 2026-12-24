@@ -157,10 +157,10 @@ void main() {
     final root=Directory.systemTemp.createTempSync('registry-picker-test-');
     addTearDown(()=>root.deleteSync(recursive:true));
     final controller=_MemoryController(root);addTearDown(controller.dispose);
-    final service=_RegistryPickerService(MockClient((_) async=>http.Response(jsonEncode({
+    final service=_RegistryPickerService(MockClient((_) async=>http.Response.bytes(utf8.encode(jsonEncode({
       'schema':1,'books':[for(final id in ['a','b']){'id':id,'title':'登记书$id','path':id,
         'cover':'数据/资源/封面.png','locator':{'kind':'repo-relative','manifest':'$id/manifest.json','sha256':'0'*64}}],
-    }),200)));
+    })),200,headers:{'content-type':'application/json; charset=utf-8'})));
     await tester.runAsync(service.prepare);
     tester.view.devicePixelRatio=1;tester.view.physicalSize=const Size(390,844);addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(home:GitSyncScreen(controller:controller,catalogService:service)));
