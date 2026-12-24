@@ -2,13 +2,13 @@
 // registry or download API. External fetch permission is scoped to its own page.
 use axum::{body::Body, extract::ConnectInfo, http::{Request, StatusCode, header}};
 use http_body_util::BodyExt;
-use openbook_server::{AppConfig, AppState, DEFAULT_CSP, build_router};
+use openbook_server::{AppConfig, AppState, build_router};
 use serde_json::{Value,json};
 use std::{fs, net::SocketAddr};
 use tower::ServiceExt;
 
 #[tokio::test]
-async fn public_reader_has_curated_sources_and_separate_csp() {
+async fn public_reader_has_curated_sources_and_shared_csp() {
     let root=tempfile::tempdir().unwrap();
     let dir=root.path();
     fs::create_dir_all(dir.join("data/library-downloads")).unwrap();
@@ -39,8 +39,9 @@ async fn public_reader_has_curated_sources_and_separate_csp() {
     assert_eq!(page.status(),StatusCode::OK);
     let policy=page.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
     assert!(policy.contains("connect-src 'self'"));
-    assert!(policy.contains("https://books.example"));
+    assert!(policy.contains("https:"));
+    assert!(data.as_array().unwrap().iter().any(|s| s["transport_url"]=="/api/public-library/catalog.json"));
     assert!(!policy.contains("personal.example") && !policy.contains("connect-src *"));
-    assert_eq!(get("/").await.unwrap().headers()[header::CONTENT_SECURITY_POLICY],DEFAULT_CSP);
+    assert_eq!(get("/").await.unwrap().headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap(),policy);
     assert!(!get("/api/libraries").await.unwrap().status().is_success());
 }

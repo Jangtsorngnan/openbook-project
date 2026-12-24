@@ -177,6 +177,9 @@ pub fn resolve_book(
         return library.book(state, key, edition);
     }
 
+    if state.direct && !is_personal_request(peer, headers) {
+        return Err(ApiError::not_found("未找到书籍"));
+    }
     if state.direct || (local_req && re_local_key().is_match(key)) {
         let root = if state.direct {
             Some(state.books_dir.as_path())
@@ -229,6 +232,7 @@ fn collect_visible_books(
         items.extend(library.summaries());
     }
 
+    if state.direct && !is_personal_request(peer, headers) { return (admin, items); }
     if state.direct || local_req {
         let root = if state.direct {
             Some(state.books_dir.as_path())
@@ -277,19 +281,14 @@ fn collect_visible_books(
 // ---------- Static Routes ----------
 
 pub async fn get_home(State(state): State<Arc<AppState>>) -> Response {
-    serve_file(&state.web_dir.join("index.html"), None)
+    get_public_reader(State(state)).await
 }
 
 /// Same reader shell, with external connections limited to registered public origins.
 pub async fn get_public_reader(State(state): State<Arc<AppState>>) -> Response {
-    let sources = match crate::library::public_directory(&state.data_dir) {
-        Ok(sources) => sources, Err(error) => return api_error_response(error),
-    };
-    let origins: std::collections::BTreeSet<_> = sources.iter()
-        .filter_map(|s| reqwest::Url::parse(s["url"].as_str()?).ok())
-        .map(|url| url.origin().ascii_serialization()).collect();
-    let csp = format!("{}; connect-src 'self' {}; img-src 'self' blob:", crate::DEFAULT_CSP,
-        origins.into_iter().collect::<Vec<_>>().join(" "));
+    // Arbitrary public HTTPS subscription URLs are fetched only by the browser,
+    // credential-free; script execution remains same-origin.
+    let csp = format!("{}; connect-src 'self' https:; img-src 'self' blob:", crate::DEFAULT_CSP);
     let Ok(header) = HeaderValue::from_str(&csp) else {
         return api_error_response(ApiError::internal("公开书库来源配置无效"));
     };
@@ -401,7 +400,8 @@ pub async fn get_books(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    let personal = state.library.is_some() && is_personal_request(peer, &headers);
+    let personal_local = is_personal_request(peer, &headers);
+    let personal = state.library.is_some() && personal_local;
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
         let _downloads = st.library.as_ref().and_then(|library| library.files.read().ok());
@@ -428,6 +428,7 @@ pub async fn get_books(
                     "admin": admin,
                     "direct_view": state.direct,
                     "library_downloads": personal,
+                    "personal_local": personal_local,
                     "books": books
                 })),
             )

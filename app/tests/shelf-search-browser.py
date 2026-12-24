@@ -75,7 +75,7 @@ def exercise(browser, origin, width, screenshots=None):
         expect(login.locator("#password")).to_have_attribute("placeholder", "管理员密码")
         login.locator("[data-close]").click()
         expect(login).not_to_be_visible()
-        page.locator('#shelves [data-shelf="site"]').click()
+        page.locator('#shelves [data-shelf="catalog"]').click()
         grid = page.locator("#grid")
         expect(grid.locator(".card")).to_have_count(4)
         panel = page.locator(".search-options")

@@ -70,6 +70,8 @@ jobs:
           export OPENBOOK_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -x "$OPENBOOK_TEST_CHROMIUM"
           python app/tests/public-source-browser.py
+          python app/tests/shelf-transport-browser.py
+          python app/tests/browser-library-local.py
           python app/tests/shelf-unified-browser.py --screenshots "$RUNNER_TEMP/openbook-shelf-preview"
           OPENBOOK_SHELF_SCREENSHOT_DIR="$RUNNER_TEMP/openbook-shelf-preview" python app/tests/local-source-shelf-browser.py
           OPENBOOK_CHROMIUM="$OPENBOOK_TEST_CHROMIUM" python app/tests/shelf-search-browser.py

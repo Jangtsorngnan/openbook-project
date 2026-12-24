@@ -530,6 +530,29 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 ),
               ),
               const SizedBox(width: 8),
+              PopupMenuButton<String>(
+                key: const Key('private_import_subscribe'),
+                tooltip: '导入 / 订阅书库',
+                icon: const Icon(Icons.add_circle_outline),
+                onSelected: (action) {
+                  if (action == 'local') {
+                    _importPrivateBook();
+                  } else if (action == 'subscribe') {
+                    _openGitSync(settings: true);
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem<String>(
+                    value: 'local',
+                    enabled: !_importBusy,
+                    child: const Text('导入本地书稿'),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'subscribe',
+                    child: Text('订阅书库'),
+                  ),
+                ],
+              ),
               IconButton(
                 key: const Key('advanced_search_toggle'),
                 tooltip: _advancedSearch ? '收起高级搜索' : '高级搜索',

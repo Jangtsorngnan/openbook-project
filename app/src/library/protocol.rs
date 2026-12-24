@@ -333,6 +333,25 @@ impl SourceHttp {
         Ok(data)
     }
 
+    pub async fn public_resource(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        if path == "catalog.json" {
+            let bytes = self.catalog().await?;
+            parse_catalog(&bytes)?;
+            return Ok(bytes);
+        }
+        // Fixed public repository; reject traversal and any path outside the public book format.
+        if !safe_path(path) { return Err(ApiError::not_found("公开文件不存在")); }
+        let limit = if path.ends_with("/manifest.json") { MAX_MANIFEST }
+        else if path.contains("/数据/") {
+            let ext = path.rsplit('.').next().unwrap_or("");
+            if !matches!(ext, "json" | "svg" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "txt") {
+                return Err(ApiError::not_found("公开文件不存在"));
+            }
+            if path.contains("/数据/资源/封面.") { 512 * 1024 } else { OFFLINE_MAX_FILE as usize }
+        } else { return Err(ApiError::not_found("公开文件不存在")); };
+        self.get(self.url(path), limit).await
+    }
+
     pub async fn catalog(&self) -> Result<Vec<u8>, ApiError> {
         self.get(self.catalog.clone(), MAX_CATALOG).await
     }

@@ -624,8 +624,26 @@ fn reply(result: Result<Value, ApiError>) -> Response {
 // local registry, private workspace, downloaded books, or user credentials.
 pub(crate) fn public_directory(data_dir: &Path) -> Result<Vec<Value>, ApiError> {
     Ok(Library::new(data_dir).sources(&Registry::default())?.into_iter().map(|source|
-        json!({"id":source.id,"name":source.name,"url":source.url,"kind":source.kind})
+        { let mut value = json!({"id":source.id,"name":source.name,"url":source.url,"kind":source.kind}); if source.kind == SourceKind::Official { value["transport_url"] = json!("/api/public-library/catalog.json"); } value }
     ).collect())
+}
+
+/// Fixed official origin only. Public file transport cannot access the workspace or custom hosts.
+pub async fn public_file(AxumPath(path): AxumPath<String>) -> Response {
+    let result = async {
+        let source = Source::builtin()?;
+        let http = SourceHttp::new(&source.url).await?;
+        let bytes = http.public_resource(&path).await?;
+        let mut response = (axum::http::StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, crate::routes::mime_for_path(Path::new(&path)))],
+            bytes).into_response();
+        if path.ends_with(".svg") {
+            response.headers_mut().insert(axum::http::header::CONTENT_SECURITY_POLICY,
+                axum::http::HeaderValue::from_static(crate::routes::SANDBOX_SVG_CSP));
+        }
+        Ok::<_, ApiError>(response)
+    }.await;
+    match result { Ok(response) => response, Err(error) => api_error_response(error) }
 }
 
 pub async fn list(

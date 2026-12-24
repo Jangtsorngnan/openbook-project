@@ -51,7 +51,7 @@ def main():
             if len(sys.argv)>1:
                 page.route('**/api/public-sources',lambda route:route.fulfill(json=REGISTRY))
             page.on('request',lambda r:site_api.append(r.url) if '/api/' in r.url else None)
-            page.goto(base+'/');page.locator('#publicShelf').click();expect(page.get_by_role('heading',name='甲书')).to_be_visible()
+            page.goto(base+'/public-read?source='+REGISTRY[0]['id']);expect(page.get_by_role('heading',name='甲书')).to_be_visible()
             assert requests==[(0,'catalog.json')],requests
             assert not any('/api/libraries' in r for r in site_api)
             page.locator('#grid .card a').first.click()

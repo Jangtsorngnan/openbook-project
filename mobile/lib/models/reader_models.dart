@@ -82,6 +82,7 @@ class AppSettings {
     this.volumeKeysEnabled = false,
     this.einkFullRefreshEvery = 0,
     this.semanticServerUrl = '',
+    this.officialCatalogUrl = '',
     this.shelfListMode = false,
   });
 
@@ -96,6 +97,7 @@ class AppSettings {
   final bool volumeKeysEnabled;
   final int einkFullRefreshEvery;
   final String semanticServerUrl;
+  final String officialCatalogUrl;
   final bool shelfListMode;
 
   bool get hasSemanticServer => semanticServerUrl.trim().isNotEmpty;
@@ -112,6 +114,7 @@ class AppSettings {
     bool? volumeKeysEnabled,
     int? einkFullRefreshEvery,
     String? semanticServerUrl,
+    String? officialCatalogUrl,
     bool? shelfListMode,
   }) {
     return AppSettings(
@@ -126,6 +129,7 @@ class AppSettings {
       volumeKeysEnabled: volumeKeysEnabled ?? this.volumeKeysEnabled,
       einkFullRefreshEvery: einkFullRefreshEvery ?? this.einkFullRefreshEvery,
       semanticServerUrl: semanticServerUrl ?? this.semanticServerUrl,
+      officialCatalogUrl: officialCatalogUrl ?? this.officialCatalogUrl,
       shelfListMode: shelfListMode ?? this.shelfListMode,
     );
   }
@@ -142,6 +146,7 @@ class AppSettings {
     'volumeKeysEnabled': volumeKeysEnabled,
     'einkFullRefreshEvery': einkFullRefreshEvery,
     'semanticServerUrl': semanticServerUrl,
+    'officialCatalogUrl': officialCatalogUrl,
     'shelfListMode': shelfListMode,
   };
 
@@ -170,6 +175,7 @@ class AppSettings {
       einkFullRefreshEvery:
           (json['einkFullRefreshEvery'] as num?)?.toInt() ?? 0,
       semanticServerUrl: (json['semanticServerUrl'] ?? '').toString().trim(),
+      officialCatalogUrl: (json['officialCatalogUrl'] ?? '').toString().trim(),
       shelfListMode: json['shelfListMode'] == true,
     );
   }
