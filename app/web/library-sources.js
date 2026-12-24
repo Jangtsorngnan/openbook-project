@@ -154,7 +154,9 @@
       if(output.textContent===pending)output.textContent=success;
     }catch(error){
       output.textContent=error.message;
-      if(visible&&!dialog.open&&sources.find(s=>s.id===picker.value)?.kind==='official')window.openDirectCatalogFallback?.();
+      // Preserve the rendered cache when a refresh/update fails. Direct GitHub
+      // fallback is for the initial unavailable official catalog, not an existing shelf.
+      if(visible&&!dialog.open&&!results.querySelector('.card')&&sources.find(s=>s.id===picker.value)?.kind==='official')window.openDirectCatalogFallback?.();
     }finally{
       controls.forEach(control=>control.inert=false);
       busy=false;
