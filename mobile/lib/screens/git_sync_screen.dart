@@ -988,6 +988,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                                 decoration: const InputDecoration(
                                   labelText: '官网目录 HTTPS 地址（可选）',
                                   hintText: 'https://example.org/catalog.json',
+                                  helperText: '仅填写你信任的官方公版镜像或官网',
                                 ),
                               ),
                               const SizedBox(height: 8),
