@@ -186,7 +186,7 @@ def check(browser):
         private.click();assert_navigation()
         expect(page.locator('.card:visible').filter(has_text=PRIVATE_SENTINEL)).to_have_count(0)
         more=page.locator('#advancedSearch')
-        if not more.evaluate('d=>d.open'): more.locator('summary').click()
+        if not more.evaluate('d=>d.open'): more.locator(':scope > summary').click()
         expect(page.locator('#sourcesButton')).to_be_visible()
         assert not f.private_writes
         assert not any(PRIVATE_ID in p for p in f.server_log)
