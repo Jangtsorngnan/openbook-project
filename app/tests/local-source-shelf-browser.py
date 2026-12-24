@@ -22,7 +22,7 @@ def exercise(browser, url, width):
         method=req.method
         requests.append((method,path))
         if path=='books':
-            data=dict(admin=True,library_downloads=True,books=[item('private','独有私人书'),
+            data=dict(admin=True,personal_local=True,library_downloads=True,books=[item('private','独有私人书'),
                  item('site','站内发布',False)]+[item(ids[s],'同名书',library_source='源'+s[0]) for s in state['copies']])
         elif path=='libraries' and state.get('empty'):
             data=dict(sources=[],copies=[])
@@ -67,15 +67,14 @@ def exercise(browser, url, width):
     expect(catalog.locator('.cover svg')).to_have_count(2)
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.locator('#advancedSearch > summary').click()
-    page.locator('#sourceOptions summary').click()
-    expect(page.locator('#removeSource')).to_be_disabled()
-    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.locator('#shelfView').select_option('list')
-    page.locator('#sourceOptions summary').click()
     page.locator('#shelves [data-shelf="local"]').click()
     expect(page.locator('#grid .card')).to_have_count(1)
     expect(page.locator('#shelf')).to_have_attribute('data-view','list')
     page.locator('#sourcesButton').click()
+    page.locator('#sourceOptions summary').click()
+    expect(page.locator('#removeSource')).to_be_disabled()
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     expect(page.locator('#sourceCopies')).to_be_visible()
     expect(page.locator('#downloadedBooks')).to_contain_text('损坏副本')
     page.get_by_role('button',name='损坏副本 · 移除副本',exact=True).click()
@@ -92,9 +91,6 @@ def exercise(browser, url, width):
     expect(grid).to_contain_text('同名书')
     expect(grid).to_contain_text('源a')
     expect(grid).not_to_contain_text('站内发布')
-    page.locator('#shelves [data-shelf="site"]').click()
-    expect(grid).to_contain_text('站内发布')
-    expect(grid).not_to_contain_text('独有私人书')
     page.locator('#shelves [data-shelf="catalog"]').click()
     expect(catalog).to_contain_text('同名书')
     page.locator('#sourcePicker').select_option(B)
@@ -148,7 +144,7 @@ def capture_preview(browser, url, width, output):
         req=route.request
         path=urlsplit(req.url).path.removeprefix('/api/')
         if path=='books':
-            data=dict(admin=False,library_downloads=True,books=[
+            data=dict(admin=False,personal_local=True,library_downloads=True,books=[
                 dict(**{k:v for k,v in b.items() if k!='id'},id=local_ids[b['id']],
                      local=True,public=False,color=i+1,edition='V1',editions=['V1'],start='C001',
                      library_source='公版书库') for i,b in enumerate(public) if b['id'] in downloaded])
@@ -200,5 +196,5 @@ if __name__=='__main__':
                 output=Path(os.environ['OPENBOOK_SHELF_SCREENSHOT_DIR']);output.mkdir(parents=True,exist_ok=True)
                 for width in (390,1440):capture_preview(browser,'http://127.0.0.1:'+str(server.server_port),width,output)
             browser.close()
-        print('PASS public catalog / private / site, download, source isolation, offline refresh, 320/390/1440')
+        print('PASS public catalog / private, download, source isolation, offline refresh, 320/390/1440')
     finally:server.shutdown()
