@@ -1,6 +1,7 @@
 """Offline CLI test: generate/review/apply a new book patch in a throwaway Git library."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -40,7 +41,7 @@ class BookPR(unittest.TestCase):
         self.data = self.book/"数据"
         write(self.data/"项目.json",dict(title="同名作品",author="公开作者",source_language="en",
             target_language="zh",public_tags=[f"标签{i}" for i in range(10)],private_extra="PRIVATE-FIELD"))
-        write(self.data/"原文"/"C001.json",[dict(id="p1",kind="paragraph",text="A new story.")])
+        write(self.data/"原文"/"C001.json",[dict(id="p1",kind="paragraph",text="A new story.",location=r"C:\PRIVATE-PATH\original.pdf")])
         write(self.data/"V1"/"C001.json",{"p1":"一部新作。"})
         write(self.data/"_工作"/"draft.json",{"private":"PRIVATE-DRAFT"})
         (self.data/"资源").mkdir()
@@ -87,6 +88,26 @@ class BookPR(unittest.TestCase):
             self.assertEqual(hashlib.sha256(data).hexdigest(),f["sha256"])
         self.assertEqual(json.loads((clone/"test-book"/"数据"/"V1"/"C001.json").read_bytes())["p1"],"一部新作。")
         self.assertTrue((clone/"test-book"/"RIGHTS.md").is_file())
+        self.assertNotIn("location",json.loads((clone/"test-book"/"数据"/"原文"/"C001.json").read_bytes())[0])
+        # Optional actual reader gate; required by the existing Linux CI build.
+        if os.environ.get("OPENBOOK_RUST_BIN"):
+            sys.path.insert(0,str(CLI.parents[2]/"app"/"tests"))
+            from contract import request, server
+            binary=Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True)
+            with server(self.tmp,self.tmp/"reader-data",binary,direct=clone) as port:
+                status,headers,body=request(port,"/api/books")
+                self.assertEqual(status,200)
+                self.assertEqual(headers["x-openbook-backend"],"rust")
+                shelf=json.loads(body)
+                self.assertTrue(shelf["direct_view"])
+                book=next(b for b in shelf["books"] if b["title"]=="同名作品")
+                status,_,body=request(port,f"/api/book/{book['id']}/chapter/C001?edition=V1")
+                self.assertEqual(status,200)
+                [paragraph]=json.loads(body)
+                self.assertEqual(paragraph["text"],"A new story.")
+                self.assertEqual(paragraph["translated"],"一部新作。")
+            self.assertEqual(run("git","status","--porcelain",cwd=clone).stdout,b"")
+            print("PASS Rust reader HTTP from independently merged book checkout")
         self.patch.unlink()
         self.cli(expect=False)  # Existing ID/folder retained, no patch on failure.
         self.assertFalse(self.patch.exists())
