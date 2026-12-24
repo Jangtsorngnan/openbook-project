@@ -103,6 +103,15 @@ class PackTest(unittest.TestCase):
         self.cli(False)
         self.assertFalse(self.out.exists())
 
+    def test_rejects_nonlowercase_json_extensions(self):
+        for rel in ("原文/C003.JSON","V2/C002.Json","参考/版本继承/V1.JSON"):
+            path = self.data / rel
+            write(path, {"unexpected":"should not enter portable package"})
+            self.cli(False)
+            self.assertFalse(self.out.exists())
+            path.unlink()
+        self.cli()
+
     def test_refuses_oversize(self):
         with (self.data/"资源/large.png").open("wb") as output:
             output.truncate((32<<20)+1)

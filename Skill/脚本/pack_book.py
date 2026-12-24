@@ -40,11 +40,19 @@ def ordinary_dir(path):
     return path
 
 
+def chapter_files(folder):
+    """所有端统一采用小写 .json；不要将其他拼法当作可读数据悄悄漏检。"""
+    files = sorted(f for f in folder.iterdir() if f.suffix.lower() == ".json")
+    if any(f.suffix != ".json" for f in files):
+        raise ValueError(f"章节或继承记录扩展名须为小写 .json：{folder.name}")
+    return files
+
+
 def checked_files(book):
     data = ordinary_dir(book / "数据")
     source = ordinary_dir(data / "原文")
     paths = [data / "项目.json"]
-    paths += sorted(f for f in source.iterdir() if f.suffix.lower() == ".json")
+    paths += chapter_files(source)
     editions = {}
     for directory in sorted(data.iterdir()):
         name = directory.name
@@ -54,7 +62,7 @@ def checked_files(book):
             raise ValueError(f"不支持链接：{name}")
         if not directory.is_dir():
             continue
-        files = sorted(f for f in directory.iterdir() if f.suffix.lower() == ".json")
+        files = chapter_files(directory)
         if files:
             editions[name] = files
             paths += files
@@ -76,8 +84,8 @@ def checked_files(book):
     marker = data / "参考/版本继承"
     if marker.exists() or marker.is_symlink():
         ordinary_dir(marker)
-        for f in sorted(marker.iterdir()):
-            if f.suffix.lower() == ".json" and f.stem in editions:
+        for f in chapter_files(marker):
+            if f.stem in editions:
                 paths.append(f)
     return paths, editions
 
