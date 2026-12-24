@@ -21,6 +21,8 @@ class LocalStorage {
 
   Directory get booksDir => Directory(p.join(rootDir.path, 'books'));
   Directory get stateDir => Directory(p.join(rootDir.path, 'state'));
+  Directory get catalogCacheDir =>
+      Directory(p.join(stateDir.path, 'catalog-cache'));
   File get settingsFile => File(p.join(stateDir.path, 'settings.json'));
   File get progressFile => File(p.join(stateDir.path, 'progress.json'));
   File get reposFile => File(p.join(stateDir.path, 'repos.json'));
@@ -137,7 +139,9 @@ class LocalStorage {
         if (entity is! Directory || p.basename(entity.path).startsWith('.')) {
           continue;
         }
-        final source = root == managed ? CatalogService.sourceLabel(entity) : null;
+        final source = root == managed
+            ? CatalogService.sourceLabel(entity)
+            : null;
         final summary = parser.parseBookSummary(entity, catalogSource: source);
         if (summary != null) {
           books.add(source == null ? summary : _withDownloadMetadata(summary));
@@ -198,7 +202,8 @@ class LocalStorage {
     );
 
     final source = bookDir.parent.path == CatalogService.copies(booksDir).path
-        ? CatalogService.sourceLabel(bookDir) : null;
+        ? CatalogService.sourceLabel(bookDir)
+        : null;
     final summary = parser.parseBookSummary(bookDir, catalogSource: source);
     if (summary == null) {
       throw StateError('无法重新读取书目目录：$bookDirPath');

@@ -48,6 +48,10 @@ struct Source {
 }
 
 impl Source {
+    fn builtin() -> Result<Self, ApiError> {
+        Self::new("公版书库", OFFICIAL_URL, SourceKind::Official)
+    }
+
     fn new(name: &str, url: &str, kind: SourceKind) -> Result<Self, ApiError> {
         let name = name.trim();
         let url = catalog_url(url)?.to_string();
@@ -144,7 +148,8 @@ impl Library {
     }
 
     fn sources(&self, registry: &Registry) -> Result<Vec<Source>, ApiError> {
-        let official = Source::new("公版书库", OFFICIAL_URL, SourceKind::Official)?;
+        let official = Source::builtin()?;
+        let official_id = official.id.clone();
         let mut sources = vec![official];
         let configured: Vec<ConfiguredSource> =
             read_default(&self.root.with_file_name("library-sources.json"))?;
@@ -169,7 +174,9 @@ impl Library {
                 sources.push(local_source);
             }
         }
-        sources.retain(|source| !registry.hidden.contains(&source.id));
+        // Older registries allowed hiding the default catalog. It is always
+        // discoverable now; only optional sources may remain hidden.
+        sources.retain(|source| source.id == official_id || !registry.hidden.contains(&source.id));
         Ok(sources)
     }
 
@@ -629,12 +636,13 @@ pub async fn list(
     reply((|| {
         let library = enabled(&state, peer, &headers)?;
         let registry = library.registry()?;
+        let official_id = Source::builtin()?.id;
         let sources = library
             .sources(&registry)?
             .into_iter()
             .map(|source| {
                 json!({"id":source.id,"name":source.name,"url":source.url,"kind":source.kind,
-                "cached":library.catalog_path(&source).is_file()})
+                "cached":library.catalog_path(&source).is_file(),"removable":source.id != official_id})
             })
             .collect::<Vec<_>>();
         let copies = registry.copies.iter().map(|(id, copy)| json!({
@@ -681,6 +689,9 @@ pub async fn remove_source(
         let _operation = library.busy()?;
         let mut registry = library.registry()?;
         let source = library.source(&registry, &source_id)?;
+        if source.id == Source::builtin()?.id {
+            return Err(ApiError::bad_request("默认公版书库不可移除，可单独清理目录缓存"));
+        }
         let was_saved = registry.custom.iter().any(|item| item.id == source.id);
         registry.custom.retain(|item| item.id != source.id);
         if !was_saved

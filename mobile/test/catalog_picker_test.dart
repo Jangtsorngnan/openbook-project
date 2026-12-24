@@ -15,11 +15,20 @@ class _MemoryController extends AppController {
   _MemoryController()
     : super(storage: LocalStorage(rootDir: Directory.systemTemp));
   @override
-  GitRepoSource get activeRepo => GitRepoSource.defaultPreset();
+  GitRepoSource get activeRepo => const GitRepoSource(
+    id: 'custom',
+    name: '自定义',
+    url: 'https://gitee.com/Owner/Books',
+    token: 'custom-token',
+  );
   @override
-  List<GitRepoSource> get repos => [activeRepo];
+  List<GitRepoSource> get repos => [activeRepo, GitRepoSource.defaultPreset()];
+  int saves = 0;
   @override
-  Future<void> saveRepo(GitRepoSource repo) async {}
+  Future<void> saveRepo(GitRepoSource repo) async {
+    saves++;
+  }
+
   @override
   Future<void> reloadBooks() async {}
 }
@@ -29,6 +38,7 @@ class _PickerService extends CatalogService {
   String? selected;
   late List<CatalogBook> entries;
   int browseCalls = 0;
+  GitRepoSource? browsedSource;
   Future<void> prepare() async {
     entries = await super.load(GitRepoSource.defaultPreset());
   }
@@ -37,8 +47,11 @@ class _PickerService extends CatalogService {
   Future<List<CatalogBook>> load(
     GitRepoSource source, {
     http.Client? client,
+    Directory? cacheDir,
+    void Function()? onCached,
   }) async {
     browseCalls++;
+    browsedSource = source;
     return entries;
   }
 
@@ -96,6 +109,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls.map((u) => u.pathSegments.last), ['catalog.json']);
       expect(service.browseCalls, 1);
+      expect(service.browsedSource!.url, GitRepoSource.defaultRepoUrl);
+      expect(service.browsedSource!.token, isEmpty);
+      expect(controller.saves, 0);
       expect(
         find.text('作品A'),
         findsOneWidget,

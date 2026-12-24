@@ -1,0 +1,49 @@
+{
+  "official_url": "https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json",
+  "cases": [
+    {
+      "input": "https://github.com/Jangtsorngnan/openbook-public-library",
+      "expected": "https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json"
+    },
+    {
+      "input": "https://github.com/Example/BOOKS.git",
+      "expected": "https://raw.githubusercontent.com/example/books/main/catalog.json"
+    },
+    {
+      "input": "https://raw.githubusercontent.com/Example/Books/branch/Nested/catalog.json",
+      "expected": "https://raw.githubusercontent.com/example/books/branch/Nested/catalog.json"
+    },
+    {
+      "input": "https://gitee.com/Example/BOOKS.git",
+      "expected": "https://gitee.com/Example/BOOKS/raw/main/catalog.json"
+    },
+    {
+      "input": "https://gitee.com/Example/BOOKS/raw/custom/catalog.json",
+      "expected": "https://gitee.com/Example/BOOKS/raw/custom/catalog.json"
+    },
+    {
+      "input": "https://library.example/public/catalog.json",
+      "expected": "https://library.example/public/catalog.json"
+    },
+    {
+      "input": "http://library.example/catalog.json",
+      "expected": null
+    },
+    {
+      "input": "https://library.example/catalog.json?token=x",
+      "expected": null
+    },
+    {
+      "input": "https://library.example/catalog.json#foo",
+      "expected": null
+    },
+    {
+      "input": "https://u:p@library.example/catalog.json",
+      "expected": null
+    },
+    {
+      "input": "https://library.example/books",
+      "expected": null
+    }
+  ]
+}
