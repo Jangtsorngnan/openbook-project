@@ -468,6 +468,104 @@ void main() {
     expect(parser.loadChapter(summary, 'C001', edition: 'V2').blocks.first.translatedText, '旧译 Q');
   });
 
+  File previousFile(File target) =>
+      File(p.join(target.parent.path, '.${p.basename(target.path)}.openbook-previous'));
+
+  test('replacement errors preserve exact previous settings bytes', () async {
+    await storage.saveSettings(const AppSettings(fontSize: 20));
+    final oldBytes = await storage.settingsFile.readAsBytes();
+    for (final removeLive in [false, true]) {
+      var calls = 0;
+      final failing = LocalStorage(
+        rootDir: tempRoot,
+        replaceFileForTesting: (payload, target) {
+          calls++;
+          expect(target.readAsBytesSync(), oldBytes);
+          expect(previousFile(target).readAsBytesSync(), oldBytes);
+          expect(jsonDecode(payload.readAsStringSync())['fontSize'], 30);
+          if (removeLive) target.deleteSync();
+          throw const FileSystemException('injected rename failure');
+        },
+      );
+      await expectLater(
+        failing.saveSettings(const AppSettings(fontSize: 30)),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(calls, 1);
+      final restarted = LocalStorage(rootDir: tempRoot);
+      expect((await restarted.loadSettings()).fontSize, 20);
+      expect(await storage.settingsFile.readAsBytes(), oldBytes);
+      expect(previousFile(storage.settingsFile).existsSync(), isFalse);
+    }
+    await storage.saveSettings(const AppSettings(fontSize: 24));
+    expect((await storage.loadSettings()).fontSize, 24);
+    expect(previousFile(storage.settingsFile).existsSync(), isFalse);
+    expect(storage.stateDir.listSync().whereType<Directory>()
+      .where((d) => p.basename(d.path).contains('.openbook-write-')), isEmpty);
+  });
+
+  test('restart restores missing targets and discards uncommitted payloads', () async {
+    await storage.saveSettings(const AppSettings(fontSize: 21));
+    final favoriteFile = File(p.join(storage.stateDir.path, 'favorites.json'));
+    await storage.saveFavorites({'local-1': '私人书'});
+    await storage.saveRepos([privateCustom]);
+    await storage.saveProgress(ReadingProgress(
+      bookId: 'local-1', chapterId: 'C001', edition: 'V1',
+      pageIndex: 3, updatedAt: DateTime.utc(2026),
+    ));
+    for (final target in [storage.settingsFile, favoriteFile,
+      storage.reposFile, storage.progressFile]) {
+      final previous = previousFile(target);
+      target.renameSync(previous.path);
+      final stage = target.parent.createTempSync(
+        '.${p.basename(target.path)}.openbook-write-',
+      );
+      File(p.join(stage.path, 'payload')).writeAsStringSync('incomplete');
+    }
+    final restarted = LocalStorage(rootDir: tempRoot);
+    expect((await restarted.loadSettings()).fontSize, 21);
+    expect(restarted.loadFavorites(), {'local-1': '私人书'});
+    expect((await restarted.loadRepos()).single.toJson(), privateCustom.toJson());
+    expect((await restarted.loadAllProgress())['local-1']?.pageIndex, 3);
+    expect(storage.stateDir.listSync().whereType<Directory>()
+      .where((d) => p.basename(d.path).contains('.openbook-write-')), isEmpty);
+    // If a commit completed but the old backup was not cleaned, the live file
+    // wins. A restart cannot revert a successful save.
+    await storage.saveSettings(const AppSettings(fontSize: 26));
+    previousFile(storage.settingsFile).writeAsStringSync('{"fontSize": 18}');
+    expect((await LocalStorage(rootDir: tempRoot).loadSettings()).fontSize, 26);
+    expect(previousFile(storage.settingsFile).existsSync(), isFalse);
+  });
+
+  test('book discovery restores interrupted local project metadata', () async {
+    await storage.seedDemoBookIfNeeded();
+    final book = (await storage.listBooks()).single;
+    final project = File(p.join(book.dirPath, '数据', '项目.json'));
+    final original = project.readAsBytesSync();
+    project.renameSync(previousFile(project).path);
+    final restarted = LocalStorage(rootDir: tempRoot);
+    final books = await restarted.listBooks();
+    expect(books.single.id, book.id);
+    expect(project.readAsBytesSync(), original);
+    expect(previousFile(project).existsSync(), isFalse);
+  });
+
+  test('concurrent progress saves from multiple storage instances retain every book', () async {
+    await Future.wait([
+      for (var i = 0; i < 40; i++)
+        LocalStorage(rootDir: tempRoot).saveProgress(ReadingProgress(
+          bookId: 'book-$i', chapterId: 'C001', edition: 'V1',
+          pageIndex: i, updatedAt: DateTime.utc(2026),
+        )),
+    ]);
+    final resumed = await LocalStorage(rootDir: tempRoot).loadAllProgress();
+    expect(resumed.length, 40);
+    for (var i = 0; i < 40; i++) {
+      expect(resumed['book-$i']?.pageIndex, i);
+    }
+    expect(previousFile(storage.progressFile).existsSync(), isFalse);
+  });
+
   test('persists app settings and reading progress reliably', () async {
     const settings = AppSettings(
       fontSize: 21.0,
