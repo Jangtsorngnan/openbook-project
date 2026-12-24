@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from book_layout import version_dir, normalize_language, edition_language
 from book_records import asset_for, read_json
 from book_metadata import public_book_metadata
+from editions import reader_chain, reader_translation, record as edition_record
 
 BLOCK_FIELDS = set("""id kind text level location asset page pages page_range note_id
     footnote_anchors related_notes part inline decorative gap_before wide_gap
@@ -19,7 +20,7 @@ def write(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def export(book, edition, out):
+def export(book, edition, out, *, materialize=False):
     book, out = book.resolve(), out.absolute()
     data = book / "数据"
     version = version_dir(book, edition)
@@ -34,6 +35,7 @@ def export(book, edition, out):
         return read_json(path)
 
     info = load(data / "项目.json")
+    chain = reader_chain(book, edition, info)
     meta = {k: info[k].strip() for k in ("title", "author", "public_source")
             if isinstance(info.get(k), str) and info[k].strip()}
     if not {"title", "author"} <= meta.keys():
@@ -76,12 +78,24 @@ def export(book, edition, out):
                 record = {k: record[k] for k in ("code", "title", "order", "part", "volume", "section", "page_range", "blocks") if k in record}
             write(dst / "原文" / path.name, record)
             target = version / path.name
-            if target.is_file():
-                values = load(target)
-                if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
-                    raise ValueError(f"{target.name} 译文应为段号到文字的映射")
-                if values.keys() - {b["id"] for b in rows}:
-                    raise ValueError(f"{target.name} 存在与原文不符的译文段号")
+            values = load(target) if target.is_file() else {}
+            if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
+                raise ValueError(f"{target.name} 译文应为段号到文字的映射")
+            if values.keys() - {b["id"] for b in rows}:
+                raise ValueError(f"{target.name} 存在与原文不符的译文段号")
+            if len(chain) > 1:
+                effective = reader_translation(book, chain, path.name, load)
+                if effective.keys() - {b["id"] for b in rows}:
+                    raise ValueError(f"{target.name} 继承译文存在与原文不符的段号")
+                inherited_text = any(v.strip() and not values.get(k, "").strip()
+                                     for k, v in effective.items())
+                if inherited_text and not materialize:
+                    raise ValueError(
+                        f"{edition}/{path.name} 依赖旧版译文，单版发布会漏段；"
+                        "先用 publish_book.py --materialize 生成独立快照，再投稿")
+                if materialize:
+                    values = effective
+            if target.is_file() or values:
                 write(dst / edition / path.name, values)
                 translated += 1
                 readable |= any(b.get("kind") not in ("figure","gap") and values.get(b["id"], "").strip() for b in rows)
@@ -90,6 +104,9 @@ def export(book, edition, out):
         if readable and language:
             meta["target_language"] = language
             meta["edition_languages"] = {edition: language}
+        # Do not expose original inheritance records or pending hashes.
+        if materialize or edition_record(book, edition).is_file():
+            write(dst / "参考" / "版本继承" / f"{edition}.json", {"base": "source", "pending": {}})
         meta.update(public_book_metadata(info, edition))
         write(dst / "项目.json", meta)
         for ext in ("svg", "jpg", "png", "webp", "jpeg"):
@@ -110,8 +127,9 @@ if __name__ == "__main__":
     parser.add_argument("book", type=Path)
     parser.add_argument("--edition", required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--materialize", action="store_true", help="明确把同语旧版回退物化为独立快照，不改原稿")
     args = parser.parse_args()
     try:
-        export(args.book, args.edition, args.out)
+        export(args.book, args.edition, args.out, materialize=args.materialize)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         parser.error(str(exc))
