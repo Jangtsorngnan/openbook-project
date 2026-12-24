@@ -69,6 +69,8 @@ class _PickerService extends CatalogService {
   }
 
   @override
+  Future<RegisteredCatalogs> loadRegistered({required String siteCatalogUrl,Directory? cacheDir,http.Client? client}) async => const RegisteredCatalogs([]);
+  @override
   Future<List<CatalogBook>> load(
     GitRepoSource source, {
     http.Client? client,
