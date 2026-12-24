@@ -589,12 +589,12 @@ class BookPR(unittest.TestCase):
         change = {"chapter":"C001","id":"p1","previous":"原译[^1]","text":"校订[^1]"}
         payload = {"format":"open-book-library/revisions/2","book":{"id":"test-book","edition":"V1","title":"Private local label"},
                    "changes":[change],"images":[]}
-        def invoke(p=payload, base=head, sha=locator, rights=True, expect=True):
+        def invoke(p=payload, base=head, sha=locator, rights=True, source=None, expect=True):
             write(bundle,p)
             result=run(sys.executable,"-B",str(CLI.with_name("prepare_revision_pr.py")),str(bundle),
                 "--repo",str(self.repo),"--id","test-book","--edition","V1","--chapter","C001",
                 "--base-head",base,"--base-manifest",sha,"--patch",str(self.patch),
-                *(["--confirm-public-rights"] if rights else []),check=False)
+                *(["--confirm-public-rights"] if rights else []),*(["--source-catalog-url",source] if source else []),check=False)
             self.assertEqual(result.returncode==0,expect,result.stderr.decode(errors="replace"))
             self.assertEqual(self.git("status","--porcelain"),b"")
             return result
@@ -620,7 +620,16 @@ class BookPR(unittest.TestCase):
         invoke(expect=False)
         self.assertEqual(self.patch.read_bytes(),b"keep existing")
         self.patch.unlink()
-        result=invoke()
+        canonical = 'https://raw.githubusercontent.com/example/library/main/catalog.json'
+        source_id = hashlib.sha256(canonical.encode()).hexdigest()
+        runtime_id = 'r' + hashlib.sha256((source_id+':test-book').encode()).hexdigest()
+        reader_bundle = dict(payload,book=dict(payload['book'],id=runtime_id))
+        invoke(reader_bundle,expect=False)
+        invoke(reader_bundle,source='https://wrong.example/catalog.json',expect=False)
+        invoke(source=canonical,expect=False)
+        invoke()
+        self.patch.unlink()
+        result=invoke(reader_bundle,source=canonical)
         self.assertIn(head.encode(),result.stdout)
         self.assertNotIn(b"Private local label",self.patch.read_bytes())
         self.assertEqual(self.git("rev-parse","HEAD").decode().strip(),head)
