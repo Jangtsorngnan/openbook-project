@@ -123,28 +123,136 @@ function canonicalSubscription(input){
   return u.href;
 }
 export async function openBrowserLibrary({database='openbook-private-library',indexedDB:factory=globalThis.indexedDB}={}){
-  fail(factory,'当前浏览器不支持本地书库存储');const opening=factory.open(database,1);
-  opening.onupgradeneeded=()=>{const db=opening.result;db.createObjectStore('books',{keyPath:'id'});db.createObjectStore('files');db.createObjectStore('subscriptions',{keyPath:'id'});};
+  fail(factory,'当前浏览器不支持本地书库存储');const opening=factory.open(database,2);
+  opening.onupgradeneeded=()=>{const db=opening.result;if(!db.objectStoreNames.contains('books'))db.createObjectStore('books',{keyPath:'id'});if(!db.objectStoreNames.contains('files'))db.createObjectStore('files');if(!db.objectStoreNames.contains('subscriptions'))db.createObjectStore('subscriptions',{keyPath:'id'});if(!db.objectStoreNames.contains('settings'))db.createObjectStore('settings');};
   const db=await request(opening);db.onversionchange=()=>db.close();
   const range=id=>IDBKeyRange.bound([id],[id,[]]);
   function putFiles(store,id,files){store.delete(range(id));for(const [path,bytes] of files)store.put(bytes,[id,path]);}
   const get=(store,key)=>request(db.transaction(store).objectStore(store).get(key));
   const list=store=>request(db.transaction(store).objectStore(store).getAll());
+  // The browser receives only an explicit user-selected handle. Never enumerate
+  // the OS or request permission during startup or on an automatic refresh.
+  let directory=await get('settings','directory').catch(()=>null);
+  async function permission(handle,mode='readwrite'){try{return await handle.queryPermission({mode});}catch{return 'denied';}}
+  async function directoryStatus(){
+    return {configured:!!directory,name:directory?.name||'',permission:directory?await permission(directory):'prompt'};
+  }
+  async function setDirectory(handle){
+    fail(handle?.kind==='directory'&&typeof handle.getDirectoryHandle==='function','请选择本机书库文件夹');
+    fail(await permission(handle)==='granted','尚未授权访问此文件夹');
+    const tx=db.transaction('settings','readwrite'),completion=done(tx);tx.objectStore('settings').put(handle,'directory');await completion;directory=handle;
+    return directoryStatus();
+  }
+  async function forgetDirectory(){
+    const tx=db.transaction('settings','readwrite'),completion=done(tx);tx.objectStore('settings').delete('directory');await completion;directory=null;
+  }
+  async function requestDirectoryAccess(){
+    // Called directly by a click handler; requestPermission needs activation.
+    fail(directory,'尚未选择本机文件夹');const state=await directory.requestPermission({mode:'readwrite'});
+    fail(state==='granted','未获得文件夹权限，请重新选择或继续浏览器存储');return directoryStatus();
+  }
+  async function getChild(handle,name){
+    try{return await handle.getDirectoryHandle(name);}catch(e){if(e.name==='NotFoundError'||e.name==='TypeMismatchError')return null;throw e;}
+  }
+  async function getFile(handle,name){
+    try{return await handle.getFileHandle(name);}catch(e){if(e.name==='NotFoundError'||e.name==='TypeMismatchError')return null;throw e;}
+  }
+  async function readFolder(handle,dataFolder){
+    // Read only the standard 数据 tree of a selected book, not sibling files,
+    // and apply the same path, file count and total byte bounds as ZIP import.
+    const files=new Map();let count=0,total=0;
+    async function visit(dir,prefix,depth){
+      fail(depth<=12,'书稿目录过深');
+      for await(const [name,entry] of dir.entries()){
+        if(!part(name))continue;
+        const path=prefix+'/'+name;fail(pathOK(path),'文件路径无效');
+        fail(++count<=maxFiles,'文件夹文件过多');
+        if(entry.kind==='directory'){await visit(entry,path,depth+1);continue;}
+        if(entry.kind!=='file')continue;
+        const file=await entry.getFile();total+=file.size;
+        fail(file.size<=maxFile&&total<=maxTotal,'书稿超过本地导入大小上限');
+        files.set(path,new Uint8Array(await file.arrayBuffer()));
+      }
+    }
+    await visit(dataFolder,'数据',1);
+    const mh=await getFile(handle,'manifest.json');
+    let manifest;
+    if(mh){const f=await mh.getFile();fail(f.size<=MiB);manifest=new Uint8Array(await f.arrayBuffer());}
+    // Incomplete app-generated write folders are never treated as raw books.
+    if(handle.name?.startsWith('openbook-')&&!manifest)return null;
+    return {name:handle.name,files,manifest};
+  }
+  async function matchingInstalled(g){
+    if(!g.manifest)return null;
+    const m=json(g.manifest);
+    if(!safeId(m.id))return null;
+    const old=await get('books',m.id);if(!old)return null;
+    const pairs=x=>JSON.stringify(x.files.map(f=>[f.path,f.bytes,f.sha256]).sort((a,b)=>a[0].localeCompare(b[0])));
+    return pairs(m)===pairs(old.manifest)?m.id:null;
+  }
+  async function syncDirectory(){
+    fail(directory&&await permission(directory,'read')==='granted','文件夹权限已失效；请重新授权');
+    const results=[],skipped=[];let visited=0;
+    async function ingest(book,data){
+      try{
+        const g=await readFolder(book,data);if(!g)return;
+        await checkImportedManifest(g.manifest,g.files);
+        const existing=await matchingInstalled(g);
+        if(existing){results.push(existing);return;}
+        const prepared=await prepareImportGroup(g.name,g);
+        const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);
+        tx.objectStore('books').put(prepared.record);putFiles(tx.objectStore('files'),prepared.record.id,prepared.files);await completion;
+        results.push(prepared.record.id);
+      }catch(error){skipped.push(String(book.name||'书稿')+': '+error.message);}
+    }
+    const direct=await getChild(directory,'数据');
+    if(direct)await ingest(directory,direct);
+    else for await(const [name,handle] of directory.entries()){
+      fail(++visited<=1000,'文件夹项目太多；请选择更具体的书库目录');
+      if(handle.kind!=='directory'||!part(name))continue;
+      const data=await getChild(handle,'数据');if(data)await ingest(handle,data);
+    }
+    return {ids:[...new Set(results)],skipped};
+  }
+  async function writeDirectory(result){
+    if(!directory)return;
+    // A chosen destination is authoritative. Never silently switch destinations
+    // if the browser revokes access; the existing IndexedDB copy is untouched.
+    fail(await permission(directory)==='granted','文件夹写入权限已失效，请在私人书架重新授权，或取消关联后使用浏览器存储');
+    // A random, fresh child avoids any collision with a user-owned book folder.
+    // The manifest is published last; an incomplete directory is not imported.
+    const folderName='openbook-'+result.record.id.slice(0,48)+'-'+crypto.randomUUID();
+    fail(!await getChild(directory,folderName)&&!await getFile(directory,folderName),'新目录名称意外冲突，请重试');
+    const root=await directory.getDirectoryHandle(folderName,{create:true});
+    async function writeFile(path,bytes){
+      const segments=path.split('/');let parent=root;
+      for(const segment of segments.slice(0,-1))parent=await parent.getDirectoryHandle(segment,{create:true});
+      const name=segments.at(-1);
+      fail(!await getFile(parent,name)&&!await getChild(parent,name),'文件名冲突，未覆盖已有文件');
+      const handle=await parent.getFileHandle(name,{create:true}),writer=await handle.createWritable();
+      try{await writer.write(bytes);await writer.close();}catch(error){await writer.abort().catch(()=>{});throw error;}
+    }
+    for(const [path,bytes] of result.files)await writeFile(path,bytes);
+    await writeFile('manifest.json',enc.encode(JSON.stringify(result.record.manifest,null,2)));
+  }
+
   async function saveBook({id,summary={},files}){
-    const result=await prepare(id,summary,files);const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);
+    const result=await prepare(id,summary,files);await writeDirectory(result);const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);
     tx.objectStore('books').put(result.record);putFiles(tx.objectStore('files'),id,result.files);await completion;return result.record.summary;
+  }
+  async function prepareImportGroup(name,g){
+    const signature=await Promise.all([...g.files].sort(([a],[b])=>a.localeCompare(b)).map(async([p,b])=>[p,await sha(b)]));
+    const id='local-'+await sha(enc.encode(JSON.stringify(signature)));return prepare(id,{title:name.split('/').pop()},g.files);
   }
   async function importFiles(selected){
     const groups=await importedGroups(Array.from(selected));fail(groups.size>0,'请选择标准书目录或书籍 ZIP');const prepared=[];
-    for(const [name,g] of groups){if(!g.files.size)continue;await checkImportedManifest(g.manifest,g.files);
-      const signature=await Promise.all([...g.files].sort(([a],[b])=>a.localeCompare(b)).map(async([p,b])=>[p,await sha(b)]));
-      const id='local-'+await sha(enc.encode(JSON.stringify(signature)));prepared.push(await prepare(id,{title:name.split('/').pop()},g.files));}
+    for(const [name,g] of groups){if(!g.files.size)continue;await checkImportedManifest(g.manifest,g.files);prepared.push(await prepareImportGroup(name,g));}
     fail(prepared.length>0,'没有找到标准书稿目录');const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);
     for(const {record,files} of prepared){tx.objectStore('books').put(record);putFiles(tx.objectStore('files'),record.id,files);}await completion;return prepared.map(x=>x.record.id);
   }
   return {books:async()=> (await list('books')).map(x=>x.summary),book:async id=>await get('books',id)||null,
     loadBook:async id=>{const x=await get('books',id);fail(x,'本地书籍不存在');const {summary,manifest:m}=x;return {b:{id,path:id,bytes:m.bytes},m,summary};},
-    importFiles,saveBook,readBytes:async(id,path)=>{fail(pathOK(path));const b=await get('files',[id,path]);fail(b,'本地书稿文件不存在');return new Uint8Array(b);},
+    importFiles,saveBook,directoryStatus,setDirectory,forgetDirectory,requestDirectoryAccess,syncDirectory,readBytes:async(id,path)=>{fail(pathOK(path));const b=await get('files',[id,path]);fail(b,'本地书稿文件不存在');return new Uint8Array(b);},
     removeBook:async id=>{const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);tx.objectStore('books').delete(id);tx.objectStore('files').delete(range(id));await completion;},
     subscriptions:()=>list('subscriptions'),addSubscription:async(name,url)=>{const normalized=canonicalSubscription(url),id=await sha(enc.encode(normalized)),row={id,name:String(name||new URL(normalized).hostname).slice(0,160),url:normalized,kind:'custom'};const tx=db.transaction('subscriptions','readwrite'),completion=done(tx);tx.objectStore('subscriptions').put(row);await completion;return row;},
     removeSubscription:async id=>{const tx=db.transaction('subscriptions','readwrite'),completion=done(tx);tx.objectStore('subscriptions').delete(id);await completion;},close:()=>db.close()};
