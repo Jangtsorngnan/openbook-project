@@ -5,6 +5,58 @@ import 'package:openbook_mobile/models/book_models.dart';
 import 'package:openbook_mobile/widgets/shelf_book_card.dart';
 
 void main() {
+  test('shelf language ordering prioritizes explicit filter, UI fallback, and readable default', () {
+    final book = BookSummary(
+      id: 'languages', dirPath: '', title: '多语言书',
+      author: '', isbn: '', defaultEdition: 'JA',
+      editions: const ['DE', 'ES', 'FR', 'JA', 'RU', 'ZH', 'DE2', 'EMPTY'],
+      startChapter: 'C001', chapterIds: const ['C001'], tags: const [],
+      sourceLanguage: 'en',
+      editionLanguages: const {
+        'DE': 'de', 'ES': 'es', 'FR': 'fr', 'JA': 'ja', 'RU': 'ru',
+        'ZH': 'zh', 'DE2': 'de', 'EMPTY': 'it',
+      },
+      readableEditions: const ['DE', 'ES', 'FR', 'JA', 'RU', 'ZH', 'DE2'],
+    );
+    expect(book.languageSummary(maxTranslations: 2), '原 英 · 译 中 日');
+    expect(book.languageSummary(), '原 英 · 译 中 日 德 西 法 俄');
+    expect(book.languageSummary(maxTranslations: 2, preferredLanguage: 'fr'),
+        '原 英 · 译 法 日');
+    expect(book.languageSummary(preferredLanguage: 'en'), book.languageSummary());
+    expect(book.languageSummary(preferredLanguage: 'fr-CA'),
+        '原 英 · 译 法 日 德 西 俄 中');
+    expect(book.copyWith(defaultEdition: 'EMPTY').languageSummary(maxTranslations: 2),
+        '原 英 · 译 中 德');
+  });
+
+  testWidgets('six-language card shows ordered fold and dialog', (tester) async {
+    const book = BookSummary(
+      id: 'language-card', dirPath: '', title: '多语言书', author: '作者',
+      isbn: '', defaultEdition: 'JA',
+      editions: ['DE', 'ES', 'FR', 'JA', 'RU', 'ZH'],
+      startChapter: 'C001', chapterIds: ['C001'], tags: [],
+      sourceLanguage: 'en',
+      editionLanguages: {
+        'DE': 'de', 'ES': 'es', 'FR': 'fr', 'JA': 'ja', 'RU': 'ru', 'ZH': 'zh',
+      },
+    );
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Center(
+      child: SizedBox(width: 380, height: 140, child: ShelfBookCard(
+        book: book, einkMode: false, listMode: true,
+        preferredLanguage: 'fr', onOpen: () {},
+        cover: const ColoredBox(color: Colors.grey),
+      )),
+    ))));
+    final language = find.byKey(const Key('book_languages_language-card'));
+    expect(tester.widget<Text>(language).data, '原 英 · 译 法 日');
+    final more = find.byKey(const Key('book_more_languages_language-card'));
+    expect(find.descendant(of: more, matching: find.text('+4')), findsOneWidget);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(find.text('原 英 · 译 法 日 德 西 俄 中'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   // Both public and private shelves render this shared card. The public
   // variant also carries a source and acquisition action.
   for (final isPublic in [false, true]) {
