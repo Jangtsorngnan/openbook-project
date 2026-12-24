@@ -1,5 +1,5 @@
 use crate::store::{
-    ApiError, BookSummary, canonical_inside, chapter_paths, chapter_title, edition_text,
+    ApiError, BookSummary, canonical_inside, chapter_paths, chapter_title, edition_text_from_chain, version_chain,
     load_json, load_json_typed, load_site_book_stored, raw_blocks,
 };
 use serde::Serialize;
@@ -177,6 +177,9 @@ impl ExactSearchEngine {
         };
         let files = chapter_paths(folder);
         let mut tr_cache: HashMap<PathBuf, BTreeMap<String, String>> = HashMap::new();
+        // Resolve one version chain for this book/request, not once per chapter.
+        // It is reconstructed on every search so Git and marker changes are visible.
+        let chain = local.then(|| version_chain(&data_dir, edition));
         let mut chapters = Vec::with_capacity(files.len());
 
         for f in &files {
@@ -190,8 +193,8 @@ impl ExactSearchEngine {
             let Ok(src) = load_json(f) else {
                 continue;
             };
-            let tr = if local {
-                edition_text(&data_dir, edition, fname, &mut tr_cache).unwrap_or_default()
+            let tr = if let Some(chain) = &chain {
+                edition_text_from_chain(&data_dir, chain, fname, &mut tr_cache).unwrap_or_default()
             } else {
                 let dst = data_dir.join(edition).join(fname);
                 if dst.is_file() && canonical_inside(&dst,folder).is_some() {

@@ -248,6 +248,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/", get(routes::get_home))
         .route("/public-read", get(routes::get_public_reader))
         .route("/api/public-sources", get(routes::get_public_sources))
+        .route("/api/public-sources/manage",
+            get(library::manage_public_sources).put(library::set_public_source_status))
         .route("/api/public-library/{*path}", get(library::public_file))
         .route("/offline-worker.js", get(routes::get_offline_worker))
         .route("/web/{*path}", get(routes::get_web_asset))

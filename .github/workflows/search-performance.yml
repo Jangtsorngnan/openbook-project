@@ -7,6 +7,10 @@ on:
     paths:
       - 'app/tests/perf_search.rs'
       - 'app/tests/perf_search_http.py'
+      - 'app/src/catalog.rs'
+      - 'app/src/routes.rs'
+      - 'app/src/store.rs'
+      - 'app/tests/search_projection.rs'
       - '.github/workflows/search-performance.yml'
 
 permissions:

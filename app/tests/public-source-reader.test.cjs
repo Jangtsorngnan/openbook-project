@@ -15,9 +15,11 @@ function fixture(books,{blocks,catalogFields={}}={}){
   }
   routes.set('/api/public-sources',encode(sources));
   return {sources,routes,calls,open(i=0){
-    const pick={replaceChildren(){},append(){}},loc={search:'?source='+sources[i].id};
+    function node(tag){return {tag,children:[],replaceChildren(){this.children=[]},append(...children){this.children.push(...children)}}}
+    const pick=node('select'),loc={search:i==null?'':'?source='+sources[i].id};
+    this.lastPicker=pick;
     const context={URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,setTimeout,clearTimeout,crypto:webcrypto,BookLanguages:{code:x=>x||''},location:loc,
-      document:{querySelector:()=>pick,createElement:()=>({})},fetch:async (u,opts)=>{calls.push(u);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');
+      document:{querySelector:()=>pick,createElement:node},fetch:async (u,opts)=>{calls.push(u);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');
         if(!routes.has(u))throw Error('unexpected request '+u);return new Response(routes.get(u))}};
     return vm.runInNewContext(code+';openPublicShelf()',context);
   }};
@@ -47,4 +49,44 @@ test('malformed optional language metadata is normalized before shelf rendering'
     const a=await fixture(['A'],{catalogFields:input}).open(),b=(await a.request('books')).books[0];
     assert.deepEqual(JSON.parse(JSON.stringify([b.translation_languages,b.edition_languages])),expected);
   }
+});
+
+test('federated source categories are grouped and disabled branches cannot be fetched',async()=>{
+  const f=fixture(['A','B']);
+  f.sources[0]={...f.sources[0],kind:'official',category:'艺术',description:'公开艺术分仓',status:'active',transport_url:'/api/public-library/catalog.json'};
+  f.sources[1]={...f.sources[1],category:'社科',status:'disabled'};
+  f.routes.set('/api/public-sources',encode(f.sources));
+  const a=await f.open(0);
+  assert.equal((await a.request('books')).books[0].title,'A');
+  const group=f.lastPicker.children.find(g=>g.label==='官方 · 艺术');
+  assert.equal(group.children[0].title,'公开艺术分仓');
+  assert.ok(!f.lastPicker.children.some(g=>g.label?.includes('社科')));
+  assert.deepEqual(f.calls,['/api/public-sources',f.sources[0].url]);
+  f.calls.length=0;
+  const paused=await f.open(1);
+  assert.equal((await paused.request('books')).books.length,0);
+  assert.match(paused.error.message,/撤回/);
+  assert.deepEqual(f.calls,['/api/public-sources']);
+});
+test('default is the builtin canonical catalog even when additional sources are official',async()=>{
+  const f=fixture(['A','B']);
+  f.sources[0].kind=f.sources[1].kind='official';
+  const builtin='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json';
+  f.routes.set(builtin,f.routes.get(f.sources[0].url));
+  f.routes.set('/api/public-sources',encode(f.sources));
+  const a=await f.open(null);
+  assert.equal(a.source.url,builtin);
+  assert.deepEqual(f.calls,['/api/public-sources',builtin]);
+});
+
+test('a noncanonical URL cannot impersonate the builtin source identity',async()=>{
+  const f=fixture(['A','B']);
+  const builtin='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json';
+  f.routes.set(builtin,f.routes.get(f.sources[1].url));
+  f.sources[0]={...f.sources[0],id:hash(builtin),kind:'official',transport_url:'/api/public-library/catalog.json'};
+  f.routes.set('/api/public-sources',encode(f.sources));
+  const a=await f.open(null);
+  assert.equal(a.source.url,builtin);
+  assert.equal((await a.request('books')).books[0].title,'B');
+  assert.deepEqual(f.calls,['/api/public-sources',builtin]);
 });

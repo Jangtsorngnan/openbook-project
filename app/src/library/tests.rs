@@ -434,3 +434,118 @@ async fn rejects_nonlocal_download_access() {
     );
     app.abort();
 }
+
+
+#[tokio::test]
+async fn federated_registry_pause_keeps_private_copy_and_only_builtin_proxy() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = Arc::new(Remote::default());
+    remote.publish("A", "艺术分仓", false);
+    remote.publish("B", "社科分仓", false);
+    let (fixture, fixture_task) = start(
+        Router::new().fallback(fixture_file).with_state(remote.clone())
+    ).await;
+    let mut state = AppState::from_config(AppConfig {
+        app_root: root.path().into(), web_dir: root.path().into(),
+        data_dir: root.path().join("data"), books_dir: root.path().join("site"),
+        workspace: None, direct: false, embedder: None, vector_readonly: true,
+    });
+    let config = state.data_dir.join("library-sources.json");
+    atomic_write_json(&config, &json!([
+        {"name":"艺术","url":"https://library.example/A/catalog.json","kind":"official",
+         "category":"艺术","description":"艺术公开分仓","extra":"keep"},
+        {"name":"社科","url":"https://library.example/B/catalog.json","kind":"community",
+         "category":"社科","status":"active"},
+        {"name":"已停用","url":"https://library.example/C/catalog.json","kind":"official",
+         "category":"杂库","status":"disabled"}
+    ])).unwrap();
+    crate::auth::set_password(state.auth.account_path(), "not-real-password").unwrap();
+    let token = state.auth.login("127.0.0.1".parse().unwrap(), "not-real-password".into()).await.unwrap();
+    let cookie = format!("{}={}", crate::auth::SESSION_COOKIE, token);
+    let mut library = Library::new(&state.data_dir);
+    library.fixture = Some(fixture);
+    Arc::get_mut(&mut state).unwrap().library = Some(library);
+    let (base, server_task) = start(build_router(state.clone())).await;
+    let api = Api { base, client: reqwest::Client::builder().no_proxy().build().unwrap() };
+    let listed = api.get("/api/public-sources").await;
+    let entries = listed.as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(entries[0]["transport_url"].is_string());
+    assert!(entries[1].get("transport_url").is_none());
+    assert_eq!(entries[1]["category"], "艺术");
+    assert_eq!(entries[1]["description"], "艺术公开分仓");
+    assert_eq!(entries[1]["status"], "active");
+    let a = entries[1]["id"].as_str().unwrap().to_owned();
+    let b = entries[2]["id"].as_str().unwrap().to_owned();
+    let prefix = format!("/api/libraries/{a}");
+    assert!(remote.seen().is_empty(), "root index must not fetch any branch");
+    api.post(&format!("{prefix}/catalog"), Value::Null, StatusCode::OK).await;
+    assert_eq!(remote.seen(), ["/A/catalog.json"]);
+    let one = api.get(&format!("{prefix}/catalog")).await["books"][0].clone();
+    let copy = api.post(&format!("{prefix}/books/shared"),
+        json!({"revision":one["revision"]}), StatusCode::OK).await;
+    let local_id = copy["id"].as_str().unwrap();
+    let read_path = format!("/api/book/{local_id}/chapter/C001?edition=V1");
+    assert!(api.get(&read_path).await.to_string().contains("艺术分仓"));
+    remote.seen();
+
+    // Subscribe voluntarily while the same canonical source is still official.
+    let custom = api.post("/api/libraries", json!({"name":"个人订阅","url":"https://library.example/A/catalog.json"}), StatusCode::OK).await;
+    assert_eq!(custom["id"], a);
+    let public_before = api.get("/api/public-sources").await;
+    assert!(public_before.as_array().unwrap().iter().any(|s| s["id"]==a && s["kind"]=="official"));
+    let subscriptions = state.library.as_ref().unwrap().registry().unwrap().custom;
+    assert_eq!(subscriptions.len(), 1);
+    assert_eq!(subscriptions[0].id, a);
+    assert!(remote.seen().is_empty());
+    api.request(reqwest::Method::GET, "/api/public-sources/manage", Value::Null, StatusCode::FORBIDDEN).await;
+    api.request(reqwest::Method::PUT, "/api/public-sources/manage",
+        json!({"id":a,"status":"disabled"}), StatusCode::FORBIDDEN).await;
+    let manage = api.client.get(api.base.join("/api/public-sources/manage").unwrap())
+        .header("cookie",&cookie).send().await.unwrap();
+    assert_eq!(manage.status(), StatusCode::OK);
+    assert_eq!(manage.json::<Value>().await.unwrap()["sources"].as_array().unwrap().len(), 3);
+    for (headers, body, status) in [
+        (false, json!({"id":a,"status":"disabled"}), StatusCode::FORBIDDEN),
+        (true, json!({"id":entries[0]["id"],"status":"disabled"}), StatusCode::BAD_REQUEST),
+        (true, json!({"id":a,"status":"disabled"}), StatusCode::OK),
+    ] {
+        let mut request = api.client.put(api.base.join("/api/public-sources/manage").unwrap())
+            .header("cookie",&cookie).json(&body);
+        if headers { request = request.header("X-OBL","1"); }
+        assert_eq!(request.send().await.unwrap().status(), status);
+    }
+    let after = api.get("/api/public-sources").await;
+    assert!(!after.as_array().unwrap().iter().any(|s| s["id"] == a));
+    assert!(after.as_array().unwrap().iter().any(|s| s["id"] == b));
+    assert!(api.get(&read_path).await.to_string().contains("艺术分仓"));
+    assert!(remote.seen().is_empty(), "pause itself must not refresh");
+    let saved: Vec<Value> = read_default(&config).unwrap();
+    assert_eq!(saved[0]["status"], "disabled");
+    assert_eq!(saved[0]["extra"], "keep");
+
+    // The pre-existing manual subscription survives and may fetch in the
+    // private client, but must not re-enter the public registry.
+    let visible = api.get("/api/libraries").await;
+    assert!(visible["sources"].as_array().unwrap().iter().any(|s| s["id"]==a && s["kind"]=="custom"));
+    assert!(!api.get("/api/public-sources").await.as_array().unwrap().iter().any(|s| s["id"]==a));
+    api.post(&format!("{prefix}/catalog"), Value::Null, StatusCode::OK).await;
+    assert_eq!(remote.seen(), ["/A/catalog.json"]);
+    assert_eq!(visible["copies"].as_array().unwrap().len(), 1);
+
+    // A paused registration that was never subscribed cannot be fetched.
+    let pause_b = api.client.put(api.base.join("/api/public-sources/manage").unwrap())
+        .header("cookie",&cookie).header("X-OBL","1")
+        .json(&json!({"id":b,"status":"disabled"})).send().await.unwrap();
+    assert_eq!(pause_b.status(), StatusCode::OK);
+    api.post(&format!("/api/libraries/{b}/catalog"), Value::Null, StatusCode::NOT_FOUND).await;
+    assert!(remote.seen().is_empty(), "unsubscribed paused source must not refresh");
+    let restore = api.client.put(api.base.join("/api/public-sources/manage").unwrap())
+        .header("cookie",&cookie).header("X-OBL","1")
+        .json(&json!({"id":a,"status":"active"})).send().await.unwrap();
+    assert_eq!(restore.status(), StatusCode::OK);
+    assert!(api.get("/api/public-sources").await.as_array().unwrap().iter().any(|s| s["id"]==a));
+    assert!(api.get(&read_path).await.to_string().contains("艺术分仓"));
+    fixture_task.abort();
+    server_task.abort();
+}
