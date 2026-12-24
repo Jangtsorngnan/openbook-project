@@ -243,6 +243,7 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
     return new Blob([await sourceRead(source,b.path+'/'+b.cover,512*1024)],{type});
   },async save(id){
     valid(local&&details.has(id),'无法保存此书');
+    const destination=local.captureDestination();
     const {b,s}=details.get(id);
     const m=json(await sourceRead(source,b.locator.manifest,MiB,b.locator.sha256)),files=filesFor(m,b);
     const bytes=new Map();
@@ -251,7 +252,7 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
       valid(data.length===f.bytes,'书稿文件不完整');bytes.set(path,data);
     }
     if(active?.id===id){active.book.then(v=>v.close()).catch(()=>{});active=null;}
-    return local.saveBook({id,summary:{...s,start:m.chapters[0],edition:m.edition,editions:[]},files:bytes});
+    return local.saveBook({id,summary:{...s,start:m.chapters[0],edition:m.edition,editions:[]},files:bytes,destination});
   },async request(path){
     if(path==='books')return {books:[...(local?await local.books():[]),...summaries],admin:false,direct_view:true,library_downloads:false};
     const u=new URL(path,'https://openbook.invalid/'),[,kind,key,section,c]=u.pathname.split('/'),id=aliases.get(key)||key;

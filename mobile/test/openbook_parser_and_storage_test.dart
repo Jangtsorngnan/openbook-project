@@ -468,6 +468,188 @@ void main() {
     expect(parser.loadChapter(summary, 'C001', edition: 'V2').blocks.first.translatedText, '旧译 Q');
   });
 
+  Directory previousDir(File target) => Directory(
+    p.join(target.parent.path, '.${p.basename(target.path)}.openbook-previous'),
+  );
+  File previousFile(File target) => File(p.join(previousDir(target).path, 'previous'));
+
+  void markOwned(Directory dir, File target) {
+    dir.createSync(recursive: true);
+    File(p.join(dir.path, 'openbook-owner')).writeAsStringSync(
+      'OpenBook atomic storage v1\n${p.normalize(target.absolute.path)}\n',
+    );
+  }
+
+  test('replacement errors preserve exact previous settings bytes', () async {
+    await storage.saveSettings(const AppSettings(fontSize: 20));
+    final oldBytes = await storage.settingsFile.readAsBytes();
+    for (final removeLive in [false, true]) {
+      var calls = 0;
+      final failing = LocalStorage(
+        rootDir: tempRoot,
+        replaceFileForTesting: (payload, target) {
+          calls++;
+          expect(target.readAsBytesSync(), oldBytes);
+          expect(previousFile(target).readAsBytesSync(), oldBytes);
+          expect(jsonDecode(payload.readAsStringSync())['fontSize'], 30);
+          if (removeLive) target.deleteSync();
+          throw const FileSystemException('injected rename failure');
+        },
+      );
+      await expectLater(
+        failing.saveSettings(const AppSettings(fontSize: 30)),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(calls, 1);
+      final restarted = LocalStorage(rootDir: tempRoot);
+      expect((await restarted.loadSettings()).fontSize, 20);
+      expect(await storage.settingsFile.readAsBytes(), oldBytes);
+      expect(previousDir(storage.settingsFile).existsSync(), isFalse);
+    }
+    await storage.saveSettings(const AppSettings(fontSize: 24));
+    expect((await storage.loadSettings()).fontSize, 24);
+    expect(previousDir(storage.settingsFile).existsSync(), isFalse);
+    expect(storage.stateDir.listSync().whereType<Directory>()
+      .where((d) => p.basename(d.path).contains('.openbook-write-')), isEmpty);
+  });
+
+  test('restart restores missing targets and discards uncommitted payloads', () async {
+    await storage.saveSettings(const AppSettings(fontSize: 21));
+    final favoriteFile = File(p.join(storage.stateDir.path, 'favorites.json'));
+    await storage.saveFavorites({'local-1': '私人书'});
+    await storage.saveRepos([privateCustom]);
+    await storage.saveProgress(ReadingProgress(
+      bookId: 'local-1', chapterId: 'C001', edition: 'V1',
+      pageIndex: 3, updatedAt: DateTime.utc(2026),
+    ));
+    for (final target in [storage.settingsFile, favoriteFile,
+      storage.reposFile, storage.progressFile]) {
+      final previous = previousFile(target);
+      markOwned(previousDir(target), target);
+      target.renameSync(previous.path);
+      final stage = target.parent.createTempSync(
+        '.${p.basename(target.path)}.openbook-write-',
+      );
+      markOwned(stage, target);
+      File(p.join(stage.path, 'payload')).writeAsStringSync('incomplete');
+    }
+    final restarted = LocalStorage(rootDir: tempRoot);
+    expect((await restarted.loadSettings()).fontSize, 21);
+    expect(restarted.loadFavorites(), {'local-1': '私人书'});
+    expect((await restarted.loadRepos()).single.toJson(), privateCustom.toJson());
+    expect((await restarted.loadAllProgress())['local-1']?.pageIndex, 3);
+    expect(storage.stateDir.listSync().whereType<Directory>()
+      .where((d) => p.basename(d.path).contains('.openbook-write-')), isEmpty);
+    // If a commit completed but the old backup was not cleaned, the live file
+    // wins. A restart cannot revert a successful save.
+    await storage.saveSettings(const AppSettings(fontSize: 26));
+    markOwned(previousDir(storage.settingsFile), storage.settingsFile);
+    previousFile(storage.settingsFile).writeAsStringSync('{"fontSize": 18}');
+    expect((await LocalStorage(rootDir: tempRoot).loadSettings()).fontSize, 26);
+    expect(previousDir(storage.settingsFile).existsSync(), isFalse);
+  });
+
+  test('book discovery restores interrupted local project metadata', () async {
+    await storage.seedDemoBookIfNeeded();
+    final book = (await storage.listBooks()).single;
+    final project = File(p.join(book.dirPath, '数据', '项目.json'));
+    final original = project.readAsBytesSync();
+    markOwned(previousDir(project), project);
+    project.renameSync(previousFile(project).path);
+    final restarted = LocalStorage(rootDir: tempRoot);
+    final books = await restarted.listBooks();
+    expect(books.single.id, book.id);
+    expect(project.readAsBytesSync(), original);
+    expect(previousDir(project).existsSync(), isFalse);
+  });
+
+  test('book discovery preserves user staging lookalikes, unknown contents and symlinks', () async {
+    await storage.seedDemoBookIfNeeded();
+    final book = (await storage.listBooks()).single;
+    final project = File(p.join(book.dirPath, '数据', '项目.json'));
+    final prefix = '.${p.basename(project.path)}.openbook-write-';
+    final userDir = Directory(p.join(project.parent.path, '${prefix}personal'));
+    final nested = Directory(p.join(userDir.path, 'nested'))..createSync(recursive: true);
+    final unrelated = File(p.join(userDir.path, 'unrelated.txt'))..writeAsStringSync('keep');
+    final nestedFile = File(p.join(nested.path, 'notes.txt'))..writeAsStringSync('keep nested');
+    final ambiguous = Directory(p.join(project.parent.path, '${prefix}ambiguous'));
+    markOwned(ambiguous, project);
+    final ambiguousFile = File(p.join(ambiguous.path, 'payload'))..writeAsStringSync('keep all');
+    final extra = File(p.join(ambiguous.path, 'unrelated.txt'))..writeAsStringSync('keep extra');
+    // A correctly marked directory with only known regular files may be cleaned.
+    final owned = project.parent.createTempSync(prefix);
+    markOwned(owned, project);
+    File(p.join(owned.path, 'payload')).writeAsStringSync('discard');
+    if (!Platform.isWindows) {
+      final linked = Directory(p.join(project.parent.path, '${prefix}linked'));
+      markOwned(linked, project);
+      Link(p.join(linked.path, 'payload')).createSync(unrelated.path);
+      Link(p.join(project.parent.path, '${prefix}directory-link')).createSync(userDir.path);
+    }
+    await LocalStorage(rootDir: tempRoot).listBooks();
+    expect(unrelated.readAsStringSync(), 'keep');
+    expect(nestedFile.readAsStringSync(), 'keep nested');
+    expect(ambiguousFile.readAsStringSync(), 'keep all');
+    expect(extra.readAsStringSync(), 'keep extra');
+    expect(owned.existsSync(), isFalse);
+    if (!Platform.isWindows) {
+      expect(Link(p.join(project.parent.path, '${prefix}linked', 'payload')).existsSync(), isTrue);
+      expect(Link(p.join(project.parent.path, '${prefix}directory-link')).existsSync(), isTrue);
+    }
+  });
+
+  test('unowned fixed backup file is neither removed nor overwritten', () async {
+    await storage.seedDemoBookIfNeeded();
+    final book = (await storage.listBooks()).single;
+    final project = File(p.join(book.dirPath, '数据', '项目.json'));
+    final original = project.readAsBytesSync();
+    final collision = File(previousDir(project).path)..writeAsStringSync('user file');
+    final restarted = LocalStorage(rootDir: tempRoot);
+    expect((await restarted.listBooks()).single.id, book.id);
+    expect(collision.readAsStringSync(), 'user file');
+    await expectLater(
+      restarted.updateBookMetadata(
+        bookDirPath: book.dirPath, author: 'new author', isbn: '', tags: [],
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(collision.readAsStringSync(), 'user file');
+    expect(project.readAsBytesSync(), original);
+
+    collision.deleteSync();
+    // Even an exact marker is insufficient if unknown contents are present.
+    markOwned(previousDir(project), project);
+    previousFile(project).writeAsBytesSync(original);
+    final unknown = File(p.join(previousDir(project).path, 'unrelated.txt'))
+      ..writeAsStringSync('user directory');
+    expect((await LocalStorage(rootDir: tempRoot).listBooks()).single.id, book.id);
+    await expectLater(
+      restarted.updateBookMetadata(
+        bookDirPath: book.dirPath, author: 'other author', isbn: '', tags: [],
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(unknown.readAsStringSync(), 'user directory');
+    expect(previousFile(project).readAsBytesSync(), original);
+    expect(project.readAsBytesSync(), original);
+  });
+
+  test('concurrent progress saves from multiple storage instances retain every book', () async {
+    await Future.wait([
+      for (var i = 0; i < 40; i++)
+        LocalStorage(rootDir: tempRoot).saveProgress(ReadingProgress(
+          bookId: 'book-$i', chapterId: 'C001', edition: 'V1',
+          pageIndex: i, updatedAt: DateTime.utc(2026),
+        )),
+    ]);
+    final resumed = await LocalStorage(rootDir: tempRoot).loadAllProgress();
+    expect(resumed.length, 40);
+    for (var i = 0; i < 40; i++) {
+      expect(resumed['book-$i']?.pageIndex, i);
+    }
+    expect(previousDir(storage.progressFile).existsSync(), isFalse);
+  });
+
   test('persists app settings and reading progress reliably', () async {
     const settings = AppSettings(
       fontSize: 21.0,

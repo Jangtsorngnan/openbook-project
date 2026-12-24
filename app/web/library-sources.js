@@ -126,7 +126,7 @@
       return;
     }
     if(current!==generation||!visible)return;
-    await import('/web/public-source-reader.js?v=4').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
+    await import('/web/public-source-reader.js?v=5').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
     syncLanguageFilter([],data.languages||[]);
     results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));
@@ -221,10 +221,49 @@
     try{const ids=await local.importFiles([...input.files]);await OpenBookOffline.send('shell').catch(()=>{});localReader=null;await route();if(browserMode)await browserSources();else{await loadSources();drawCopies()}$('#copiesStatus').textContent='已导入 '+ids.length+' 本'}
     catch(e){$('#copiesStatus').textContent=e.message}finally{input.value=''}
   }
+  async function refreshDirectoryUI(){
+    const details=$('#privateDirectory'),supported=typeof window.showDirectoryPicker==='function';
+    details.hidden=!supported;if(!supported)return;
+    const local=await browserApi();if(!local){details.hidden=true;return;}
+    const state=await local.directoryStatus();
+    $('#directoryStatus').textContent=state.configured?state.name+(state.permission==='granted'?' · 已授权':' · 需要重新授权'):'尚未选择文件夹';
+    $('#directoryChoose').textContent=state.configured?'更换文件夹':'选择文件夹';
+    $('#directoryAuthorize').hidden=!state.configured||state.permission==='granted';
+    $('#directorySync').hidden=!state.configured||state.permission!=='granted';
+    $('#directoryForget').hidden=!state.configured;
+    $('#directoryScope').textContent=browserMode?'仅访问授权目录。新获取的书另存为新文件夹，不覆盖原书；取消关联或移除浏览器副本不删除硬盘文件。':'仅访问授权目录、同步至私人书架；本机程序公共下载沿用原工作区。取消关联不删除硬盘文件。';
+  }
+  let choosingDirectory=false;
+  async function updateDirectory(action){
+    if(choosingDirectory)return;
+    choosingDirectory=true;
+    const details=$('#privateDirectory'),status=$('#copiesStatus');
+    details.querySelectorAll('button').forEach(b=>b.disabled=true);
+    try{
+      const local=await browserApi();if(!local)throw Error('当前浏览器存储不可用');
+      const result=await action(local);
+      if(result?.ids){localReader=null;await OpenBookOffline.send('shell').catch(()=>{});await route();
+        if(browserMode)await browserSources();else{await loadSources();drawCopies();}
+        status.textContent='已同步 '+result.ids.length+' 本'+(result.skipped.length?'，跳过 '+result.skipped.length+' 本（'+result.skipped[0]+'）':'');}
+      else status.textContent='已更新文件夹设置';
+      await refreshDirectoryUI();
+    }catch(e){status.textContent=e.message||String(e);await refreshDirectoryUI().catch(()=>{});}
+    finally{choosingDirectory=false;details.querySelectorAll('button').forEach(b=>b.disabled=false);}
+  }
+  $('#directoryChoose').onclick=async()=>{
+    // Call the picker before any awaited operation to retain user activation.
+    let handle;
+    try{handle=await window.showDirectoryPicker({mode:'readwrite',id:'openbook-private'});}
+    catch(e){if(e.name!=='AbortError')$('#copiesStatus').textContent=e.message;return;}
+    await updateDirectory(async local=>{await local.setDirectory(handle);return local.syncDirectory();});
+  };
+  $('#directoryAuthorize').onclick=()=>updateDirectory(async local=>{await local.requestDirectoryAccess();return local.syncDirectory();});
+  $('#directorySync').onclick=()=>updateDirectory(local=>local.syncDirectory());
+  $('#directoryForget').onclick=()=>updateDirectory(local=>local.forgetDirectory());
   $('#importLocalBooks').onchange=e=>browserImport(e.target);
   $('#importLocalFiles').onchange=e=>browserImport(e.target);
   $('#sourcesButton').onclick=()=>{
-    dialog.showModal();$('#browserImport').hidden=false;$('#clearCatalog').hidden=browserMode;
+    dialog.showModal();$('#browserImport').hidden=false;$('#clearCatalog').hidden=browserMode;refreshDirectoryUI().catch(()=>{});
     if(browserMode)browserSources().catch(e=>$('#copiesStatus').textContent=e.message);
     else mutate('正在读取…',async()=>{await loadSources();drawCopies()});
   };
