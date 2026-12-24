@@ -374,13 +374,23 @@ class CatalogService {
     final document = XmlDocument.parse(source);
     final root = document.rootElement;
     if (root.name.local != 'svg') return false;
-    final width = double.tryParse(root.getAttribute('width') ?? '');
-    final height = double.tryParse(root.getAttribute('height') ?? '');
     final viewBox = (root.getAttribute('viewBox') ?? '')
         .trim()
         .split(RegExp(r'[ ,]+'))
         .map(double.tryParse)
         .toList();
+    if (viewBox.length != 4 ||
+        viewBox.any(
+          (value) => value == null || !value.isFinite || value.abs() > 4096,
+        ) ||
+        viewBox[2]! <= 0 ||
+        viewBox[3]! <= 0)
+      return false;
+    // Official covers may specify viewBox only; derive omitted dimensions.
+    final rawWidth = root.getAttribute('width'),
+        rawHeight = root.getAttribute('height');
+    final width = rawWidth == null ? viewBox[2] : double.tryParse(rawWidth);
+    final height = rawHeight == null ? viewBox[3] : double.tryParse(rawHeight);
     if (width == null ||
         height == null ||
         !width.isFinite ||
@@ -388,13 +398,7 @@ class CatalogService {
         width <= 0 ||
         height <= 0 ||
         width > 2048 ||
-        height > 2048 ||
-        viewBox.length != 4 ||
-        viewBox.any(
-          (value) => value == null || !value.isFinite || value.abs() > 4096,
-        ) ||
-        viewBox[2]! <= 0 ||
-        viewBox[3]! <= 0)
+        height > 2048)
       return false;
     const resources = {
       'pattern',

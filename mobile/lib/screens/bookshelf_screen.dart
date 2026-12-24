@@ -10,7 +10,6 @@ import '../models/book_models.dart';
 import '../models/reader_models.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
-import '../widgets/book_cover.dart';
 import '../widgets/shelf_book_card.dart';
 import '../widgets/book_metadata_dialog.dart';
 import 'ai_companion_screen.dart';

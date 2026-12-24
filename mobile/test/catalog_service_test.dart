@@ -30,6 +30,7 @@ void main() {
           ('large', '数据/资源/封面.svg'),
           ('huge', '数据/资源/封面.svg'),
           ('cycle', '数据/资源/封面.svg'),
+          ('viewbox', '数据/资源/封面.svg'),
         ])
           {
             'id': entry.$1,
@@ -55,6 +56,11 @@ void main() {
         );
       if (request.url.path.contains('/large/'))
         return http.Response('x' * (257 * 1024), 200);
+      if (request.url.path.contains('/viewbox/'))
+        return http.Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1100"><rect width="800" height="1100" fill="#345678"/></svg>',
+          200,
+        );
       if (request.url.path.contains('/huge/'))
         return http.Response(
           '<svg xmlns="http://www.w3.org/2000/svg" width="800000" height="110" viewBox="0 0 80 110"><rect/></svg>',
@@ -85,7 +91,8 @@ void main() {
     expect(await service.loadCover(entries[4]), isNull);
     expect(await service.loadCover(entries[5]), isNull);
     expect(await service.loadCover(entries[6]), isNull);
-    expect(seen.length, 6);
+    expect(await service.loadCover(entries[7]), isNotNull);
+    expect(seen.length, 7);
     expect(
       seen.every(
         (uri) =>

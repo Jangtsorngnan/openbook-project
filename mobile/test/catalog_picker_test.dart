@@ -252,8 +252,15 @@ void main() {
       await tester.tap(find.byKey(const Key('shelf_list_mode')));
       await tester.pumpAndSettle();
       expect(controller.settings.shelfListMode, isTrue);
-      // Explicit action fetches one book. Directory remains visible.
-      await tester.tap(find.byKey(Key('catalog_action_${itemB.localId}')));
+      // Both the labeled action and card invite the same one-book acquisition.
+      expect(
+        find.descendant(
+          of: find.byKey(Key('catalog_action_${itemB.localId}')),
+          matching: find.text('获取'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(Key('book_card_${itemB.localId}')));
       await tester.pumpAndSettle();
       expect(service.selected, 'B');
       expect(find.text('《作品B》已可离线阅读'), findsOneWidget);

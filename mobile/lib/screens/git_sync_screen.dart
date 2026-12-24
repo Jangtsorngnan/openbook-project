@@ -496,13 +496,18 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                           ),
                         );
                     final fetching = _installing == book.localId;
+                    final VoidCallback? action = fetching
+                        ? null
+                        : installed != null
+                        ? () => _readCatalogBook(installed)
+                        : busy || _catalogCached
+                        ? null
+                        : () => _installBook(book);
                     return ShelfBookCard(
                       book: summary,
                       einkMode: eink,
                       listMode: ctrl.settings.shelfListMode,
-                      onOpen: installed == null || fetching
-                          ? null
-                          : () => _readCatalogBook(installed),
+                      onOpen: action,
                       cover:
                           installed?.coverPath != null ||
                               eink ||
@@ -518,15 +523,9 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                       actionLabel: fetching
                           ? '正在获取…'
                           : installed == null
-                          ? '下载'
+                          ? '获取'
                           : '阅读',
-                      onAction: fetching
-                          ? null
-                          : installed != null
-                          ? () => _readCatalogBook(installed)
-                          : busy || _catalogCached
-                          ? null
-                          : () => _installBook(book),
+                      onAction: action,
                       onUpdate: update && !busy
                           ? () => _installBook(book)
                           : null,
@@ -617,7 +616,15 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
           },
           child: Scaffold(
             appBar: AppBar(
-              title: const Text('公共书库'),
+              leading: _showSourceSettings
+                  ? IconButton(
+                      key: const Key('source_settings_toggle'),
+                      tooltip: '返回公共书架',
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: _toggleSourceSettings,
+                    )
+                  : null,
+              title: Text(_showSourceSettings ? '书库来源' : '公共书库'),
               bottom: PreferredSize(
                 preferredSize: const Size.fromHeight(1),
                 child: Container(height: 1, color: palette.border),
@@ -628,12 +635,6 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                 : ListView(
                     padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
                     children: <Widget>[
-                      TextButton.icon(
-                        key: const Key('source_settings_toggle'),
-                        onPressed: _toggleSourceSettings,
-                        icon: const Icon(Icons.arrow_back),
-                        label: const Text('返回公共书架'),
-                      ),
                       if (_showSourceSettings) ...<Widget>[
                         _SectionCard(
                           einkMode: eink,
