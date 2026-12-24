@@ -408,7 +408,7 @@ class CatalogService {
           name:row['name'] as String,url:row['url'] as String,branch:'main',token:''),
       ],stale:stale);
 
-  Future<({Uint8List bytes,String? mode})> _getRegistry(http.Client client,Uri uri) async {
+  Future<({Uint8List bytes,String? mode,String? stamp})> _getRegistry(http.Client client,Uri uri) async {
     const total=Duration(seconds:10);
     final clock=Stopwatch()..start();
     final abort=Completer<void>();
@@ -428,7 +428,7 @@ class CatalogService {
         if(out.length+chunk.length>_registryLimit)_invalid('书库登记超过大小上限');
         out.add(chunk);
       }
-      return (bytes:out.takeBytes(),mode:response.headers['x-openbook-registry']);
+      return (bytes:out.takeBytes(),mode:response.headers['x-openbook-registry'],stamp:response.headers['x-openbook-registry-time']);
     }finally{
       deadline.cancel();stop();
       try{await iterator?.cancel().timeout(const Duration(milliseconds:200));}catch(_){/* request aborted */}
@@ -442,16 +442,36 @@ class CatalogService {
   }) async {
     final transport=client ?? defaultClient ?? http.Client();
     final cache=cacheDir==null?null:File(p.join(cacheDir.path,_registryCache));
-    Future<RegisteredCatalogs> fresh(List<Map<String,dynamic>> rows) async {
+    bool validTime(dynamic at)=>at is int&&at>0&&at<=DateTime.now().millisecondsSinceEpoch;
+    int? parseTime(String? text){
+      if(text==null||!RegExp(r'^\d+$').hasMatch(text))return null;
+      final at=int.tryParse(text);return validTime(at)?at:null;
+    }
+    Future<({List<Map<String,dynamic>> rows,int at})?> saved() async {
+      if(cache==null)return null;
+      try{
+        if(await cache.length()>_registryLimit+1024)return null;
+        final body=jsonDecode(await cache.readAsString());
+        // Never attach the present time to a legacy or invalid cache.
+        if(body is! Map||!validTime(body['at']))return null;
+        return (rows:_registryRows(body,root:true),at:body['at'] as int);
+      }catch(_){return null;}
+    }
+    Future<void> keep(List<Map<String,dynamic>> rows,int at) async {
       if(cache!=null){
         try{
-          final bytes=Uint8List.fromList(utf8.encode(jsonEncode({'schema':1,'revision':'last-valid','sources':rows})));
-          if(bytes.length<=_registryLimit)await _writeCatalogCache(cache,bytes);
+          final previous=await saved();
+          if(previous!=null&&at<previous.at)return;
+          final bytes=Uint8List.fromList(utf8.encode(jsonEncode({'schema':1,'revision':'last-valid','at':at,'sources':rows})));
+          if(bytes.length<=_registryLimit+1024)await _writeCatalogCache(cache,bytes);
         }on FileSystemException{/* cache optional */}
       }
+    }
+    Future<RegisteredCatalogs> fresh(List<Map<String,dynamic>> rows,{int? at}) async {
+      await keep(rows,at??DateTime.now().millisecondsSinceEpoch);
       return _registryResult(rows);
     }
-    List<Map<String,dynamic>>? serverCache;
+    ({List<Map<String,dynamic>> rows,int? at})? serverCache;
     try{
       try{
         final site=officialTransportUri(siteCatalogUrl);
@@ -459,24 +479,33 @@ class CatalogService {
           final reply=await _getRegistry(transport,site.replace(path:'/api/public-sources'));
           final raw=jsonDecode(utf8.decode(reply.bytes));
           final rows=_registryRows(raw,root:false);
-          if(reply.mode=='configured'||reply.mode=='git'||(reply.mode==null&&raw is List&&raw.isNotEmpty)){
+          if(reply.mode=='configured'||(reply.mode==null&&raw is List&&raw.isNotEmpty)){
             return await fresh(rows);
           }
-          if(reply.mode=='cache')serverCache=rows;
+          if(reply.mode=='git'||reply.mode=='cache'){
+            final at=parseTime(reply.stamp);
+            serverCache=(rows:rows,at:at);
+            final previous=await saved();
+            // The backend may serve a recent snapshot. Its actual verification
+            // time is authoritative; a read or retry never renews that time.
+            if(reply.mode=='git'&&at!=null&&(previous==null||at>=previous.at)){
+              return await fresh(rows,at:at);
+            }
+          }
         }
       }catch(_){/* configured authority unavailable; use fixed Git root */}
       try{
         final reply=await _getRegistry(transport,Uri.parse(registryUrl));
         return await fresh(_registryRows(jsonDecode(utf8.decode(reply.bytes)),root:true));
       }catch(_){/* never replace last valid registry with malformed or failed response */}
-      if(cache!=null){
-        try{
-          if(await cache.length()<=_registryLimit){
-            return _registryResult(_registryRows(jsonDecode(await cache.readAsString()),root:true),stale:true);
-          }
-        }catch(_){/* no valid local cache */}
+      final previous=await saved();
+      final remote=serverCache;
+      if(remote!=null&&(previous==null||(remote.at!=null&&remote.at!>=previous.at))){
+        if(remote.at!=null)await keep(remote.rows,remote.at!);
+        return _registryResult(remote.rows,stale:true);
       }
-      return _registryResult(serverCache??const [],stale:serverCache!=null);
+      if(previous!=null)return _registryResult(previous.rows,stale:true);
+      return const RegisteredCatalogs([]);
     }finally{if(client==null&&defaultClient==null)transport.close();}
   }
 
