@@ -74,7 +74,7 @@ async function openBook(source,b,summary){
     return [e,...[...editions].filter(k=>/^V\d+$/.test(k)&&+k.slice(1)<+n[1]&&language(k)===language(e)).sort((a,b)=>+b.slice(1)-+a.slice(1))];
   };
   Object.assign(summary,{editions:[...editions],edition_languages:langs,start:m.chapters[0],edition:m.edition});
-  const info={...summary,edition:m.edition,editions:[...editions],edition_languages:langs,start:m.chapters.includes(project.start)?project.start:m.chapters[0],toc:m.chapters.map((id,i)=>({id,title:'第 '+(i+1)+' 章'}))};
+  const info={...summary,description:project.description,source_edition:project.source_edition,edition_metadata:project.edition_metadata,reference_editions:project.reference_editions,edition:m.edition,editions:[...editions],edition_languages:langs,start:m.chapters.includes(project.start)?project.start:m.chapters[0],toc:m.chapters.map((id,i)=>({id,title:'第 '+(i+1)+' 章'}))};
   async function chapter(code,edition){
     valid(m.chapters.includes(code)&&editions.has(edition));
     const original=await get('数据/原文/'+code+'.json'), blocks=Array.isArray(original)?original:original?.blocks;

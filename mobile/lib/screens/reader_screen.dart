@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../models/ai_config.dart';
 import '../models/book_models.dart';
+import '../models/book_bibliography.dart';
 import '../models/reader_models.dart';
 import '../services/volume_key_service.dart';
 import '../state/app_controller.dart';
@@ -1987,6 +1988,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   Widget _buildTocDrawer(OpenBookPalette palette, bool eink) {
+    final bibliography = bookBibliography(widget.book.bibliography, _edition);
     return Drawer(
       child: SafeArea(
         child: Column(
@@ -2020,6 +2022,40 @@ class _ReaderScreenState extends State<ReaderScreen>
                 ],
               ),
             ),
+            if (bibliography.isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  key: const Key('reader_book_bibliography'),
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      title: const Text('书籍信息'),
+                      content: SizedBox(
+                        width: 380,
+                        child: SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final section in bibliography) ...[
+                                Text(section.title, style: TextStyle(fontWeight: FontWeight.w600, color: palette.ink)),
+                                for (final line in section.lines)
+                                  Padding(padding: const EdgeInsets.only(top: 4), child: Text(line)),
+                                const SizedBox(height: 12),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭')),
+                      ],
+                    ),
+                  ),
+                  child: const Text('书籍信息'),
+                ),
+              ),
             Expanded(
               child: ListView.separated(
                 itemCount: _toc.length,

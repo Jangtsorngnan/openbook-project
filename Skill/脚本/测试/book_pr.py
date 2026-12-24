@@ -143,6 +143,25 @@ class BookPR(unittest.TestCase):
         self.assertEqual(meta["reference_editions"],[dict(title="Reference",isbn="9780140328721",language="en")])
         self.assertNotIn("isbn",meta)
         self.assertEqual(json.loads(path.read_bytes()),info)  # Working draft is never modified.
+        # Exercise the actual Rust reader on the reviewed output in Linux CI.
+        if os.environ.get("OPENBOOK_RUST_BIN"):
+            sys.path.insert(0,str(CLI.parents[2]/"app"/"tests"))
+            from contract import request, server
+            binary=Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True)
+            with server(self.tmp,self.tmp/"bibliography-data",binary,direct=self.repo) as port:
+                status,headers,body=request(port,"/api/books")
+                self.assertEqual(status,200)
+                self.assertEqual(headers["x-openbook-backend"],"rust")
+                book=next(b for b in json.loads(body)["books"] if b["title"]=="同名作品")
+                self.assertFalse({"description","source_edition","edition_metadata","reference_editions","isbn"} & book.keys())
+                status,_,body=request(port,f"/api/book/{book['id']}?edition=V1")
+                self.assertEqual(status,200)
+                details=json.loads(body)
+                for field in ("description","source_edition","edition_metadata","reference_editions"):
+                    self.assertEqual(details[field],meta[field])
+                self.assertNotIn(b"PRIVATE",body)
+                self.assertNotIn("isbn",details)
+            print("PASS Rust reader HTTP bibliography from reviewed book output")
 
     def test_invalid_optional_metadata_does_not_block_legacy_publication(self):
         path = self.data/"项目.json"

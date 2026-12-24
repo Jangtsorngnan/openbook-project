@@ -62,6 +62,13 @@ jobs:
         run: |
           cargo +stable test --manifest-path app/Cargo.toml --locked --no-default-features
           node --test app/tests/*.test.cjs
+      - name: Exercise actual browser public-source bibliography
+        if: matrix.platform == 'linux-x64'
+        run: |
+          python -m pip install playwright
+          export OPENBOOK_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -x "$OPENBOOK_TEST_CHROMIUM"
+          python app/tests/public-source-browser.py
       - name: Build reader without optional AI models
         run: cargo +stable build --manifest-path app/Cargo.toml --locked --release --no-default-features
       - name: Exercise Rust-only HTTP and startup contracts
