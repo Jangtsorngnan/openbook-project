@@ -64,6 +64,23 @@ void main() {
     );
   });
 
+  testWidgets('Private shelf exposes import and subscription without a third shelf', (tester) async {
+    tester.view.physicalSize = const Size(320, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(OpenBookApp(controller: controller));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('private_import_subscribe')));
+    await tester.pumpAndSettle();
+    expect(find.text('导入本地书稿'), findsOneWidget);
+    expect(find.text('订阅书库'), findsOneWidget);
+    await tester.tap(find.text('订阅书库'));
+    await tester.pumpAndSettle();
+    expect(find.byType(GitSyncScreen), findsOneWidget);
+    expect(find.text('自定义来源'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'Private shelf keeps legacy favorites and reading progress while remembering display mode',
     (tester) async {
