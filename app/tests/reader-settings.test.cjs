@@ -67,9 +67,13 @@ test('reader settings has a labelled gear and preserves the existing dialog trig
 test('language groups use metadata only, distinguish empty and legacy editions',()=>{
   const scope=vm.createContext({});vm.runInContext(src.slice(src.indexOf('const BookLanguages='),src.indexOf('const Reader='))+';globalThis.L=BookLanguages;',scope);
   const L=scope.L,book={source_language:'en',translation_languages:['zh','ja','de','zh'],editions:['V1','V2','V3','V4','V5'],edition_languages:{V1:'zh',V2:'zh',V3:'ja',V4:'fr'}};
-  assert.equal(L.cardText(book).text,'原 英 · 译 中 日');assert.equal(L.cardText(book).extra,1);
-  assert.equal(L.cardText({...book,edition:'V3'}).text,'原 英 · 译 日 中');
-  assert.ok(!L.cardText(book,Infinity).text.includes('法'));
+  assert.equal(L.cardText(book).text,'原 英 · 译 中 德');assert.equal(L.cardText(book).extra,1);
+  assert.equal(L.cardText({...book,edition:'V3'}).text,'原 英 · 译 中 日');
+  assert.equal(L.cardText({...book,edition:'V1'},2,'ja').text,'原 英 · 译 日 中');
+  assert.equal(L.cardText(book,2,'fr').text,'原 英 · 译 中 德');
+  assert.equal(L.cardText({source_language:'en',translation_languages:['zh-hant','zh','de']},2,'zh-hant').text,'原 英 · 译 繁中 德');
+  assert.equal(L.cardText({source_language:'en',translation_languages:['zh-hant','de']},2,'zh-cn').text,'原 英 · 译 繁中 德');
+  assert.equal(L.cardText(book,Infinity).text,'原 英 · 译 中 德 日');assert.ok(!L.cardText(book,Infinity).text.includes('法'));
   assert.equal(L.cardText({source_language:'zh',translation_languages:['zh']}).text,'原/译 中');
   assert.equal(L.cardText({source_language:'en',edition_languages:{V1:'zh'},editions:['V1']}).text,'原 英');
   assert.equal(L.cardText({source_language:'unknown',edition:'V1',count:2}).text,'');

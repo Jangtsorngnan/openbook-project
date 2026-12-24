@@ -35,18 +35,23 @@ const BookLanguages=(()=>{
     for(const [ed,lang] of map){if(!groups.has(lang))groups.set(lang,[]);groups.get(lang).push(ed)}
     return groups;
   };
-  const catalog=book=>{
+  // The UI currently uses Chinese; there is no persisted user target-language setting.
+  // Keep the same ordering on native and Web: preferred, readable default, code order.
+  const catalog=(book,preferred='zh')=>{
     const source=code(book?.source_language);
     const langs=Array.isArray(book?.translation_languages)?book.translation_languages:[];
-    const translations=[...new Set(langs.map(code).filter(Boolean))];
+    const remaining=[...new Set(langs.map(code).filter(Boolean))].sort();
     const current=code(Object.hasOwn(book?.edition_languages||{},book?.edition)?book.edition_languages[book.edition]:null);
-    // The default readable translation is the most useful visible language.
-    const index=translations.indexOf(current);
-    if(index>0){translations.splice(index,1);translations.unshift(current)}
-    return {source,translations};
+    const want=code(preferred), base=want.split('-')[0], ordered=[];
+    const move=lang=>{const i=remaining.indexOf(lang);if(i>=0)ordered.push(...remaining.splice(i,1));};
+    const find=(lang,root)=>lang&&(remaining.includes(lang)?lang:remaining.find(value=>value===root)||remaining.find(value=>value.split('-')[0]===root));
+    const match=find(want,base)||find('zh','zh');
+    if(match)move(match);
+    if(current)move(current);
+    return {source,translations:[...ordered,...remaining]};
   };
-  const cardText=(book,max=2)=>{
-    const {source,translations}=catalog(book);
+  const cardText=(book,max=2,preferred='zh')=>{
+    const {source,translations}=catalog(book,preferred);
     const uniqueLabels=[...new Set(translations.map(label))];
     if(source&&uniqueLabels.length===1&&uniqueLabels[0]===label(source))return {text:'原/译 '+label(source),extra:0,full:'原文：'+full(source)+'；译文：'+translations.map(full).join('、')};
     const labels=uniqueLabels.slice(0,max),extra=Math.max(0,uniqueLabels.length-max);
