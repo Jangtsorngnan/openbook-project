@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openbook_mobile/data/local_storage.dart';
@@ -31,6 +32,30 @@ Map<String, String> fixture(
     ]),
     '${prefix}数据/V1/C001.json': jsonEncode({'C001-B0001': translation}),
   };
+}
+
+Map<String, String> portable(String folder, {String chapter = 'C001', String id = 'portable-test'}) {
+  final entries = {
+    for (final entry in fixture(folder).entries)
+      entry.key.replaceAll('C001.json', '$chapter.json'): entry.value,
+  };
+  final files = [
+    for (final entry in entries.entries)
+      {
+        'path': entry.key.substring(folder.length + 1),
+        'bytes': utf8.encode(entry.value).length,
+        'sha256': sha256.convert(utf8.encode(entry.value)).toString(),
+      }
+  ];
+  entries['$folder/manifest.json'] = jsonEncode({
+    'schema': 1,
+    'id': id,
+    'edition': 'V1',
+    'chapters': [chapter],
+    'bytes': files.fold<int>(0, (n, f) => n + (f['bytes'] as int)),
+    'files': files,
+  });
+  return entries;
 }
 
 Uint8List zip(Map<String, String> entries) {
@@ -197,6 +222,82 @@ void main() {
       expect((await storage.listBooks()).single.title, '本机书');
     },
   );
+
+  test('portable manifest checks hashes with valid regenerated ZIP CRC', () async {
+    const folder = '便携书';
+    final book = portable(folder);
+    final manifestPath = '$folder/manifest.json';
+    final path = '$folder/数据/V1/C001.json';
+    await service.importArchive(zip(fixture('旧书')), booksDir: storage.booksDir);
+    Map<String, String> changeManifest(void Function(Map) update) {
+      final changed = Map<String, String>.from(book);
+      final manifest = jsonDecode(changed[manifestPath]!) as Map;
+      update(manifest);
+      changed[manifestPath] = jsonEncode(manifest);
+      return changed;
+    }
+    final wrongCase = Map<String, String>.from(book);
+    wrongCase['$folder/Manifest.json'] = wrongCase.remove(manifestPath)!;
+    for (final entries in [
+      {...book, path: jsonEncode({'C001-B0001': '坏文'})}, // same length, new CRC
+      {...book, '$folder/数据/额外/未登记.json': '{}'},
+      Map<String, String>.from(book)..remove(path),
+      changeManifest((m) => m['bytes'] = 1),
+      changeManifest((m) => m['chapters'] = ['C002']),
+      changeManifest((m) => m['edition'] = 'INVALID'),
+      changeManifest((m) => (m['files'] as List)[0]['path'] = '../escape'),
+      changeManifest((m) => (m['files'] as List)[1]['path'] = (m['files'] as List)[0]['path']),
+      wrongCase,
+      {...book, manifestPath: 'not valid JSON'},
+    ]) {
+      await expectLater(service.importArchive(zip(entries), booksDir: storage.booksDir), throwsA(anything));
+      final books = await storage.listBooks();
+      expect(books.single.title, '旧书');
+      expect(storage.parser.loadChapter(books.single, 'C001').blocks.single.translatedText, '译文');
+    }
+    expect(await service.importArchive(zip(book), booksDir: storage.booksDir), [folder]);
+    final imported = (await storage.listBooks()).firstWhere((b) => b.title == folder);
+    expect(storage.parser.loadChapter(imported, 'C001').blocks.single.translatedText, '译文');
+    expect(File(imported.dirPath + '/manifest.json').readAsStringSync(), book[manifestPath]);
+    // Existing copy is not overwritten even with an internally consistent package.
+    await expectLater(service.importArchive(zip(book), booksDir: storage.booksDir), throwsA(isA<GitSyncException>()));
+  });
+
+  test('portable manifest ID is unique across private folders and batch, not legacy', () async {
+    final original = portable('第一目录');
+    await service.importArchive(zip(original), booksDir: storage.booksDir);
+    final preexisting = (await storage.listBooks()).single;
+    await expectLater(
+      service.importArchive(zip(portable('另一目录')), booksDir: storage.booksDir),
+      throwsA(isA<GitSyncException>()),
+    );
+    await expectLater(
+      service.importArchive(zip({...portable('甲', id: 'batch-id'), ...portable('乙', id: 'batch-id')}),
+          booksDir: storage.booksDir),
+      throwsA(isA<GitSyncException>()),
+    );
+    expect((await storage.listBooks()).single.id, preexisting.id);
+    expect(storage.parser.loadChapter(preexisting, 'C001').blocks.single.translatedText, '译文');
+    // Two genuinely distinct portable books and old no-manifest archives remain valid.
+    await service.importArchive(zip(portable('新书', id: 'distinct-id')), booksDir: storage.booksDir);
+    await service.importArchive(zip(fixture('旧书')), booksDir: storage.booksDir);
+    expect((await storage.listBooks()).map((b) => b.title),
+        unorderedEquals(['第一目录', '新书', '旧书']));
+  });
+
+  test('portable chapter identifiers preserve Unicode but reject dots and excessive length', () async {
+    for (final chapter in ['C.001', List.filled(129, 'a').join()]) {
+      await expectLater(
+        service.importArchive(zip(portable('坏章节', chapter: chapter)), booksDir: storage.booksDir),
+        throwsA(isA<GitSyncException>()),
+      );
+      expect(await storage.listBooks(), isEmpty);
+    }
+    await service.importArchive(zip(portable('Unicode书', chapter: '序章一')), booksDir: storage.booksDir);
+    final book = (await storage.listBooks()).single;
+    expect(book.chapterIds, ['序章一']);
+    expect(storage.parser.loadChapter(book, '序章一').blocks.single.translatedText, '译文');
+  });
 
   testWidgets(
     'private shelf Settings opens offline import; cancellation writes nothing',
