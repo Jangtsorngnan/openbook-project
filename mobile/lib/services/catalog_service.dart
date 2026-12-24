@@ -59,6 +59,7 @@ class CatalogBook {
     this.author,
     this.sourceLanguage,
     this.translationLanguages,
+    this.defaultTranslationLanguage,
     this.coverUri,
     this.fallbackManifest,
     this.fallbackCover,
@@ -67,7 +68,7 @@ class CatalogBook {
   final Uri catalog, manifest;
   final Uri? coverUri, fallbackManifest, fallbackCover;
   final String author;
-  final String? sourceLanguage;
+  final String? sourceLanguage, defaultTranslationLanguage;
   final List<String> translationLanguages;
   final String sourceName, id, title, languages, digest;
   final int? bytes;
@@ -79,7 +80,9 @@ class CatalogBook {
     title: title,
     author: author,
     isbn: '',
-    defaultEdition: '',
+    defaultEdition: translationLanguages.contains(defaultTranslationLanguage)
+        ? 'catalog-${translationLanguages.indexOf(defaultTranslationLanguage!)}'
+        : '',
     editions: [
       for (var i = 0; i < translationLanguages.length; i++) 'catalog-$i',
     ],
@@ -570,6 +573,9 @@ class CatalogService {
                   case final String lang)
                 lang,
             ]),
+      entry['edition_languages'] is Map && entry['edition'] is String
+          ? normalizeBookLanguage((entry['edition_languages'] as Map)[entry['edition']])
+          : null,
       _coverUri(deliveryUri ?? uri, entry),
       deliveryUri == null ? null : _relative(uri, manifest),
       deliveryUri == null ? null : _coverUri(uri, entry),
