@@ -60,6 +60,8 @@ ZIP 与单文件分别不超过 32 MiB，解压含清单总计不超过 160 MiB�
 
 发布书库时，使用 UTF-8 JSON。目录 `catalog.json` 声明 `schema: 1` 与 `books` 数组。每本书包含稳定且在当前目录唯一的 `id`、目录相对路径 `path`、`title`、清单文件总字节数 `bytes`，以及 `locator` 对象。定位信息的 `kind` 为 `repo-relative`，`manifest` 为 `<path>/manifest.json`，`sha256` 为清单原始文件内容的 SHA-256（小写十六进制）。目录可同时提供 `title_original`、`author`、`tags`、`source_language`、`target_language` 及 `translation_languages` 供浏览。可选 `description` 为作品简介折叠空白后最多 280 字的短摘要；具体底本、参考版本及 ISBN 只保存在单书元数据中。
 
+目录可用 `cover` 标明相对书目录的封面路径，如 `数据/资源/封面.svg`。Web 仅预览该位置名为「封面」的 svg、png、jpg、jpeg、webp 文件，单张不超过 512 KiB。预览只作展示，缺失、超限或加载失败时用占位封面。获取整书时仍按清单校验所有文件。
+
 每书清单同样声明 `schema: 1`，提供与目录一致的 `id`、`bytes`，以及默认 `edition`、`chapters`（原文章节 ID 数组）和 `files`。每个文件条目包含相对本书目录的 `path`、精确 `bytes` 和原始内容的 `sha256`。文件从 `数据/` 开始，包含阅读所需的项目元数据、原文章节、各译本和图片。路径使用 `/`，同一书内路径需唯一，避免大小写冲突。每次改动书稿时，先更新各文件的字节数和校验值，再更新目录内对应的清单校验值。可参考[公版总目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json)与[单书清单](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/星之彩/manifest.json)。
 
 每个目录上限 4 MiB、10,000 本书，较大的书库可拆成多个目录来源。每书清单上限 1 MiB，每个文件最多 32 MiB，每书合计最多 160 MiB、2,500 个文件。目录地址和书籍 ID 保持稳定，方便更新后接续阅读或恢复收藏。校验值用于验证下载文件与目录一致，公开授权与来源仍须按[贡献指南](../CONTRIBUTING.md)核对。
