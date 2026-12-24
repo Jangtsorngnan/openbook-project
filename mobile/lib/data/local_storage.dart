@@ -12,10 +12,18 @@ import 'openbook_parser.dart';
 
 /// 管理 OpenBook 本地文档目录：内置示例书展开、书目扫描、元数据原子写回、设置与阅读进度持久化。
 class LocalStorage {
-  LocalStorage({required this.rootDir, this.parser = const OpenBookParser()});
+  LocalStorage({
+    required this.rootDir,
+    this.parser = const OpenBookParser(),
+    this.replaceFileForTesting,
+  });
 
   final Directory rootDir;
   final OpenBookParser parser;
+  // Fault injection is used only by storage tests; recovery always uses the
+  // real filesystem rename, even when replacement fails.
+  final void Function(File temporary, File target)? replaceFileForTesting;
+  final Set<String> _recoveredPaths = <String>{};
 
   bool _restoredCatalogCopies = false;
 
@@ -31,6 +39,7 @@ class LocalStorage {
       File(p.join(stateDir.path, 'download-metadata', '$bookId.json'));
 
   Map<String, String> loadFavorites() {
+    _recoverAtomicFile(_favoritesFile);
     try {
       if (!_favoritesFile.existsSync()) return {};
       final data = jsonDecode(_favoritesFile.readAsStringSync()) as Map;
@@ -47,6 +56,7 @@ class LocalStorage {
 
   BookSummary _withDownloadMetadata(BookSummary book) {
     final file = _downloadMetadata(book.id);
+    _recoverAtomicFile(file);
     try {
       if (!file.existsSync()) return book;
       final info = jsonDecode(file.readAsStringSync()) as Map;
@@ -86,6 +96,7 @@ class LocalStorage {
   /// 首次启动自动展开内置示例书《山谷来信》到本地文档目录，实现零网络开箱即读。
   Future<bool> seedDemoBookIfNeeded({AssetBundle? bundle}) async {
     await ensureDirectories();
+    _recoverAtomicFile(_demoSeededMarker);
     if (_demoSeededMarker.existsSync()) {
       return false;
     }
@@ -139,6 +150,8 @@ class LocalStorage {
         if (entity is! Directory || p.basename(entity.path).startsWith('.')) {
           continue;
         }
+        // A killed metadata save may have left the previous project file.
+        if (root == booksDir) _recoverAtomicFile(_projectFile(entity));
         final source = root == managed
             ? CatalogService.sourceLabel(entity)
             : null;
@@ -162,6 +175,10 @@ class LocalStorage {
     BookSummary? downloadedBook,
   }) async {
     final bookDir = Directory(bookDirPath);
+    final projectFile = _projectFile(bookDir);
+    if (downloadedBook == null || downloadedBook.catalogSource == null) {
+      _recoverAtomicFile(projectFile);
+    }
     final current = parser.readProjectMeta(bookDir);
     final cleanTags = <String>[];
     for (final tag in tags) {
@@ -191,7 +208,6 @@ class LocalStorage {
       tags: cleanTags,
     );
 
-    final projectFile = File(p.join(bookDir.path, '数据', '项目.json'));
     if (!projectFile.parent.existsSync()) {
       await projectFile.parent.create(recursive: true);
     }
@@ -213,6 +229,7 @@ class LocalStorage {
 
   Future<AppSettings> loadSettings() async {
     await ensureDirectories();
+    _recoverAtomicFile(settingsFile);
     if (!settingsFile.existsSync()) {
       return const AppSettings();
     }
@@ -243,6 +260,7 @@ class LocalStorage {
 
   Future<Map<String, ReadingProgress>> loadAllProgress() async {
     await ensureDirectories();
+    _recoverAtomicFile(progressFile);
     if (!progressFile.existsSync()) {
       return <String, ReadingProgress>{};
     }
@@ -275,6 +293,7 @@ class LocalStorage {
   }
 
   Map<String, ReadingProgress> _readAllProgressSync() {
+    _recoverAtomicFile(progressFile);
     if (!progressFile.existsSync()) {
       return <String, ReadingProgress>{};
     }
@@ -300,6 +319,8 @@ class LocalStorage {
 
   Future<List<GitRepoSource>> loadRepos() async {
     await ensureDirectories();
+    _recoverAtomicFile(_repoPresetMigrationMarker);
+    _recoverAtomicFile(reposFile);
     final migratedBefore = _repoPresetMigrationMarker.existsSync();
     if (!reposFile.existsSync()) {
       if (migratedBefore) return <GitRepoSource>[];
@@ -365,6 +386,7 @@ class LocalStorage {
   }
 
   Future<void> _markRepoPresetMigrated() async {
+    _recoverAtomicFile(_repoPresetMigrationMarker);
     if (!_repoPresetMigrationMarker.existsSync()) {
       await _atomicWriteString(_repoPresetMigrationMarker, '1\n');
     }
@@ -375,23 +397,95 @@ class LocalStorage {
     await _atomicWriteString(reposFile, '${encoder.convert(repos)}\n');
   }
 
-  Future<void> _atomicWriteString(File target, String content) async {
-    if (!target.parent.existsSync()) {
-      target.parent.createSync(recursive: true);
-    }
-    final tmp = File(
-      '${target.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
-    );
-    tmp.writeAsStringSync(content, encoding: utf8, flush: true);
-    try {
+  static File _projectFile(Directory bookDir) =>
+      File(p.join(bookDir.path, '数据', '项目.json'));
+
+  // A backup is prepared in a unique sibling directory, fully flushed, and
+  // then published under this reserved name. Nothing ever copies bytes over
+  // the live target: only same-directory renames can publish a complete file.
+  static File _previous(File target) => File(
+    p.join(target.parent.path, '.${p.basename(target.path)}.openbook-previous'),
+  );
+
+  static String _stagingPrefix(File target) =>
+      '.${p.basename(target.path)}.openbook-write-';
+
+  void _recoverAtomicFile(File target) {
+    final previous = _previous(target);
+    if (previous.existsSync()) {
+      // A present target is a complete committed (or unchanged) file.
+      // If replacement interrupted after losing the target, restore old bytes.
       if (target.existsSync()) {
-        target.deleteSync();
+        try {
+          previous.deleteSync();
+        } on FileSystemException {
+          // Reading complete live data is still safe; retry cleanup later.
+        }
+      } else {
+        previous.renameSync(target.path);
       }
-      tmp.renameSync(target.path);
-    } catch (_) {
-      tmp.copySync(target.path);
-      if (tmp.existsSync()) {
-        tmp.deleteSync();
+    }
+    // On first access in this app instance, discard only our own interrupted
+    // staging directories. Never promote an uncommitted temporary payload.
+    if (_recoveredPaths.add(p.normalize(target.absolute.path)) &&
+        target.parent.existsSync()) {
+      for (final entity in target.parent.listSync(followLinks: false)) {
+        if (entity is Directory &&
+            p.basename(entity.path).startsWith(_stagingPrefix(target))) {
+          try {
+            entity.deleteSync(recursive: true);
+          } on FileSystemException {
+            // The staging directory is never a readable book or state file.
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _atomicWriteString(File target, String content) async {
+    // No await between staging, replacement, and cleanup: this also keeps
+    // saveProgress's read/modify/write serialized within the app isolate.
+    _recoverAtomicFile(target);
+    target.parent.createSync(recursive: true);
+    final staging = target.parent.createTempSync(_stagingPrefix(target));
+    final payload = File(p.join(staging.path, 'payload'));
+    final previous = _previous(target);
+    try {
+      payload.writeAsStringSync(content, encoding: utf8, flush: true);
+      if (target.existsSync()) {
+        final saved = File(p.join(staging.path, 'previous'));
+        saved.writeAsBytesSync(target.readAsBytesSync(), flush: true);
+        saved.renameSync(previous.path);
+      }
+      try {
+        final replace = replaceFileForTesting;
+        if (replace == null) {
+          payload.renameSync(target.path);
+        } else {
+          replace(payload, target);
+        }
+      } catch (_) {
+        // A failed rename should not remove the destination on a normal local
+        // filesystem; retain its original bytes even on an abnormal failure.
+        if (previous.existsSync() && !target.existsSync()) {
+          previous.renameSync(target.path);
+        }
+        rethrow;
+      }
+      // A cleanup failure does not undo the completed rename; restart will
+      // recognize the live file and discard the old backup instead.
+      if (previous.existsSync()) {
+        try {
+          previous.deleteSync();
+        } on FileSystemException {
+          /* retry on recovery */
+        }
+      }
+    } finally {
+      try {
+        staging.deleteSync(recursive: true);
+      } on FileSystemException {
+        /* cleanup on next app launch */
       }
     }
   }
