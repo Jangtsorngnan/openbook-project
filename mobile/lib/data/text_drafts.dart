@@ -67,6 +67,10 @@ class TextDraftStore {
       edition.length <= 120 &&
       RegExp(r'^[\w-]+$').hasMatch(edition);
 
+  // revisions/2 accepts ASCII chapter IDs up to 128 characters.
+  bool _validChapterId(String chapter) =>
+      chapter.length <= 128 && RegExp(r'^[\w-]+$').hasMatch(chapter);
+
   File _file(String chapter, String block) =>
       File(p.join(directory.path, '${_digest([chapter, block])}.json'));
 
@@ -74,7 +78,7 @@ class TextDraftStore {
   Map<String, dynamic> _translations(String chapter) {
     if (!usable ||
         !book.chapterIds.contains(chapter) ||
-        !RegExp(r'^[\w-]+$').hasMatch(chapter)) {
+        !_validChapterId(chapter)) {
       return {};
     }
     final file = File(p.join(book.dirPath, '数据', edition, '$chapter.json'));
@@ -113,8 +117,7 @@ class TextDraftStore {
       if (data is! Map) throw const FormatException('个人改稿格式无效');
       final draft = TextDraft.fromJson(data);
       if (_file(draft.chapter, draft.id).path != entity.path ||
-          draft.chapter.length > 128 ||
-          !RegExp(r'^[\w-]+$').hasMatch(draft.chapter) ||
+          !_validChapterId(draft.chapter) ||
           draft.id.isEmpty ||
           draft.id.length > 256 ||
           draft.previous.length > 100000 ||
@@ -146,6 +149,11 @@ class TextDraftStore {
     String text, {
     TextDraft? existing,
   }) {
+    if (!usable ||
+        !_validChapterId(chapter) ||
+        !book.chapterIds.contains(chapter)) {
+      throw StateError('章节标识超出改稿包支持范围');
+    }
     final previous = baseText(chapter, block.id);
     final current = const OpenBookParser()
         .loadChapter(book, chapter, edition: edition)

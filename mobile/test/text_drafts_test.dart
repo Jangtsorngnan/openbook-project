@@ -191,6 +191,48 @@ void main() {
     },
   );
 
+  test('Chapter IDs cannot be saved if revisions/2 would reject them', () {
+    final root = Directory.systemTemp.createTempSync('draft-id-boundary-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final dir = Directory(p.join(root.path, 'books', 'boundary'));
+    seed(dir);
+    final valid = 'C' + ('a' * 127), invalid = 'C' + ('a' * 128);
+    for (final chapter in [valid, invalid]) {
+      writeJson(dir, '数据/原文/$chapter.json', [
+        {'id': blockId, 'kind': 'paragraph', 'text': original},
+      ]);
+      writeJson(dir, '数据/V1/$chapter.json', {blockId: translation});
+    }
+    const parser = OpenBookParser();
+    final book = parser.parseBookSummary(dir)!;
+    final store = TextDraftStore(
+      Directory(p.join(root.path, 'state')),
+      book,
+      'V1',
+    );
+    final longBlock = parser
+        .loadChapter(book, invalid, edition: 'V1')
+        .blocks
+        .single;
+    expect(store.eligible(invalid, longBlock), isFalse);
+    expect(() => store.save(invalid, longBlock, '拒绝写入'), throwsStateError);
+    expect(store.list(), isEmpty);
+    final validBlock = parser
+        .loadChapter(book, valid, edition: 'V1')
+        .blocks
+        .single;
+    store.save(valid, validBlock, '有效改稿');
+    expect(store.list().single.chapter, valid);
+    expect(
+      store
+          .overlay(parser.loadChapter(book, valid, edition: 'V1'), store.list())
+          .blocks
+          .single
+          .translatedText,
+      '有效改稿',
+    );
+  });
+
   testWidgets(
     'Reader starts locked; unlock, long press, save, reopen and restore',
     (tester) async {
