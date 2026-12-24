@@ -209,6 +209,29 @@ def capture_preview(browser, url, width, output):
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.evaluate('document.fonts.ready')
     page.screenshot(path=str(output/f'fixture-{width}-private.png'))
+    # Preview only: keep true public catalog screenshots intact. Simulate five
+    # additional translators' language options for the real Lovecraft title,
+    # without publishing or modifying any book data.
+    public[0].update(translation_languages=['ru','fr','de','es','ja','zh'],
+                     edition='JA',edition_languages={'JA':'ja','V1':'zh'})
+    page.reload()
+    page.locator('#shelves [data-shelf="catalog"]').click()
+    multi=page.locator('#catalogBooks li').filter(has_text=public[0]['title'])
+    label=multi.locator('.language-label')
+    more=multi.locator('.language-more')
+    expect(label).to_have_text('原 英 · 译 中 日')
+    expect(more).to_have_text('+4')
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    assert multi.locator('.meta').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+    page.screenshot(path=str(output/f'language-demo-{width}-folded.png'))
+    more.click()
+    expect(label).to_have_text('原 英 · 译 中 日 德 西 法 俄')
+    expect(more).to_have_attribute('aria-expanded','true')
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    assert multi.locator('.meta').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+    page.screenshot(path=str(output/f'language-demo-{width}-expanded.png'))
+    more.click()
+    expect(label).to_have_text('原 英 · 译 中 日')
     page.close()
 
 class Handler(SimpleHTTPRequestHandler):
