@@ -1,6 +1,6 @@
 const test=require('node:test'), assert=require('node:assert/strict'), fs=require('node:fs'),path=require('node:path');
 const {createHash,webcrypto}=require('node:crypto'),vm=require('node:vm');
-const code=fs.readFileSync(path.join(__dirname,'../web/public-source-reader.js'),'utf8').replace('export async function openPublicShelf','async function openPublicShelf');
+const code=fs.readFileSync(path.join(__dirname,'../web/public-source-reader.js'),'utf8').replaceAll('export async function ','async function ');
 const hash=x=>createHash('sha256').update(x).digest('hex'), encode=JSON.stringify;
 function fixture(books,{blocks,catalogFields={}}={}){
   const routes=new Map(),calls=[],sources=[];

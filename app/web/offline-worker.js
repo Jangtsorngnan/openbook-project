@@ -5,7 +5,7 @@
 const NS = 'openbook-offline-v1:', INDEX = NS + 'index';
 const BOOKS_KEY = '/__openbook_offline/books', SHELL_KEY = '/__openbook_offline/shell';
 const AGE = 7 * 86400 * 1000, MAX_BOOKS = 8;
-const allowedShell = /^\/web\/(?:index\.html|icon\.svg|(?:app|reader|word|ai|offline-client|library-sources|contribution-review)\.js|(?:reader|style|ai|offline|contribution-review)\.css)(?:\?v=[\w.-]+)?$/;
+const allowedShell = /^\/web\/(?:index\.html|icon\.svg|(?:app|reader|word|ai|offline-client|library-sources|public-source-reader|browser-library|contribution-review)\.js|(?:reader|style|ai|offline|contribution-review)\.css)(?:\?v=[\w.-]+)?$/;
 const bookId = /^[a-z0-9-]{1,64}$/;
 const sha = /^[a-f0-9]{64}$/;
 const maxBytes = 160 * 1024 * 1024;
@@ -176,9 +176,11 @@ self.addEventListener('message', e => {
   const port = e.ports[0], data = e.data;
   if (!port || !data) return;
   const job = queue.catch(() => {}).then(async () => {
+    if(data.type==='shell'){await copyShell();return {saved:true};}
     if (data.type === 'list' || data.type === 'reconcile') {
       const saved = await sweep();
-      if (data.type === 'list') return saved.map(record => record.book.id);
+      if(data.type==='shell'){await copyShell();return {saved:true};}
+    if (data.type === 'list') return saved.map(record => record.book.id);
       if (!Array.isArray(data.ids) || !data.ids.every(id => typeof id === 'string' && bookId.test(id))) return [];
       const publicIds = new Set(data.ids);
       const kept = saved.filter(record => publicIds.has(record.book.id));
@@ -223,7 +225,7 @@ self.addEventListener('fetch', e => {
   // A mode link opens the same reader shell; never strip parameters from API/asset requests.
   const modeLink = e.request.mode === 'navigate' && dest.pathname === '/' &&
     dest.searchParams.size === 1 && ['pure', 'parallel', 'desk'].includes(dest.searchParams.get('mode'));
-  const path = modeLink ? '/' : dest.pathname + dest.search;
+  const path = modeLink || (e.request.mode==='navigate'&&dest.pathname==='/public-read') ? '/' : dest.pathname + dest.search;
   const book = dest.pathname.match(/^\/api\/book\/([a-z0-9-]{1,64})(?:\/|$)/);
   if (path !== '/' && path !== '/api/books' && !allowedShell.test(path) && (!book || dest.search)) return;
   e.respondWith(fetch(e.request).catch(async error => {

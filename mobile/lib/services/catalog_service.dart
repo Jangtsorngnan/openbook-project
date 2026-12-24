@@ -60,10 +60,12 @@ class CatalogBook {
     this.sourceLanguage,
     this.translationLanguages,
     this.coverUri,
+    this.fallbackManifest,
+    this.fallbackCover,
   );
 
   final Uri catalog, manifest;
-  final Uri? coverUri;
+  final Uri? coverUri, fallbackManifest, fallbackCover;
   final String author;
   final String? sourceLanguage;
   final List<String> translationLanguages;
@@ -185,7 +187,9 @@ class CatalogService {
 
   static const _maxCatalog = 4 << 20;
 
-  List<CatalogBook> _parseCatalog(Uri uri, String sourceName, List<int> bytes) {
+  List<CatalogBook> _parseCatalog(
+    Uri uri, String sourceName, List<int> bytes, {Uri? deliveryUri}
+  ) {
     if (bytes.length > _maxCatalog) _invalid('书库文件超过接收限额');
     final catalog = jsonDecode(utf8.decode(bytes));
     if (catalog is! Map ||
@@ -197,7 +201,7 @@ class CatalogService {
     final ids = <String>{};
     return [
       for (final entry in catalog['books'] as List)
-        _entry(uri, sourceName, entry, ids),
+        _entry(uri, sourceName, entry, ids, deliveryUri: deliveryUri),
     ];
   }
 
@@ -214,6 +218,66 @@ class CatalogService {
       } on FileSystemException {
         /* best effort */
       }
+    }
+  }
+
+  /// Official site's repository-relative directory is a transport, not a
+  /// library identity. The existing canonical GitHub receipt/cache stays valid.
+  static Uri? officialTransportUri(String text) {
+    if (text.trim().isEmpty) return null;
+    final uri = Uri.tryParse(text.trim());
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.pathSegments.isEmpty ||
+        uri.pathSegments.last != 'catalog.json') {
+      _invalid('请填写官网公开 HTTPS catalog.json 地址');
+    }
+    return uri;
+  }
+
+  Future<List<CatalogBook>> loadOfficial({
+    required String siteCatalogUrl,
+    http.Client? client,
+    Directory? cacheDir,
+    void Function()? onCached,
+  }) async {
+    final source = GitRepoSource.defaultPreset();
+    final canonical = catalogUri(source);
+    Uri? site;
+    try {
+      site = officialTransportUri(siteCatalogUrl);
+    } catch (_) {
+      // Saved malformed settings cannot disable direct official access.
+    }
+    if (site == null || site == canonical) {
+      return load(source, client: client, cacheDir: cacheDir, onCached: onCached);
+    }
+    final transport = client ?? defaultClient ?? http.Client();
+    try {
+      try {
+        final bytes = await _get(transport, site, _maxCatalog);
+        final books = _parseCatalog(canonical, source.name, bytes, deliveryUri: site);
+        if (cacheDir != null) {
+          try {
+            await _writeCatalogCache(
+              File(p.join(cacheDir.path, '${_hash(utf8.encode(canonical.toString()))}.json')),
+              bytes,
+            );
+          } on FileSystemException {
+            /* offline cache is optional */
+          }
+        }
+        return books;
+      } catch (_) {
+        // Both routes share one canonical cache, not alternate book IDs.
+        return await load(source, client: transport, cacheDir: cacheDir, onCached: onCached);
+      }
+    } finally {
+      if (client == null && defaultClient == null) transport.close();
     }
   }
 
@@ -267,7 +331,9 @@ class CatalogService {
     }
   }
 
-  CatalogBook _entry(Uri uri, String name, dynamic entry, Set<String> ids) {
+  CatalogBook _entry(
+    Uri uri, String name, dynamic entry, Set<String> ids, {Uri? deliveryUri}
+  ) {
     if (entry is! Map ||
         entry['id'] is! String ||
         !RegExp(r'^[a-zA-Z0-9_.-]{1,120}$').hasMatch(entry['id'] as String) ||
@@ -297,7 +363,7 @@ class CatalogService {
       entry['id'],
       entry['title']?.toString() ?? entry['id'],
       langs.join(' · '),
-      _relative(uri, manifest),
+      _relative(deliveryUri ?? uri, manifest),
       _digest(locator['sha256']),
       entry['bytes'] as int?,
       entry['author'] is String ? entry['author'] : '',
@@ -314,7 +380,9 @@ class CatalogService {
                   case final String lang)
                 lang,
             ]),
-      _coverUri(uri, entry),
+      _coverUri(deliveryUri ?? uri, entry),
+      deliveryUri == null ? null : _relative(uri, manifest),
+      deliveryUri == null ? null : _coverUri(uri, entry),
     );
   }
 
@@ -341,9 +409,22 @@ class CatalogService {
     if (uri == null) return null;
     final client = defaultClient ?? http.Client();
     try {
+      for (final candidate in {uri, if (book.fallbackCover != null) book.fallbackCover!}) {
+        final bytes = await _readCover(client, candidate);
+        if (bytes != null) return bytes;
+      }
+      return null;
+    } finally {
+      if (defaultClient == null) client.close();
+    }
+  }
+
+  Future<Uint8List?> _readCover(http.Client client, Uri uri) async {
+    try {
       final bytes = await _get(client, uri, 256 * 1024);
       if (uri.path.toLowerCase().endsWith('.svg')) {
-        return _safeSvg(bytes) ? bytes : null;
+        if (_safeSvg(bytes)) return bytes;
+        return null;
       }
       const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
       if (bytes.length < 24 ||
@@ -359,8 +440,6 @@ class CatalogService {
           : null;
     } catch (_) {
       return null;
-    } finally {
-      if (defaultClient == null) client.close();
     }
   }
 
@@ -555,6 +634,22 @@ class CatalogService {
     }
   }
 
+  Future<Uint8List> _getVerified(
+    http.Client client, Uri primary, Uri? fallback, int limit, String digest,
+  ) async {
+    Future<Uint8List> read(Uri uri) async {
+      final bytes = await _get(client, uri, limit);
+      if (_hash(bytes) != digest) _invalid('书籍文件校验未通过，原有副本不变');
+      return bytes;
+    }
+    try {
+      return await read(primary);
+    } catch (_) {
+      if (fallback == null || fallback == primary) rethrow;
+      return read(fallback);
+    }
+  }
+
   Future<void> install(
     CatalogBook book, {
     required Directory booksDir,
@@ -567,8 +662,9 @@ class CatalogService {
     Directory? temp;
     try {
       await root.create(recursive: true);
-      final raw = await _get(transport, book.manifest, 1 << 20);
-      if (_hash(raw) != book.digest) _invalid('书目已变化，请重新获取目录');
+      final raw = await _getVerified(
+        transport, book.manifest, book.fallbackManifest, 1 << 20, book.digest,
+      );
       final data = jsonDecode(utf8.decode(raw));
       if (data is! Map ||
           data['schema'] != 1 ||
@@ -598,10 +694,14 @@ class CatalogService {
       if (await target.exists()) await _requireClean(target);
       temp = await root.createTemp('.incoming-');
       for (final entry in files.entries) {
-        final payload = await _get(
+        final payload = await _getVerified(
           transport,
           _relative(book.manifest, entry.key),
+          book.fallbackManifest == null
+              ? null
+              : _relative(book.fallbackManifest!, entry.key),
           entry.value.bytes,
+          entry.value.digest,
         );
         if (payload.length != entry.value.bytes ||
             _hash(payload) != entry.value.digest) {

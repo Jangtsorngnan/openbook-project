@@ -24,16 +24,16 @@
 ## 开始使用
 
 1. **下载程序**：Windows 从 Actions 下载最新构建（需登录 GitHub），解压双击「启动.bat」。[安装说明](app/RELEASE.md)
-2. **找书（可选）**：程序内置示例书。桌面打开「公共」，App 打开「公共书库」。点「获取」保存到私人书架，之后可离线读。搜索旁的「更多」或「高级搜索」可切换封面与列表。[部署与书库选择](app/README.md)
+2. **找书（可选）**：程序内置示例书。打开「公共」找书，获取到私人书架即可离线读；需要自己的书源时，在「私人」导入或添加订阅。搜索旁的「更多」可切换封面与列表。[部署与书库选择](app/README.md)
 3. **制作译本（可选）**：让自己的 Agent 读取本项目 [Skill](Skill/SKILL.md)，即可按统一格式整理、翻译和校订书籍。
 
 ## 书库如何运作
 
-读书、翻译和校订都可以留在自己的设备上，想分享时再通过 Git 贡献书稿。官网可由仓库重新部署，也可直接通过 Git 使用独立书库与贡献；已下载的书不依赖官网，支持本地离线阅读。
+读书、翻译和校订都可以留在自己的设备上，想分享时再通过 Git 贡献书稿。公共书架默认经官网获取官方目录，官网不可达则直接访问 GitHub；私人书架属于自己的设备。官网与 Git 都不可达时，已获取的书仍可离线阅读。
 
 [公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [进度](TODO.md)
 
-当前开发版：0.2.1-dev.10 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
+当前开发版：0.2.1-dev.11 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
 
 项目许可：[MITNC-1.0](LICENSE)。
 

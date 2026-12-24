@@ -8,6 +8,7 @@ import argparse
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import hashlib
 import os
 from pathlib import Path
 from threading import Thread
@@ -33,6 +34,9 @@ BOOKS[0].update(source_language="en",translation_languages=["zh"])
 BOOKS[1].update(source_language="fr",translation_languages=["zh"])
 BOOKS[2].update(source_language="ja",translation_languages=["en"])
 APP = Path(__file__).resolve().parents[1]
+SEARCH_CATALOG = "https://search-fixture.example/catalog.json"
+SEARCH_SOURCE = {"id": hashlib.sha256(SEARCH_CATALOG.encode()).hexdigest(),
+                 "name": "检索测试书库", "kind": "official", "url": SEARCH_CATALOG}
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -43,7 +47,9 @@ class Handler(SimpleHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path.startswith("/api/"):
             payload = {
-                "/api/books": {"admin": False, "books": BOOKS},
+                "/api/books": {"admin": False, "personal_local": True, "books": BOOKS},
+                "/api/public-sources": [SEARCH_SOURCE],
+                "/api/libraries": {"sources": [], "copies": []},
                 "/api/search/status": {"enabled": True},
                 "/api/search": {"matched_book_ids": ["three", "unlisted", "local"]},
             }.get(url.path, {})
@@ -65,6 +71,12 @@ def exercise(browser, origin, width, screenshots=None):
     try:
         requests = []
         page.on("request", lambda r: requests.append(r.url) if "/api/search" in r.url else None)
+        # This fixture isolates site search; the transport matrix independently
+        # exercises real catalog content and failure fallback. Never mix live
+        # GitHub books into the fixed search corpus.
+        page.route(SEARCH_CATALOG, lambda route: route.fulfill(
+            json={"schema": 1, "books": []},
+            headers={"Access-Control-Allow-Origin": "*"}))
         page.goto(origin)
         account = page.locator("#account")
         expect(account).to_have_text("登录")
@@ -75,7 +87,7 @@ def exercise(browser, origin, width, screenshots=None):
         expect(login.locator("#password")).to_have_attribute("placeholder", "管理员密码")
         login.locator("[data-close]").click()
         expect(login).not_to_be_visible()
-        page.locator('#shelves [data-shelf="site"]').click()
+        page.locator('#shelves [data-shelf="catalog"]').click()
         grid = page.locator("#grid")
         expect(grid.locator(".card")).to_have_count(4)
         panel = page.locator(".search-options")
@@ -168,7 +180,7 @@ def exercise_favorites(browser, origin):
     try:
         downloaded = [book("r" + "a" * 64, "暂存书", "读者", [], "公版书库", local=True)]
         page.route("**/api/books", lambda route: route.fulfill(
-            json={"admin": False, "books": downloaded, "library_downloads": True},
+            json={"admin": False, "personal_local": True, "books": downloaded, "library_downloads": True},
         ))
         page.goto(origin)
         page.locator('#shelves [data-shelf="local"]').click()

@@ -56,34 +56,58 @@ function message(text){
 // Only this explicit route reads registered external sources. The normal
 // authenticated reader keeps its original API and CSP.
 const publicRead = location.pathname === '/public-read';
-let remoteReader;
-// Public previews are bounded, credential-free image fetches. Never insert
-// remote markup into the document or open a book to discover its cover.
-const previewObserver=publicRead?new IntersectionObserver(entries=>{
+let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
+let remoteError=null,directCatalogFallback=false;
+const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=1').then(m=>m.openBrowserLibrary()).catch(()=>null);
+const readerApi=()=>remoteReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=4')).openPublicShelf(local)).catch(e=>{remoteReader=null;throw e});
+const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=4')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
+const readerFor=id=>library.some(b=>b.id===id&&b.browser&&b.local)?localReaderApi():readerApi();
+const previewObserver=new IntersectionObserver(entries=>{
   for(const {target:img,isIntersecting} of entries){
     if(!isIntersecting)continue;
     previewObserver.unobserve(img);
-    remoteReader.then(reader=>reader.preview(img.dataset.book)).then(blob=>{
+    readerFor(img.dataset.book).then(reader=>reader.preview(img.dataset.book)).then(blob=>{
       if(!img.isConnected)return;
-      const src=URL.createObjectURL(blob);
-      const release=()=>URL.revokeObjectURL(src);
-      img.addEventListener('load',release,{once:true});
-      img.addEventListener('error',release,{once:true});
-      img.src=src;
+      const src=URL.createObjectURL(blob),release=()=>URL.revokeObjectURL(src);
+      img.addEventListener('load',release,{once:true});img.addEventListener('error',release,{once:true});img.src=src;
     }).catch(()=>img.onerror());
   }
-}):null;
-async function api(path,method='GET',data){
-  if(publicRead){
-    if(method!=='GET')throw Error('公开书库只读');
-    remoteReader ||= import('/web/public-source-reader.js?v=3').then(m=>m.openPublicShelf()).catch(e=>{remoteReader=null;throw e});
-    return (await remoteReader).request(path);
-  }
+});
+async function serverApi(path,method='GET',data){
   const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store'});
   const result=await resp.json().catch(()=>({}));
   if(!resp.ok)throw Error(typeof result.detail==='string'?result.detail:'请求失败，请刷新重试');
   return result;
 }
+async function api(path,method='GET',data){
+  if(method==='GET'&&path.startsWith('book/')){
+    const id=path.split('/')[1].split('?')[0];
+    if(library.some(b=>b.id===id&&b.browser))return (await readerFor(id)).request(path);
+  }
+  if(publicRead&&method!=='GET')throw Error('公开书库只读');
+  return serverApi(path,method,data);
+}
+async function getState(){
+  try{serverState=publicRead?{books:[],personal_local:false}:await serverApi('books')}
+  catch{serverState={books:[],personal_local:false,offline:true}}
+  const local=serverState.personal_local===true||(serverState.personal_local===undefined&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)&&(serverState.library_downloads===true||serverState.direct_view===true));
+  browserMode=publicRead||!serverState.library_downloads||directCatalogFallback;
+  let personal=serverState.books.filter(b=>local?b.local:!b.local&&(b.public||serverState.admin));
+  // Direct local mode is private. Previously saved public service worker snapshots
+  // are personal only when the worker reports an offline response.
+  if(serverState.offline)personal=serverState.books.filter(b=>!b.local);
+  const siteBooks=serverState.books.filter(b=>!b.local&&(b.public||serverState.admin));
+  if(!browserMode){
+    const localBooks=await (await browserApi())?.books().catch(()=>[])||[];
+    return {...serverState,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...localBooks.map(b=>({...b,browser:true}))]};
+  }
+  try{
+    const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
+    const fromBrowser=state.books.map(b=>({...b,browser:true}));
+    return {...serverState,direct_view:true,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...fromBrowser]};
+  }catch(e){remoteError=e;return {...serverState,direct_view:true,books:personal};}
+}
+window.openDirectCatalogFallback=async()=>{if(directCatalogFallback)return;directCatalogFallback=true;await route();};
 function art(index){
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
   svg.setAttribute('viewBox','0 0 240 180');svg.setAttribute('fill','none');
@@ -151,14 +175,14 @@ function searchShelf(){
   semanticIds=[];
   drawShelf();
   const query=$('#search').value.trim();
-  if(publicRead||!query||query.length>500||shelf!=='site'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
+  if(publicRead||!serverState.books?.some(b=>!b.local)||!query||query.length>500||shelf!=='catalog'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
   searchTimer=setTimeout(async()=>{
     try{
       const status=await api('search/status');
       if(!status.enabled||generation!==searchGeneration)return;
       const params=new URLSearchParams({mode:'semantic',shelf:'site',q:query});
       const result=await api('search?'+params);
-      if(generation!==searchGeneration||shelf!=='site'||$('#shelf').hidden)return;
+      if(generation!==searchGeneration||shelf!=='catalog'||$('#shelf').hidden)return;
       semanticIds=result.matched_book_ids||[];
       drawShelf();
     }catch{/* Local matches stay available when the index is offline. */}
@@ -202,7 +226,7 @@ function bookCard(b,{catalog=false,coverUrl}={}){
   if(b.cover){
     const img=el('img');img.alt='';img.loading='lazy';img.decoding='async';
     img.onerror=fallback;
-    if(publicRead) previewObserver.observe(img);
+    if(b.browser) previewObserver.observe(img);
     else img.src=coverUrl||'/api/book/'+encodeURIComponent(b.id)+'/cover';
     img.dataset.book=b.id;
     cover.append(img);
@@ -238,9 +262,9 @@ function privateShelf(){
   // book can be saved, starred and downloaded, but only earns one card.
   const books=new Map();
   for(const book of library){
-    if(book.local||savedBooks.has(book.id)||isFavorite(book.id))books.set(book.id,book);
+    if(book.local||savedBooks.has(book.id)||isFavorite(book.id)){if(!books.has(book.id)||book.local)books.set(book.id,book);}
   }
-  if(!publicRead){
+  {
     for(const b of Object.values(favorites)){
       if(typeof b?.id==='string'&&typeof b.title==='string'&&!books.has(b.id))books.set(b.id,{id:b.id,title:b.title,author:b.author,unavailable:true});
     }
@@ -248,42 +272,33 @@ function privateShelf(){
   return [...books.values()];
 }
 function drawShelf(){
-  const personal=privateShelf(),hasSite=publicRead||library.some(b=>!b.local);
-  if(!libraryDownloadEnabled){
-    if(shelf==='catalog'||(shelf==='local'&&!personal.length&&hasSite))shelf='site';
-    if(shelf==='site'&&!hasSite)shelf='local';
-  }
-  const catalogView=shelf==='catalog';
-  $('#shelves').hidden=!libraryDownloadEnabled&&!personal.length&&!hasSite;
+  const personal=privateShelf(),catalogView=shelf==='catalog'&&!browserMode;
+  $('#shelves').hidden=false;
   for(const btn of $('#shelves').children){
-    const key=btn.dataset.shelf;
-    btn.hidden=key==='catalog'?!libraryDownloadEnabled:key==='local'?!libraryDownloadEnabled&&!personal.length:!hasSite;
-    if(key==='site')btn.textContent=publicRead?'公共':'站内';
-    btn.setAttribute('aria-pressed',String(key===shelf));
+    btn.hidden=false;btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
   }
-  $('#shelfName').textContent=shelf==='local'?'私人书架':catalogView||publicRead?'公共书架':'站内书架';
-  $('#sourcesButton').hidden=!libraryDownloadEnabled||shelf!=='local';
+  $('#shelfName').textContent=shelf==='local'?'私人书架':'公共书架';
+  $('#sourcesButton').hidden=shelf!=='local';
   $('#sourceBrowse').hidden=!catalogView;
-  $('.search-semantic').hidden=publicRead||shelf!=='site'||shelfOffline;
-  $('#grid').hidden=catalogView;
-  $('#publicCatalog').hidden=!catalogView;
-  previewObserver?.disconnect();
+  $('#publicSourcePicker').hidden=shelf!=='catalog'||!browserMode||$('#publicSourcePicker').options.length<2;
+  $('.search-semantic').hidden=publicRead||!serverState.books?.some(b=>!b.local)||shelf!=='catalog'||shelfOffline;
+  $('#grid').hidden=catalogView;$('#publicCatalog').hidden=!catalogView;
+  previewObserver.disconnect();
   if(catalogView){
-    $('#empty').hidden=true;
-    $('#grid').replaceChildren();
-    window.showLibraryCatalog();
-    return;
-  }
-  window.hideLibraryCatalog();
+    $('#empty').hidden=true;$('#grid').replaceChildren();window.showLibraryCatalog();
+    // Existing server publications and administrator review stay in the same public shelf.
+    if(!library.some(b=>!b.local)){return;}
+    $('#grid').hidden=false;
+  }else window.hideLibraryCatalog();
   const available=shelf==='local'?personal:library.filter(book=>!book.local);
-  const language=syncLanguageFilter(available);
+  const language=catalogView?($('#advancedSearch').open?$('#searchLanguage').value:''):syncLanguageFilter(available);
   const books=available.filter(book=>BookLanguages.matches(book,language));
   const query=normalizeTerm($('#search').value),grid=$('#grid');
   grid.replaceChildren();
   const selected=$('#advancedSearch').open?$('#searchField').value:'all';
   const results=query?books.filter(book=>matchesBook(book,query,selected))
     .sort((a,b)=>bookRank(a,query)-bookRank(b,query)):books;
-  if(query && shelf==='site'){
+  if(query && shelf==='catalog'){
     for(const id of semanticIds){
       const book=books.find(b=>b.id===id&&b.public);
       if(book&&!results.includes(book))results.push(book);
@@ -302,7 +317,13 @@ function drawShelf(){
     if(b.library_source)controls.append(el('small',b.library_source));
     if(b.unavailable)controls.append(el('small','副本暂不可用'));
     card.append(controls);
-    if(!directView&&!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
+    if(b.browser&&!b.local&&shelf==='catalog'){
+      const existing=library.some(x=>x.id===b.id&&x.local);
+      const btn=el('button',existing?'阅读':'获取','offline-book');btn.type='button';btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
+      btn.onclick=async()=>{if(existing){shelf='local';location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}btn.disabled=true;try{await (await readerApi()).save(b.id);await OpenBookOffline.send('shell').catch(()=>{});await route();message('已保存到私人书架')}catch(e){message(e.message)}finally{btn.disabled=false}};card.append(btn);
+    }else if(b.browser&&b.local&&shelf==='local'){
+      const btn=el('button','移除副本');btn.onclick=async()=>{if(confirm('移除此书的本地副本？')){await (await browserApi()).removeBook(b.id);localReader=null;await route()}};card.append(btn);
+    }else if(!b.browser&&!directView&&!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
       const controls=el('div',null,'offline-controls');
       const saved=savedBooks.has(b.id), pending=offlinePending.has(b.id);
       const btn=el('button',pending?'保存中…':saved?'移除离线副本':'保存离线','offline-book');
@@ -322,7 +343,7 @@ function drawShelf(){
       if(saved)controls.append(el('small','已离线保存'));
       card.append(controls);
     }
-    if(admin&&!directView&&!b.local&&!b.unavailable&&shelf==='site'){
+    if(admin&&!b.browser&&!serverState.direct_view&&!b.local&&!b.unavailable&&shelf==='catalog'){
       const btn=el('button',b.public?'下架':'上架','publish'+(b.public?'':' draft'));
       btn.onclick=async()=>{
         if(!confirm((b.public?'下架':'向所有访客开放')+'《'+b.title+'》的原文和 '+b.edition+' 译文？'))return;
@@ -332,10 +353,10 @@ function drawShelf(){
     }
     grid.append(card);
   }
-  $('#amount').textContent=grid.childElementCount+' 本';
+  if(!catalogView)$('#amount').textContent=grid.childElementCount+' 本';
   $('#empty').textContent=(query.trim()||language)?'没有符合条件的图书':
-    shelf==='local'&&libraryDownloadEnabled?'还没有书，可以去公共书架获取。':'暂无图书';
-  $('#empty').hidden=!!grid.childElementCount;
+    shelf==='local'?'还没有书，可以导入或订阅。':remoteError?'公共目录暂不可用，可继续使用私人书架。':'暂无图书';
+  $('#empty').hidden=catalogView||!!grid.childElementCount;
 }
 
 async function route(){
@@ -343,22 +364,21 @@ async function route(){
   let redirecting=false;
   if(renderedHash!==null&&requestedHash!==renderedHash&&!$('#reader').hidden)Reader.setTransition(true);
   try{
-    const state=await api('books');
+    const state=await getState();
     if(current!==ticket)return;
-    admin=state.admin;library=state.books;shelfOffline=state.offline===true;
+    admin=!!state.admin;library=state.books;
+    try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}shelfOffline=state.offline===true;
     directView=state.direct_view===true;
     libraryDownloadEnabled=state.library_downloads===true;
     if(!shelfInitialized){
-      shelf=libraryDownloadEnabled?'catalog':publicRead||(!library.some(b=>b.local)&&library.length)?'site':'local';
+      shelf=browserMode&&remoteError&&!library.some(b=>!b.local)?'local':'catalog';
       shelfInitialized=true;
     }
     $('#account').hidden=shelfOffline||publicRead;
-    $('#publicShelf').hidden=publicRead||shelfOffline||libraryDownloadEnabled;
-    $('#returnSite').hidden=!publicRead;
     if(publicRead){$('#semanticSearch').disabled=true;$('#semanticSearch').closest('label').hidden=true;}
-    if(!publicRead&&OpenBookOffline.available&&(!directView||navigator.serviceWorker.controller)){
+    if(!publicRead&&OpenBookOffline.available&&(!serverState.direct_view||navigator.serviceWorker.controller)){
       // A changed deployment must not offer a previous site’s cached shelf as direct books.
-      const ids=directView?[]:library.filter(book=>!book.local&&book.public===true).map(book=>book.id);
+      const ids=serverState.direct_view?[]:serverState.books.filter(book=>!book.local&&book.public===true).map(book=>book.id);
       OpenBookOffline.send(shelfOffline?'list':'reconcile',{ids}).then(found=>{
         if(current!==ticket)return;
         savedBooks=new Set(found);
@@ -367,15 +387,17 @@ async function route(){
     }
     $('#account').textContent=admin?'退出管理':'登录';
     const [,kind,id,cid,jump]=requestedHash.split('/');
+    if(kind==='read'){const alias=library.find(b=>b.legacyId===id);if(alias){history.replaceState(null,'',url(alias.id,cid)+(jump?'/'+jump:''));return route();}}
     const active=kind==='read' && library.find(b=>b.id===id);
-    if(!active){
+    if(!active||active.unavailable){
       if(!await Reader.hide())return;
       if(kind==='read')history.replaceState(null,'','#/');
       renderedHash=location.hash;
       $('#shelf').hidden=false;document.title='OpenBook Project';searchShelf();notifyAiState();scrollTo(0,0);return;
     }
     window.hideLibraryCatalog?.();
-    if(shelf!=='local'||(!active.local&&!isFavorite(id)&&!savedBooks.has(id)))shelf=active.local?'local':'site';
+    if(shelf!=='local'||(!active.local&&!isFavorite(id)&&!savedBooks.has(id)))shelf=active.local?'local':'catalog';
+    directView=!!(active.browser||serverState.direct_view);
     const next=await api('book/'+id+((active.local||directView)?'?edition='+encodeURIComponent(editionOf(active)):''));
     if(current!==ticket)return;
     if(!next.toc.some(c=>c.id===cid)){redirecting=true;location.replace(url(id,next.start));return}
@@ -396,10 +418,10 @@ async function route(){
     if(current===ticket){
       message(e.message);
       if(publicRead&&!library.length){
-        $('#account').hidden=true;$('#returnSite').hidden=false;
+        $('#account').hidden=true;
         $('#shelfName').textContent='公共书架';
         $('#empty').hidden=false;$('#empty').textContent='目录暂不可用，请重试或切换来源。';
-        const retry=el('button','重试');retry.onclick=route;$('#empty').append(retry);
+        const retry=el('button','重试');retry.onclick=()=>route();$('#empty').append(retry);
       }
     }
   }
@@ -449,4 +471,4 @@ $('#einkScrollToggle')?.addEventListener('click',toggleEinkPagination);
 window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());route()};
 
 applyEinkMode();
-window.addEventListener('DOMContentLoaded',route,{once:true});
+window.addEventListener('DOMContentLoaded',()=>route(),{once:true});

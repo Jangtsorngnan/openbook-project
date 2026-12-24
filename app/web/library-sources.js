@@ -1,5 +1,7 @@
 (() => {
-  const dialog=$('#sourcesDialog'), picker=$('#sourcePicker');
+  const dialog=$('#sourcesDialog'), picker=$('#sourcePicker'), privatePicker=$('#privateSourcePicker');
+  $('#privateSourceOptions').append($('#sourceOptions'));
+  privatePicker.onchange=()=>{picker.value=privatePicker.value;const selected=sources.find(s=>s.id===picker.value);$('#sourceAddress').textContent=selected?.url||'';$('#removeSource').disabled=!selected||selected.removable===false;};
   const status=$('#sourcesStatus'), results=$('#catalogBooks');
   const labels={official:'官方',community:'社区',custom:'自定义'};
   let sources=[], copies=[], page=0, generation=0, searchTimer;
@@ -47,12 +49,13 @@
     const data=await api('libraries');
     sources=data.sources;
     copies=data.copies;
-    picker.replaceChildren();
+    picker.replaceChildren();privatePicker.replaceChildren();
     for(const source of sources) {
       const option=el('option',labels[source.kind]+' · '+source.name);
-      option.value=source.id;picker.append(option);
+      option.value=source.id;picker.append(option);privatePicker.append(option.cloneNode(true));
     }
     picker.value=sources.find(s=>s.id===preferred)?.id||sources.find(s=>s.kind==='official')?.id||sources[0]?.id||'';
+    privatePicker.value=picker.value;
     const selected=sources.find(s=>s.id===picker.value);
     $('#sourceAddress').textContent=selected?.url||'';
     $('#removeSource').disabled=!selected||selected.removable===false;
@@ -62,7 +65,7 @@
 
   function catalogCard(book,source) {
     const path=resource(source)+'/books/'+encodeURIComponent(book.book_id);
-    const local=book.downloaded&&library.find(b=>b.local&&b.id===book.id);
+    const local=library.find(b=>b.local&&b.id===book.id);
     const card=bookCard({...book,cover:local?local.cover:book.cover},{
       catalog:true,coverUrl:local?null:'/api/'+path+'/cover'
     });
@@ -123,6 +126,8 @@
       return;
     }
     if(current!==generation||!visible)return;
+    await import('/web/public-source-reader.js?v=4').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
+    try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
     syncLanguageFilter([],data.languages||[]);
     results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));
     if(!data.cached)results.append(el('li','请在「更多」中刷新目录'));
@@ -149,6 +154,9 @@
       if(output.textContent===pending)output.textContent=success;
     }catch(error){
       output.textContent=error.message;
+      // Preserve the rendered cache when a refresh/update fails. Direct GitHub
+      // fallback is for the initial unavailable official catalog, not an existing shelf.
+      if(visible&&!dialog.open&&!results.querySelector('.card')&&sources.find(s=>s.id===picker.value)?.kind==='official')window.openDirectCatalogFallback?.();
     }finally{
       controls.forEach(control=>control.inert=false);
       busy=false;
@@ -193,9 +201,32 @@
   window.hideLibraryCatalog=()=>{
     if(visible){visible=false;reopen=false;clearResults()}
   };
+  async function browserSources(){
+    const local=await browserApi();
+    if(!local){$('#copiesStatus').textContent='浏览器存储不可用；请使用本地安装程序。';return}
+    sources=await local.subscriptions();copies=[];
+    picker.replaceChildren();privatePicker.replaceChildren();
+    for(const source of sources){const option=el('option',source.name);option.value=source.id;picker.append(option);privatePicker.append(option.cloneNode(true))}
+    privatePicker.value=picker.value;
+    $('#sourceAddress').textContent=sources[0]?.url||'';
+    $('#removeSource').disabled=!sources.length;
+    $('#downloadedBooks').replaceChildren();
+    for(const book of await local.books()){
+      const row=el('li');row.append(el('span',book.title),button('移除副本',async()=>{await local.removeBook(book.id);await route();await browserSources()},book.title+' · 移除副本'));$('#downloadedBooks').append(row);
+    }
+  }
+  async function browserImport(input){
+    const local=await browserApi();
+    if(!local)return;
+    try{const ids=await local.importFiles([...input.files]);await OpenBookOffline.send('shell').catch(()=>{});localReader=null;await route();if(browserMode)await browserSources();else{await loadSources();drawCopies()}$('#copiesStatus').textContent='已导入 '+ids.length+' 本'}
+    catch(e){$('#copiesStatus').textContent=e.message}finally{input.value=''}
+  }
+  $('#importLocalBooks').onchange=e=>browserImport(e.target);
+  $('#importLocalFiles').onchange=e=>browserImport(e.target);
   $('#sourcesButton').onclick=()=>{
-    dialog.showModal();
-    mutate('正在读取…',async()=>{await loadSources();drawCopies()});
+    dialog.showModal();$('#browserImport').hidden=false;$('#clearCatalog').hidden=browserMode;
+    if(browserMode)browserSources().catch(e=>$('#copiesStatus').textContent=e.message);
+    else mutate('正在读取…',async()=>{await loadSources();drawCopies()});
   };
   $('#closeSources').onclick=()=>dialog.close();
   picker.onchange=()=>{
@@ -215,6 +246,9 @@
     event.preventDefault();
     const form=event.currentTarget;
     const input=Object.fromEntries(new FormData(form));
+    if(browserMode){(async()=>{
+      try{const local=await browserApi();await local.addSubscription(input.name,input.url);form.reset();remoteReader=null;await route();await browserSources();$('#copiesStatus').textContent='已添加订阅'}catch(e){$('#copiesStatus').textContent=e.message}
+    })();return}
     mutate('正在添加来源…',async()=>{
       const result=await api('libraries','POST',input);
       form.reset();
@@ -229,11 +263,11 @@
     await loadSources();
     await drawCatalog();
   },'已清理目录缓存');
-  $('#removeSource').onclick=()=>mutate('正在移除…',async()=>{
+  $('#removeSource').onclick=()=>{if(browserMode){(async()=>{try{await (await browserApi()).removeSubscription(privatePicker.value);remoteReader=null;await route();await browserSources();$('#copiesStatus').textContent='已移除订阅'}catch(e){$('#copiesStatus').textContent=e.message}})();return;}return mutate('正在移除…',async()=>{
     await api(resource(),'DELETE');
     clearResults();page=0;
     $('#search').value='';$('#searchLanguage').value='';
     await loadSources();
     await drawCatalog();
-  },'来源已移除，已有副本可在私人书架阅读');
+  },'来源已移除，已有副本可在私人书架阅读');};
 })();
