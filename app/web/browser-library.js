@@ -132,7 +132,8 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   const list=store=>request(db.transaction(store).objectStore(store).getAll());
   // The browser receives only an explicit user-selected handle. Never enumerate
   // the OS or request permission during startup or on an automatic refresh.
-  let directory=await get('settings','directory').catch(()=>null);
+  let directory=await get('settings','directory').catch(()=>null),directoryEpoch=0;
+  const captureDestination=()=>({handle:directory,epoch:directoryEpoch});
   async function permission(handle,mode='readwrite'){try{return await handle.queryPermission({mode});}catch{return 'denied';}}
   async function directoryStatus(){
     return {configured:!!directory,name:directory?.name||'',permission:directory?await permission(directory):'prompt'};
@@ -140,11 +141,11 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   async function setDirectory(handle){
     fail(handle?.kind==='directory'&&typeof handle.getDirectoryHandle==='function','请选择本机书库文件夹');
     fail(await permission(handle)==='granted','尚未授权访问此文件夹');
-    const tx=db.transaction('settings','readwrite'),completion=done(tx);tx.objectStore('settings').put(handle,'directory');await completion;directory=handle;
+    const tx=db.transaction('settings','readwrite'),completion=done(tx);tx.objectStore('settings').put(handle,'directory');await completion;directory=handle;directoryEpoch++;
     return directoryStatus();
   }
   async function forgetDirectory(){
-    const tx=db.transaction('settings','readwrite'),completion=done(tx);tx.objectStore('settings').delete('directory');await completion;directory=null;
+    const tx=db.transaction('settings','readwrite'),completion=done(tx);tx.objectStore('settings').delete('directory');await completion;directory=null;directoryEpoch++;
   }
   async function requestDirectoryAccess(){
     // Called directly by a click handler; requestPermission needs activation.
@@ -215,8 +216,14 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     }
     return {ids:[...new Set(results)],skipped};
   }
-  async function writeDirectory(result){
-    const selected=directory;if(!selected)return;
+  async function writeDirectory(result,destination){
+    const selected=destination.handle;
+    const checkDestination=async()=>{
+      fail(destination.epoch===directoryEpoch&&selected===directory,'下载过程中更改了文件夹设置；未写入新目录');
+      const saved=await get('settings','directory').catch(()=>null);
+      fail(selected?!!saved&&await selected.isSameEntry(saved):!saved,'下载过程中更改了文件夹设置；未写入新目录');
+    };
+    await checkDestination();if(!selected)return;
     // A chosen destination is authoritative. Never silently switch destinations
     // if the browser revokes access; the existing IndexedDB copy is untouched.
     fail(await permission(selected)==='granted','文件夹写入权限已失效，请在私人书架重新授权，或取消关联后使用浏览器存储');
@@ -224,7 +231,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     // The manifest is published last; an incomplete directory is not imported.
     const folderName='openbook-'+result.record.id.slice(0,48)+'-'+crypto.randomUUID();
     fail(!await getChild(selected,folderName)&&!await getFile(selected,folderName),'新目录名称意外冲突，请重试');
-    const root=await selected.getDirectoryHandle(folderName,{create:true});
+    await checkDestination();const root=await selected.getDirectoryHandle(folderName,{create:true});
     async function writeFile(path,bytes){
       const segments=path.split('/');let parent=root;
       for(const segment of segments.slice(0,-1))parent=await parent.getDirectoryHandle(segment,{create:true});
@@ -233,16 +240,16 @@ export async function openBrowserLibrary({database='openbook-private-library',in
       const handle=await parent.getFileHandle(name,{create:true}),writer=await handle.createWritable();
       try{await writer.write(bytes);await writer.close();}catch(error){await writer.abort().catch(()=>{});throw error;}
     }
-    for(const [path,bytes] of result.files)await writeFile(path,bytes);
-    await writeFile('manifest.json',enc.encode(JSON.stringify(result.record.manifest,null,2)));
+    for(const [path,bytes] of result.files){await checkDestination();await writeFile(path,bytes);}
+    await checkDestination();await writeFile('manifest.json',enc.encode(JSON.stringify(result.record.manifest,null,2)));
   }
 
-  async function saveBook({id,summary={},files}){
+  async function saveBook({id,summary={},files,destination=captureDestination()}){
     const result=await prepare(id,summary,files);const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);
     tx.objectStore('books').put(result.record);putFiles(tx.objectStore('files'),id,result.files);await completion;
     // If filesystem authorization/write fails, the already verified browser
     // copy remains available. Report the alternate destination to the caller.
-    let directoryWarning='';try{await writeDirectory(result);}catch(error){directoryWarning='已保存在浏览器，但未写入所选文件夹：'+error.message;}
+    let directoryWarning='';try{await writeDirectory(result,destination);}catch(error){directoryWarning='已保存在浏览器，但未写入所选文件夹：'+error.message;}
     return directoryWarning?{...result.record.summary,directoryWarning}:result.record.summary;
   }
   async function prepareImportGroup(name,g){
@@ -257,7 +264,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   }
   return {books:async()=> (await list('books')).map(x=>x.summary),book:async id=>await get('books',id)||null,
     loadBook:async id=>{const x=await get('books',id);fail(x,'本地书籍不存在');const {summary,manifest:m}=x;return {b:{id,path:id,bytes:m.bytes},m,summary};},
-    importFiles,saveBook,directoryStatus,setDirectory,forgetDirectory,requestDirectoryAccess,syncDirectory,readBytes:async(id,path)=>{fail(pathOK(path));const b=await get('files',[id,path]);fail(b,'本地书稿文件不存在');return new Uint8Array(b);},
+    importFiles,saveBook,captureDestination,directoryStatus,setDirectory,forgetDirectory,requestDirectoryAccess,syncDirectory,readBytes:async(id,path)=>{fail(pathOK(path));const b=await get('files',[id,path]);fail(b,'本地书稿文件不存在');return new Uint8Array(b);},
     removeBook:async id=>{const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);tx.objectStore('books').delete(id);tx.objectStore('files').delete(range(id));await completion;},
     subscriptions:()=>list('subscriptions'),addSubscription:async(name,url)=>{const normalized=canonicalSubscription(url),id=await sha(enc.encode(normalized)),row={id,name:String(name||new URL(normalized).hostname).slice(0,160),url:normalized,kind:'custom'};const tx=db.transaction('subscriptions','readwrite'),completion=done(tx);tx.objectStore('subscriptions').put(row);await completion;return row;},
     removeSubscription:async id=>{const tx=db.transaction('subscriptions','readwrite'),completion=done(tx);tx.objectStore('subscriptions').delete(id);await completion;},close:()=>db.close()};
