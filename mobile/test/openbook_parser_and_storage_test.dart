@@ -410,7 +410,7 @@ void main() {
           .hasTranslation,
       isFalse,
     );
-    expect(summary.languageSummary(), '原 英 · 译 日 中');
+    expect(summary.languageSummary(), '原 英 · 译 中 日');
     write('项目.json', {'title': 'unknown legacy'});
     final legacy = parser.parseBookSummary(book)!;
     expect(legacy.languageSummary(), isEmpty);
