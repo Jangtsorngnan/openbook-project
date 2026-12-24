@@ -456,6 +456,10 @@ class BookPR(unittest.TestCase):
         key = imported["id"]
         book = data/"books"/key
         site_before = snapshot(book)
+        chapter_rel = "数据/V1/C001.json"
+        original_bytes = (book/chapter_rel).read_bytes()
+        original_translation = json.loads(original_bytes)
+        self.assertEqual(original_translation, {"p1": "第一段[^1]。", "leave": "保持。", "1": "脚注。"})
         site_tree_before = snapshot(data)
         self.assertEqual(json.loads(run(*args, "--apply", cwd=app, env=env).stdout)["status"], "existing")
         self.assertEqual(snapshot(book), site_before)
@@ -503,7 +507,9 @@ class BookPR(unittest.TestCase):
             def selection(*changes, edition="V1"):
                 return dict(edition=edition, selected=[
                     {k: v for k, v in change.items() if k != "chapter"} for change in changes])
+            before_guest = snapshot(data)
             self.assertIn(post(endpoint, selection(change1))[0], (403, 404))
+            self.assertEqual(snapshot(data), before_guest)
             status, headers, _ = request(port, "/api/login", "POST", json.dumps({"password": PASSWORD}), h)
             self.assertEqual(status, 200)
             auth = {"Cookie": headers["set-cookie"].split(";", 1)[0]}
@@ -517,25 +523,44 @@ class BookPR(unittest.TestCase):
             self.assertEqual(status, 200, body)
             txn = json.loads(body)["transaction"]
             after = snapshot(book)
-            self.assertEqual({p for p in after if after[p] != site_before.get(p)}, {"数据/V1/C001.json"})
-            self.assertEqual(json.loads((book/"数据/V1/C001.json").read_bytes()),
+            self.assertEqual(set(after), set(site_before))
+            self.assertEqual({p for p in after if after[p] != site_before[p]}, {chapter_rel})
+            self.assertEqual(json.loads((book/chapter_rel).read_bytes()),
                              {"p1": change1["text"], "leave": "保持。", "1": "脚注。"})
+            journal = data/"contribution-undo"/f"{txn}.json"
+            self.assertTrue(journal.is_file())
+            self.assertEqual(json.loads(journal.read_bytes())["previous"], original_translation)
+            after_tree = snapshot(data)
             self.assertEqual(post(endpoint, selection(change1), auth)[0], 409)
             undo = dict(edition="V1", transaction=txn)
             self.assertEqual(post(base+"/C002/contributions/undo", undo, auth)[0], 404)
-            self.assertEqual(snapshot(book), after)
+            self.assertEqual(snapshot(data), after_tree)
             status, _, body = post(endpoint+"/undo", undo, auth)
             self.assertEqual(status, 200, body)
-            self.assertEqual(snapshot(book), site_before)
+            restored = snapshot(book)
+            self.assertEqual(set(restored), set(site_before))
+            self.assertEqual({p: v for p, v in restored.items() if p != chapter_rel},
+                             {p: v for p, v in site_before.items() if p != chapter_rel})
+            restored_bytes = (book/chapter_rel).read_bytes()
+            self.assertEqual(json.loads(restored_bytes), original_translation)
+            # The importer may omit a terminal LF; undo's JSON writer emits one.
+            # Do not allow changes to any other byte, including keys or values.
+            allowed = [original_bytes]
+            if not original_bytes.endswith(b"\n"):
+                allowed.append(original_bytes + b"\n")
+            self.assertIn(restored_bytes, allowed)
+            self.assertFalse(journal.exists())
+            undone_tree = snapshot(data)
             self.assertEqual(post(endpoint+"/undo", undo, auth)[0], 404)
+            self.assertEqual(snapshot(data), undone_tree)
             status, _, body = post(endpoint, selection(change1), auth)
             self.assertEqual(status, 200, body)
             previous_txn = json.loads(body)["transaction"]
             change3 = dict(change1, previous=change1["text"], text="再次校订[^1]。")
             self.assertEqual(post(endpoint, selection(change3), auth)[0], 200)
-            after_second = snapshot(book)
+            after_second = snapshot(data)
             self.assertEqual(post(endpoint+"/undo", dict(edition="V1", transaction=previous_txn), auth)[0], 409)
-            self.assertEqual(snapshot(book), after_second)
+            self.assertEqual(snapshot(data), after_second)
         print("PASS real site importer, read-only preflight, single-chapter review/undo")
 
     def test_existing_patch_is_untouched(self):
