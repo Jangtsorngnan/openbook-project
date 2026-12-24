@@ -347,6 +347,7 @@ class BookSummary {
       sourceLanguage: sourceLanguage,
       editionLanguages: editionLanguages,
       readableEditions: readableEditions,
+      bibliography: bibliography,
     );
   }
 }

@@ -1087,18 +1087,29 @@ const Reader=(() => {
 
   function renderBibliography(book) {
     const details=$('#book-bibliography'), body=$('#book-bibliography-content');
-    const text=(value,limit=300)=>typeof value==='string'?[...value.trim()].slice(0,limit).join(''):'';
+    const text=(value,limit=300)=>{
+      if(typeof value!=='string')return '';
+      const v=value.trim();
+      return v&&[...v].length<=limit&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)?v:'';
+    };
     const isbn=value=>{
-      const v=text(value).replace(/[\s-]/g,'').toUpperCase();
+      const v=typeof value==='string'?value.replace(/[\s-]/g,'').toUpperCase():'';
       if(/^\d{9}[\dX]$/.test(v)&&[...v].reduce((n,x,i)=>n+(x==='X'?10:+x)*(10-i),0)%11===0)return v;
       return /^97[89]\d{10}$/.test(v)&&[...v].reduce((n,x,i)=>n+ +x*(i%2?3:1),0)%10===0?v:'';
     };
+    const language=value=>{
+      if(typeof value!=='string')return '';
+      const v=value.trim().toLowerCase().replaceAll('_','-');
+      const aliases={english:'en',英语:'en',英文:'en',eng:'en',chinese:'zh',中文:'zh',汉语:'zh',chi:'zh',zho:'zh',japanese:'ja',日语:'ja',日文:'ja',jpn:'ja','简体中文':'zh-hans','zh-cn':'zh-hans','繁体中文':'zh-hant','zh-tw':'zh-hant',french:'fr',法语:'fr',fra:'fr',fre:'fr',german:'de',德语:'de',deu:'de',ger:'de',spanish:'es',西班牙语:'es',spa:'es',russian:'ru',俄语:'ru',rus:'ru',korean:'ko',韩语:'ko',kor:'ko'};
+      const c=Object.hasOwn(aliases,v)?aliases[v]:v;
+      return !['auto','unknown','und','mul','zxx'].includes(c)&&c.length<=35&&/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(c)?c:'';
+    };
     const url=value=>{
-      const raw=typeof value==='string'?value.trim():'';
-      if(raw.length>2048||raw.includes('\\'))return '';
+      const raw=text(value,2048), authority=/^https?:\/\/([^/#]+)/i.exec(raw)?.[1];
+      if(!authority||authority.includes('@')||/[\s\\?]/.test(raw))return '';
       try{
-        const u=new URL(raw), h=u.hostname.replace(/\.$/,'');
-        return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&h.includes('.')&&!/^[\d.]+$/.test(h)&&!/[.](local|localhost|internal|lan|home|test|invalid)$/.test(h)?u.href:'';
+        const u=new URL(raw), h=u.hostname.replace(/\.+$/,'');
+        return ['','80','443'].includes(u.port)&&/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(h)&&!/[.](local|localhost|lan|internal|home\.arpa|invalid|onion)$/.test(h)?raw:'';
       }catch{return ''}
     };
     const labels={title:'书名',author:'作者',editor:'编者',translator:'译者',publisher:'出版社',year:'年份',pages:'页码',source_url:'底本地址',isbn:'ISBN',language:'语言',description:'说明',coverage:'收录范围'};
@@ -1108,7 +1119,7 @@ const Reader=(() => {
       heading.textContent=title;node.append(heading);
       for(const key of keys){
         if(!Object.hasOwn(record,key))continue;
-        const raw=record[key], value=key==='year'?(Number.isInteger(raw)&&raw>0&&raw<=9999?String(raw):''):key==='isbn'?isbn(raw):key==='source_url'?url(raw):text(raw,['description','coverage'].includes(key)?2000:300);
+        const raw=record[key], value=key==='year'?(Number.isInteger(raw)&&raw>0&&raw<=9999?String(raw):''):key==='isbn'?isbn(raw):key==='source_url'?url(raw):key==='language'?language(raw):text(raw,['description','coverage'].includes(key)?2000:300);
         if(!value)continue;
         const p=document.createElement('p');
         p.textContent=key==='description'?value:labels[key]+'：'+value;

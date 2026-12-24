@@ -1,14 +1,21 @@
+import 'book_models.dart';
+
 /// Read-only projection of optional bibliographic fields. Never guesses ISBNs
 /// from a top-level legacy field, nor transfers between different editions.
 List<({String title, List<String> lines})> bookBibliography(
   Map<String, dynamic> meta, String edition,
 ) {
   final sections = <({String title, List<String> lines})>[];
-  String text(Object? v, int limit) => v is String
-      ? String.fromCharCodes(v.trim().runes.take(limit))
-      : '';
+  String text(Object? v, int limit) {
+    if (v is! String) return '';
+    final value = v.trim();
+    return value.runes.length <= limit &&
+            !RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]').hasMatch(value)
+        ? value
+        : '';
+  }
   String isbn(Object? value) {
-    final v = text(value, 300).replaceAll(RegExp(r'[\s-]'), '').toUpperCase();
+    final v = value is String ? value.replaceAll(RegExp(r'[\s-]'), '').toUpperCase() : '';
     if (RegExp(r'^\d{9}[\dX]$').hasMatch(v)) {
       var sum = 0;
       for (var i = 0; i < 10; i++) {
@@ -27,14 +34,16 @@ List<({String title, List<String> lines})> bookBibliography(
   }
 
   String url(Object? value) {
-    if (value is! String || value.length > 2048 || value.contains('\\')) return '';
-    final parsed = Uri.tryParse(value.trim());
+    final raw = text(value, 2048);
+    final authority = RegExp(r'^https?://([^/#]+)', caseSensitive: false).firstMatch(raw)?.group(1);
+    if (authority == null || authority.contains('@') || RegExp(r'[\s\\?]').hasMatch(raw)) return '';
+    final parsed = Uri.tryParse(raw);
     if (parsed == null || !['http', 'https'].contains(parsed.scheme) ||
-        parsed.userInfo.isNotEmpty || parsed.hasQuery) return '';
-    final host = parsed.host.replaceFirst(RegExp(r'\.$'), '');
-    if (!host.contains('.') || RegExp(r'^[\d.]+$').hasMatch(host) ||
-        RegExp(r'\.(local|localhost|internal|lan|home|test|invalid)$', caseSensitive: false).hasMatch(host)) return '';
-    return parsed.toString();
+        ![80, 443].contains(parsed.port)) return '';
+    final host = parsed.host.toLowerCase().replaceFirst(RegExp(r'\.+$'), '');
+    if (!RegExp(r'^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$').hasMatch(host) ||
+        RegExp(r'\.(local|localhost|lan|internal|home\.arpa|invalid|onion)$').hasMatch(host)) return '';
+    return raw;
   }
 
   const labels = {
@@ -51,6 +60,7 @@ List<({String title, List<String> lines})> bookBibliography(
         'year' => raw is int && raw > 0 && raw <= 9999 ? '$raw' : '',
         'isbn' => isbn(raw),
         'source_url' => url(raw),
+        'language' => normalizeBookLanguage(raw) ?? '',
         'description' || 'coverage' => text(raw, 2000),
         _ => text(raw, 300),
       };

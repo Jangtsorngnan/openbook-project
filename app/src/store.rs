@@ -320,8 +320,8 @@ fn add_discovery(value: &mut Value, tags: &[String], source: &str) {
 fn bibliographic_fields(info: &Map<String, Value>, edition: &str) -> Map<String, Value> {
     fn clean(value: &Value, limit: usize) -> Option<Value> {
         let text = value.as_str()?.trim();
-        if text.is_empty() { return None; }
-        Some(json!(text.chars().take(limit).collect::<String>()))
+        if text.is_empty() || text.chars().count()>limit || text.chars().any(|c| (c<'\u{20}' && !matches!(c,'\t'|'\n'|'\r')) || c=='\u{7f}') { return None; }
+        Some(json!(text))
     }
     fn isbn(value: &Value) -> Option<Value> {
         let raw: String = value.as_str()?.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
@@ -337,14 +337,18 @@ fn bibliographic_fields(info: &Map<String, Value>, edition: &str) -> Map<String,
         valid.then(||json!(raw))
     }
     fn source_url(value: &Value) -> Option<Value> {
-        let raw = value.as_str()?.trim();
-        if raw.len() > 2048 || raw.contains('\\') { return None; }
-        let url = reqwest::Url::parse(raw).ok()?;
-        let host = url.domain()?.trim_end_matches('.');
-        if !matches!(url.scheme(),"http"|"https") || !url.username().is_empty() ||
-            url.password().is_some() || url.query().is_some() || !host.contains('.') ||
-            [".local",".localhost",".internal",".lan",".home",".test",".invalid"].iter().any(|suffix|host.ends_with(*suffix)) { return None; }
-        Some(json!(url.as_str()))
+        let clean_value=clean(value,2048)?;
+        let raw=clean_value.as_str()?;
+        if raw.chars().any(char::is_whitespace) || raw.contains('\\') || raw.contains('?') { return None; }
+        let (scheme, rest)=raw.split_once("://")?;
+        let authority=rest.split(['/', '#']).next()?;
+        if !matches!(scheme.to_ascii_lowercase().as_str(),"http"|"https") || authority.is_empty() || authority.contains('@') { return None; }
+        let url=reqwest::Url::parse(raw).ok()?;
+        let host=url.domain()?.trim_end_matches('.');
+        let public_host=Regex::new(r"^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$").ok()?;
+        if !matches!(url.port(),None|Some(80)|Some(443)) || !public_host.is_match(host) ||
+            [".local",".localhost",".lan",".internal",".home.arpa",".invalid",".onion"].iter().any(|suffix|host.ends_with(*suffix)) { return None; }
+        Some(clean_value)
     }
     fn edition_info(value: &Value, names: &[&str]) -> Option<Value> {
         let input = value.as_object()?;
@@ -355,6 +359,7 @@ fn bibliographic_fields(info: &Map<String, Value>, edition: &str) -> Map<String,
                 "year" => v.as_u64().filter(|year| *year>0 && *year<=9999).map(|year|json!(year)),
                 "isbn" => isbn(v),
                 "source_url" => source_url(v),
+                "language" => normalize_language(Some(v)).map(|lang|json!(lang)),
                 "description"|"coverage" => clean(v,2000),
                 _ => clean(v,300),
             };
@@ -381,13 +386,15 @@ fn bibliographic_projection_is_edition_specific_and_bounded() {
         "isbn":"9780306406157",
         "source_edition":{"title":"German source","isbn":"978-0-306-40615-7","source_url":"https://example.org/work","secret":"private"},
         "edition_metadata":{"V1":{"description":"Chinese","coverage":"First chapter","isbn":"invalid"},"V2":{"description":"English"}},
-        "reference_editions":[{"title":"Reference","isbn":"0306406152","source_url":"http://192.168.1.1/private"},{"year":-1}],
+        "reference_editions":[{"title":"Reference","isbn":"0306406152","source_url":"http://192.168.1.1/private","language":"德语"},{"year":-1},{"description":"oversize".repeat(300),"source_url":"https://host.example:8443/private"},{"source_url":"https://@host.example/private"},{"source_url":"https://test.onion/private"},{"source_url":"https://host.example/?private"}],
         "private_notes":"private"
     });
     let info = value.as_object().unwrap();
     let one=bibliographic_fields(info,"V1");
     assert_eq!(one["source_edition"]["isbn"],"9780306406157");
     assert_eq!(one["reference_editions"][0]["isbn"],"0306406152");
+    assert_eq!(one["reference_editions"][0]["language"],"de");
+    assert_eq!(one["reference_editions"].as_array().unwrap().len(),1);
     assert_eq!(one["edition_metadata"]["V1"]["description"],"Chinese");
     assert!(one["edition_metadata"].get("V2").is_none());
     assert!(one.get("isbn").is_none());
