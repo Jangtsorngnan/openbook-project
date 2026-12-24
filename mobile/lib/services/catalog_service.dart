@@ -394,7 +394,7 @@ class CatalogService {
         await file.create(exclusive: true);
         await file.writeAsBytes(payload, flush: true);
       }
-      await _validateBook(temp, data, files.keys);
+      await validateBook(temp, data, files.keys);
       await File(p.join(temp.path, _receipt)).writeAsString(
         jsonEncode({
           'catalog': book.catalog.toString(),
@@ -431,7 +431,7 @@ class CatalogService {
     }
   }
 
-  Future<void> _validateBook(
+  static Future<void> validateBook(
     Directory book,
     Map manifest,
     Iterable<String> files,

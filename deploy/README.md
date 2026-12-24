@@ -87,3 +87,17 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc cargo build 
 ## 验收
 
 停服务后完整备份并试恢复数据；验证示例/站内书架、游客与管理员权限、章节、离线功能及旧账号；同一数据目录只允许单写入进程。部署失败时保留新写入，不用旧备份覆盖。
+
+## 可选：同步官方公版书库到 Gitee
+
+GitHub 的公版书库是上游；官网、Gitee 和这项维护工具都不是阅读、独立部署或投稿的前置条件。需要国内镜像时，维护者先在 Gitee 准备一个自己有权维护的**空公共仓库**（不初始化 README），然后在主程序仓库根目录运行（Python 3.9+、Git）：
+
+~~~sh
+python3 tools/mirror_public_library.py --target https://gitee.com/OWNER/REPO.git
+# 核对仓名、公版书数量和提交后，才实际快进：
+python3 tools/mirror_public_library.py --target https://gitee.com/OWNER/REPO.git --apply
+~~~
+
+只同步固定官方公版仓的 `main` 及其可达历史，不同步其他分支、标签或私人书架。已撤下的文件可能仍存在于历史中；首次同步前维护者须另行审核可达历史。工具先匿名确认两仓公开，再核对当前 `main` 提交的目录、单书清单、文件路径、大小和 SHA-256，不审核旧提交或版权；校验失败、目标有独立改动或网络异常时不强推。不改官网、设备的默认订阅或缓存；如需启用镜像，在书库来源中添加经测试可访问的 Gitee 目录地址。此操作不创建仓库或定时任务。推送凭据用本机 Git 凭据管理器或部署环境提供，不要写在 URL、脚本或仓库中。断网时若推送结果不明，重新预检核对目标提交。
+
+离线验收：`python3 -m unittest discover -s tools -p test_mirror_public_library.py`。

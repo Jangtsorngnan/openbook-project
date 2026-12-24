@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:share_plus/share_plus.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/text_drafts.dart';
 import '../models/ai_config.dart';
 import '../models/book_models.dart';
 import '../models/book_bibliography.dart';
@@ -47,6 +51,14 @@ class _ReaderScreenState extends State<ReaderScreen>
   late String _chapterId;
   late String _edition;
   late ChapterData _chapter;
+  late ChapterData _baseChapter;
+  List<TextDraft> _textDrafts = [];
+  bool _draftUnlocked = false;
+  String? _draftLoadError;
+  int _draftConflictCount = 0;
+  TextDraftStore get _draftStore =>
+      TextDraftStore(widget.controller.storage.stateDir, widget.book, _edition);
+
   late List<ChapterSummary> _toc;
   late bool _showToolbar;
 
@@ -298,14 +310,275 @@ class _ReaderScreenState extends State<ReaderScreen>
       widget.book,
       edition: _edition,
     );
-    _chapter = widget.controller.parser.loadChapter(
+    _loadChapterWithDrafts();
+    _flippedBlockIds.clear();
+    if (saveProgress) {
+      _persistProgress();
+    }
+  }
+
+  void _loadChapterWithDrafts() {
+    _baseChapter = widget.controller.parser.loadChapter(
       widget.book,
       _chapterId,
       edition: _edition,
     );
-    _flippedBlockIds.clear();
-    if (saveProgress) {
-      _persistProgress();
+    _chapter = _baseChapter;
+    _draftLoadError = null;
+    _draftConflictCount = 0;
+    try {
+      final store = _draftStore;
+      _textDrafts = store.list();
+      final inspection = store.inspectChapter(_baseChapter, _textDrafts);
+      _draftConflictCount = inspection.conflicts;
+      _chapter = inspection.chapter;
+    } catch (_) {
+      _textDrafts = [];
+      _draftLoadError = '个人改稿不可读取，保留原译';
+    }
+  }
+
+  TextDraft? _draftFor(String id) => _textDrafts
+      .where((draft) => draft.chapter == _chapterId && draft.id == id)
+      .firstOrNull;
+
+  bool _canEditDraft(TextBlock block, bool original) =>
+      _draftUnlocked &&
+      !original &&
+      _draftLoadError == null &&
+      block.kind != BlockKind.figure &&
+      block.kind != BlockKind.gap;
+
+  Future<void> _editTextDraft(TextBlock block) async {
+    if (!_draftUnlocked || _draftLoadError != null) return;
+    final chapterId = _chapterId, edition = _edition, store = _draftStore;
+    final base = _baseChapter.blocks
+        .where((item) => item.id == block.id)
+        .firstOrNull;
+    if (base == null) return;
+    final existing = _draftFor(block.id);
+    bool conflicting;
+    try {
+      conflicting = existing != null && store.conflict(existing, base);
+      if (existing == null && !store.eligible(chapterId, base)) {
+        _showBriefMessage('本段没有本版独立译文，请切换底本版次校订');
+        return;
+      }
+    } catch (_) {
+      _showBriefMessage('无法读取本版底本，未改动书稿');
+      return;
+    }
+    // TextFormField owns its controller until the dialog's exit animation
+    // completes. Capture the submitted text before the route is dismissed.
+    final initialText = existing?.text ?? base.translatedText ?? '';
+    var draftText = initialText;
+    _settingsOpen = true;
+    _syncVolumeKeyChannel();
+    final result = await showDialog<({String action, String text})>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(conflicting ? '个人改稿冲突' : '校订译文'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (conflicting) const Text('底本已变化，旧草稿未覆盖现译。可恢复当前底本，或取消保留草稿。'),
+              if (conflicting)
+                SelectableText('当前底本：${base.translatedText ?? ""}'),
+              TextFormField(
+                key: const Key('draft_text_input'),
+                initialValue: initialText,
+                onChanged: (value) => draftText = value,
+                readOnly: conflicting,
+                minLines: 3,
+                maxLines: 8,
+                decoration: const InputDecoration(labelText: '个人译文'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (existing != null)
+            TextButton(
+              key: const Key('restore_text_draft'),
+              onPressed: () => Navigator.pop(ctx, (action: 'restore', text: '')),
+              child: const Text('恢复原译'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          if (!conflicting)
+            TextButton(
+              key: const Key('save_text_draft'),
+              onPressed: () => Navigator.pop(
+                ctx,
+                (action: 'save', text: draftText),
+              ),
+              child: const Text('保存'),
+            ),
+        ],
+      ),
+    );
+    _settingsOpen = false;
+    if (!mounted) return;
+    _syncVolumeKeyChannel();
+    if (result == null || _edition != edition || _chapterId != chapterId) {
+      return;
+    }
+    try {
+      if (result.action == 'restore') {
+        store.restore(chapterId, block.id, expected: existing);
+      } else {
+        store.save(chapterId, base, result.text, existing: existing);
+      }
+      _rememberReaderAnchor();
+      setState(() {
+        _referenceBlock = null;
+        _clearAiSelection();
+        _loadChapterWithDrafts();
+      });
+      _scheduleScrollSync();
+      _showBriefMessage(result.action == 'restore' ? '已恢复底本译文' : '已保存个人改稿');
+    } catch (error) {
+      _showBriefMessage(error.toString());
+    }
+  }
+
+  Future<void> _manageTextDrafts() async {
+    final store = _draftStore;
+    final selected = await showDialog<TextDraft>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('个人改稿'),
+        content: SizedBox(
+          width: 360,
+          height: MediaQuery.sizeOf(ctx).height * .35,
+          child: ListView(
+            shrinkWrap: true,
+            children: _textDrafts
+                .map(
+                  (draft) => ListTile(
+                    title: Text('${draft.chapter} · ${draft.id}'),
+                    subtitle: Text(
+                      draft.text,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: TextButton(
+                      onPressed: () => Navigator.pop(ctx, draft),
+                      child: const Text('恢复原译'),
+                    ),
+                  ),
+                )
+                .toList(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || selected == null) return;
+    // Removing a personal sidecar may discard user work; confirm explicitly.
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('恢复底本译文？'),
+        content: const Text('仅移除此段个人改稿，不修改书库。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('恢复'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || store.edition != _edition) return;
+    try {
+      store.restore(selected.chapter, selected.id, expected: selected);
+      _rememberReaderAnchor();
+      setState(() {
+        _referenceBlock = null;
+        _clearAiSelection();
+        _loadChapterWithDrafts();
+      });
+      _scheduleScrollSync();
+      _showBriefMessage('已移除个人改稿');
+    } catch (error) {
+      _showBriefMessage(error.toString());
+    }
+  }
+
+  Future<void> _exportTextDrafts() async {
+    if (_draftLoadError != null || _textDrafts.isEmpty) {
+      _showBriefMessage(_draftLoadError ?? '暂无个人改稿');
+      return;
+    }
+    final store = _draftStore, edition = _edition;
+    var stationId = '';
+    final target = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('导出个人改稿'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('请核对目标站内书号及译本 $edition。设备书号不是站内投稿书号，未核对不要导出。'),
+              TextFormField(
+                key: const Key('draft_station_id'),
+                onChanged: (value) => stationId = value,
+                decoration: const InputDecoration(labelText: '目标站内书号'),
+                autocorrect: false,
+                enableSuggestions: false,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            key: const Key('confirm_draft_export'),
+            onPressed: () => Navigator.pop(ctx, stationId.trim()),
+            child: const Text('已核对，导出'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || target == null || _edition != edition) return;
+    try {
+      final data = store.exportBundle(stationId: target, confirmed: true);
+      final dir = await Directory.systemTemp.createTemp('openbook-draft-');
+      final file = await File('${dir.path}/revisions.json')
+          .writeAsString(data, flush: true);
+      if (!mounted) return;
+      final size = MediaQuery.sizeOf(context);
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path)],
+          subject: 'OpenBook 个人文字改稿',
+          sharePositionOrigin: Rect.fromLTWH(
+            size.width / 2,
+            size.height / 2,
+            1,
+            1,
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) _showBriefMessage(error.toString());
     }
   }
 
@@ -324,11 +597,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       _totalPages = 1;
       _jumpKey = null;
       _legacyPage = null;
-      _chapter = widget.controller.parser.loadChapter(
-        widget.book,
-        _chapterId,
-        edition: _edition,
-      );
+      _loadChapterWithDrafts();
       _flippedBlockIds.clear();
     });
     _scheduleScrollSync();
@@ -341,6 +610,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       _referenceBlock = null;
       _clearAiSelection();
       _edition = edition;
+      _draftUnlocked = false;
       _pendingRevealBlockId = null;
       _loadTocAndChapter(saveProgress: false);
       if (_pendingAnchor == null) {
@@ -1057,6 +1327,17 @@ class _ReaderScreenState extends State<ReaderScreen>
                   );
                 },
               ),
+            if (_canEditDraft(block, original) ||
+                (_draftUnlocked && _draftFor(block.id) != null))
+              ListTile(
+                key: const Key('block_edit_draft_action'),
+                leading: const Icon(Icons.edit_outlined),
+                title: Text(_draftFor(block.id) == null ? '校订译文' : '个人改稿'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _editTextDraft(block);
+                },
+              ),
             ListTile(
               key: const Key('block_reference_action'),
               leading: const Icon(Icons.subject_outlined),
@@ -1169,7 +1450,10 @@ class _ReaderScreenState extends State<ReaderScreen>
                               ),
                             ),
                             Text(
-                              _chapter.title,
+                              _draftLoadError ??
+                                  (_draftConflictCount > 0
+                                      ? '${_chapter.title} · 改稿冲突'
+                                      : _chapter.title),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -1198,6 +1482,19 @@ class _ReaderScreenState extends State<ReaderScreen>
                             onPressed: () =>
                                 _scaffoldKey.currentState?.openDrawer(),
                           ),
+                          if (_draftStore.usable)
+                            IconButton(
+                              key: const Key('reader_draft_lock'),
+                              tooltip: _draftUnlocked ? '锁定校订' : '解锁校订',
+                              icon: Icon(
+                                _draftUnlocked
+                                    ? Icons.lock_open
+                                    : Icons.lock_outline,
+                              ),
+                              onPressed: () => setState(
+                                () => _draftUnlocked = !_draftUnlocked,
+                              ),
+                            ),
                           IconButton(
                             key: const Key('reader_settings_button'),
                             tooltip: '阅读设置',
@@ -1623,7 +1920,8 @@ class _ReaderScreenState extends State<ReaderScreen>
         onLongPress: _canSelectAiText && block.kind != BlockKind.figure
             ? null
             : () =>
-                  (widget.controller.aiConfig.enabled ||
+                  (_draftUnlocked ||
+                      widget.controller.aiConfig.enabled ||
                       settings.referenceEnabled)
                   ? _showBlockActionSheet(block)
                   : _copyBilingualBlock(block),
@@ -1730,7 +2028,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   }) {
     if (!_canSelectAiText) {
       final child = Text(text, style: style);
-      if (!widget.controller.aiConfig.enabled) return child;
+      if (!widget.controller.aiConfig.enabled && !_draftUnlocked) return child;
       // Record which half of a bilingual block receives the long press without
       // stealing e-ink paging, ordinary taps, or the existing block menu.
       return Listener(
@@ -1786,6 +2084,15 @@ class _ReaderScreenState extends State<ReaderScreen>
               },
               child: const Text('问 AI'),
             ),
+            if (_canEditDraft(block, original))
+              TextButton(
+                key: const Key('block_edit_draft_action'),
+                onPressed: () {
+                  close();
+                  _editTextDraft(block);
+                },
+                child: const Text('校订译文'),
+              ),
             TextButton(
               key: const Key('block_reference_action'),
               onPressed: () {
@@ -2039,9 +2346,18 @@ class _ReaderScreenState extends State<ReaderScreen>
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               for (final section in bibliography) ...[
-                                Text(section.title, style: TextStyle(fontWeight: FontWeight.w600, color: palette.ink)),
+                                Text(
+                                  section.title,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.ink,
+                                  ),
+                                ),
                                 for (final line in section.lines)
-                                  Padding(padding: const EdgeInsets.only(top: 4), child: Text(line)),
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Text(line),
+                                  ),
                                 const SizedBox(height: 12),
                               ],
                             ],
@@ -2049,7 +2365,10 @@ class _ReaderScreenState extends State<ReaderScreen>
                         ),
                       ),
                       actions: [
-                        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭')),
+                        TextButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          child: const Text('关闭'),
+                        ),
                       ],
                     ),
                   ),
@@ -2167,6 +2486,26 @@ class _ReaderScreenState extends State<ReaderScreen>
                             ),
                         ],
                       ),
+                      if (_textDrafts.isNotEmpty)
+                        TextButton.icon(
+                          key: const Key('manage_text_drafts'),
+                          icon: const Icon(Icons.edit_note),
+                          label: Text('个人改稿（${_textDrafts.length}）'),
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            _manageTextDrafts();
+                          },
+                        ),
+                      if (_textDrafts.isNotEmpty || _draftLoadError != null)
+                        TextButton.icon(
+                          key: const Key('export_text_drafts'),
+                          icon: const Icon(Icons.ios_share_outlined),
+                          label: const Text('导出个人改稿'),
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            _exportTextDrafts();
+                          },
+                        ),
                       const SizedBox(height: 12),
                       Text(
                         '阅读模式',
@@ -2202,8 +2541,9 @@ class _ReaderScreenState extends State<ReaderScreen>
                               value: activeLanguage,
                               onChanged: (language) {
                                 if (language == null ||
-                                    language == activeLanguage)
+                                    language == activeLanguage) {
                                   return;
+                                }
                                 final choices = widget.book.editionsForLanguage(
                                   language,
                                 );
