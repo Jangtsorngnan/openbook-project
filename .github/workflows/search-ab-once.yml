@@ -1,0 +1,143 @@
+name: Search paired A-B benchmark (one-off)
+on:
+  push:
+    branches: ['dot/dev13-search-ab']
+    paths: ['.github/workflows/search-ab-once.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: 'openbook-search-ab-once'
+  cancel-in-progress: false
+jobs:
+  paired-search:
+    if: github.ref == 'refs/heads/dot/dev13-search-ab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      BASELINE_SHA: ab28134a355b65c8795158a5ec4e4903b52c0b86
+      CANDIDATE_SHA: b78254b9dde6f3337c0d5f8d850ef1285896cb2f
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ab28134a355b65c8795158a5ec4e4903b52c0b86
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b78254b9dde6f3337c0d5f8d850ef1285896cb2f
+          path: candidate
+          persist-credentials: false
+      - name: Verify input provenance and runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/search-ab"
+          mkdir -p "$results"
+          test "$(git -C baseline rev-parse HEAD)" = "$BASELINE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          cmp baseline/app/tests/perf_search_http.py candidate/app/tests/perf_search_http.py
+          {
+            echo "baseline=$BASELINE_SHA"
+            echo "candidate=$CANDIDATE_SHA"
+            echo 'sequence=A1,B1,B2,A2; 500 books; 8 chapters; 24 blocks; 21 requests per mode; concurrency 1,5'
+            echo 'Fresh process and isolated temporary synthetic data each run; no live public proxy.'
+            sha256sum baseline/app/tests/perf_search_http.py candidate/app/tests/perf_search_http.py
+            rustc --version --verbose
+            cargo --version
+            python3 --version
+            uname -a
+            lscpu
+            free -m
+            df -T "$RUNNER_TEMP"
+          } | tee "$results/provenance.txt"
+      - name: Build two isolated release targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_TARGET_DIR="$RUNNER_TEMP/search-build-A" cargo build --manifest-path baseline/app/Cargo.toml --release --locked --bin openbook-server
+          CARGO_TARGET_DIR="$RUNNER_TEMP/search-build-B" cargo build --manifest-path candidate/app/Cargo.toml --release --locked --bin openbook-server
+          sha256sum "$RUNNER_TEMP/search-build-A/release/openbook-server" "$RUNNER_TEMP/search-build-B/release/openbook-server" | tee "$RUNNER_TEMP/search-ab/binary-sha256.txt"
+      - name: Measure paired order ABBA
+        shell: bash
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/search-ab"
+          for entry in A1 B1 B2 A2; do
+            variant="${entry:0:1}"
+            if [[ "$variant" == A ]]; then checkout=baseline; else checkout=candidate; fi
+            python3 "$checkout/app/tests/perf_search_http.py" \
+              --rust-bin "$RUNNER_TEMP/search-build-$variant/release/openbook-server" \
+              --books 500 --chapters 8 --blocks 24 --samples 21 --concurrency 1,5 \
+              | tee "$results/$entry.jsonl"
+          done
+      - name: Compare both rounds without a timing pass gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, statistics
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "search-ab"
+          variants = {}
+          fixtures = {}
+          for entry in ("A1", "B1", "B2", "A2"):
+              rows = [json.loads(line) for line in (root / f"{entry}.jsonl").read_text().splitlines()]
+              fixture = [r for r in rows if r["layer"] == "fixture"]
+              assert len(fixture) == 1
+              fixtures[entry] = tuple(fixture[0][k] for k in ("books", "chapters_per_book", "blocks_per_chapter", "bytes"))
+              cases = {}
+              for r in rows:
+                  if r["layer"] != "http-search":
+                      continue
+                  key = (r["field"], r["query"], r["concurrency"])
+                  assert key not in cases and r["warm"]["samples"] == 21
+                  cases[key] = r
+              assert len(cases) == 10
+              variants[entry] = cases
+          assert len(set(fixtures.values())) == 1, fixtures
+          assert all(set(cases) == set(variants["A1"]) for cases in variants.values())
+          lines = [
+              "# 500-book exact search: same-runner ABBA",
+              "",
+              f'Baseline: `{os.environ["BASELINE_SHA"]}`',
+              f'Candidate: `{os.environ["CANDIDATE_SHA"]}`',
+              "",
+              "Median of two separate run P95 values, with range in brackets; not pooled samples.",
+              "A1/B1/B2/A2; each 21 requests per field/query/concurrency. Runner noise remains possible; no timing pass threshold.",
+              "",
+              "| Field/query | Workers | A P95 ms median [range] | B P95 ms median [range] | B/A median | A RPS median [range] | B RPS median [range] |",
+              "|---|---:|---:|---:|---:|---:|---:|",
+          ]
+          report = []
+          def summarize(values):
+              return {"values": values, "median": statistics.median(values), "min": min(values), "max": max(values)}
+          def fmt(s):
+              return f'{s["median"]:.2f} [{s["min"]:.2f}, {s["max"]:.2f}]'
+          for key in variants["A1"]:
+              field, query, workers = key
+              records = {entry: variants[entry][key] for entry in variants}
+              assert len({r["expected_matches"] for r in records.values()}) == 1
+              a = summarize([records[e]["warm"]["p95_ms"] for e in ("A1","A2")])
+              b = summarize([records[e]["warm"]["p95_ms"] for e in ("B1","B2")])
+              ar = summarize([records[e]["requests_per_second"] for e in ("A1","A2")])
+              br = summarize([records[e]["requests_per_second"] for e in ("B1","B2")])
+              ratio = b["median"] / a["median"] if a["median"] else None
+              ratio_text = f"{ratio:.3f}" if ratio is not None else "n/a"
+              lines.append(f"| {field} / {query} | {workers} | {fmt(a)} | {fmt(b)} | {ratio_text} | {fmt(ar)} | {fmt(br)} |")
+              report.append({"field":field,"query":query,"concurrency":workers,"A_p95_ms":a,"B_p95_ms":b,"ratio":ratio,"A_rps":ar,"B_rps":br})
+          (root / "comparison.json").write_text(json.dumps({"baseline":os.environ["BASELINE_SHA"], "candidate":os.environ["CANDIDATE_SHA"], "fixture":fixtures["A1"], "cases":report}, ensure_ascii=False, indent=2))
+          summary = "\n".join(lines) + "\n"
+          (root / "comparison.md").write_text(summary)
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+              out.write(summary)
+          PY
+      - name: Retain paired benchmark evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-search-abba-500
+          path: ${{ runner.temp }}/search-ab/
+          retention-days: 7
+          if-no-files-found: warn
