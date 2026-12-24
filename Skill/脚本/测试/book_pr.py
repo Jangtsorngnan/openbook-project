@@ -563,6 +563,126 @@ class BookPR(unittest.TestCase):
             self.assertEqual(snapshot(data), after_second)
         print("PASS real site importer, read-only preflight, single-chapter review/undo")
 
+    def test_single_chapter_git_revision_patch(self):
+        write(self.data/"原文/C001.json", [
+            dict(id="p1", kind="paragraph", text="Original[^1]"),
+            dict(id="1", kind="note", text="Note"),
+            dict(id="keep", kind="paragraph", text="Keep"),
+        ])
+        write(self.data/"V1/C001.json", {"p1":"原译[^1]","1":"注","keep":"不改"})
+        write(self.data/"原文/C002.json", [dict(id="p2",kind="paragraph",text="Other")])
+        write(self.data/"V1/C002.json", {"p2":"第二章"})
+        folder = self.publish_base()
+        self.draft_edition("JA", "ja", "訳文[^1]")
+        write(self.data/"JA/C001.json", {"p1":"訳文[^1]","1":"注釈","keep":"維持"})
+        write(self.data/"JA/C002.json", {"p2":"第二章"})
+        self.cli(edition="JA", append=True)
+        self.git("-c","core.autocrlf=false","apply","--index",str(self.patch))
+        self.git("commit","-qm","approved Japanese")
+        self.patch.unlink()
+        # Existing book's exact committed bytes, including independent language.
+        baseline = {f.relative_to(folder).as_posix():f.read_bytes()
+                    for f in folder.rglob("*") if f.is_file()}
+        head = self.git("rev-parse","HEAD").decode().strip()
+        locator = json.loads((self.repo/"catalog.json").read_bytes())["books"][0]["locator"]["sha256"]
+        bundle = self.tmp/"revision.json"
+        change = {"chapter":"C001","id":"p1","previous":"原译[^1]","text":"校订[^1]"}
+        payload = {"format":"open-book-library/revisions/2","book":{"id":"test-book","edition":"V1","title":"Private local label"},
+                   "changes":[change],"images":[]}
+        def invoke(p=payload, base=head, sha=locator, rights=True, expect=True):
+            write(bundle,p)
+            result=run(sys.executable,"-B",str(CLI.with_name("prepare_revision_pr.py")),str(bundle),
+                "--repo",str(self.repo),"--id","test-book","--edition","V1","--chapter","C001",
+                "--base-head",base,"--base-manifest",sha,"--patch",str(self.patch),
+                *(["--confirm-public-rights"] if rights else []),check=False)
+            self.assertEqual(result.returncode==0,expect,result.stderr.decode(errors="replace"))
+            self.assertEqual(self.git("status","--porcelain"),b"")
+            return result
+        for invalid in [
+            dict(payload,changes=[dict(change,previous="stale")]),
+            dict(payload,changes=[dict(change,text="missing note")]),
+            dict(payload,changes=[dict(change,text="")]),
+            dict(payload,changes=[dict(change,id="unknown")]),
+            dict(payload,changes=[change,dict(change,chapter="C002",id="p2")]),
+            dict(payload,changes=[change,change]),
+            dict(payload,changes=[dict(change,private="SECRET")]),
+            dict(payload,images=[{"chapter":"C001","id":"figure"}]),
+            dict(payload,imagesUnavailable=True),
+            dict(payload,book={"id":"wrong","edition":"V1"}),
+            dict(payload,book={"id":"test-book","edition":"JA"}),
+        ]:
+            invoke(invalid,expect=False)
+            self.assertFalse(self.patch.exists())
+        invoke(base="0"*40,expect=False)
+        invoke(sha="0"*64,expect=False)
+        invoke(rights=False,expect=False)
+        self.patch.write_bytes(b"keep existing")
+        invoke(expect=False)
+        self.assertEqual(self.patch.read_bytes(),b"keep existing")
+        self.patch.unlink()
+        result=invoke()
+        self.assertIn(head.encode(),result.stdout)
+        self.assertNotIn(b"Private local label",self.patch.read_bytes())
+        self.assertEqual(self.git("rev-parse","HEAD").decode().strip(),head)
+        self.git("apply","--check",str(self.patch))
+        self.git("-c","core.autocrlf=false","apply","--index",str(self.patch))
+        changed={p.decode() for p in self.git("diff","--cached","--name-only","-z").split(b"\0") if p}
+        self.assertEqual(changed,{"catalog.json","同名作品/manifest.json","同名作品/数据/V1/C001.json"})
+        self.assertEqual(json.loads((folder/"数据/V1/C001.json").read_bytes()),
+                         {"p1":"校订[^1]","1":"注","keep":"不改"})
+        for path,old in baseline.items():
+            if path not in {"manifest.json","数据/V1/C001.json"}:
+                self.assertEqual((folder/path).read_bytes(),old,path)
+        self.git("commit","-qm","reviewed paragraph")
+        clone=self.tmp/"revision-reader"
+        run("git","clone","--quiet","--no-local",self.repo,clone)
+        [entry]=json.loads((clone/"catalog.json").read_bytes())["books"]
+        manifest=(clone/entry["locator"]["manifest"]).read_bytes()
+        self.assertEqual(hashlib.sha256(manifest).hexdigest(),entry["locator"]["sha256"])
+        for item in json.loads(manifest)["files"]:
+            data=(clone/entry["path"]/item["path"]).read_bytes()
+            self.assertEqual((len(data),hashlib.sha256(data).hexdigest()),(item["bytes"],item["sha256"]))
+        if os.environ.get("OPENBOOK_RUST_BIN"):
+            sys.path.insert(0,str(CLI.parents[2]/"app"/"tests"))
+            from contract import request,server
+            with server(self.tmp,self.tmp/"revision-data",Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True),direct=clone) as port:
+                status,_,body=request(port,"/api/books")
+                self.assertEqual(status,200)
+                book=next(b for b in json.loads(body)["books"] if b["title"]=="同名作品")
+                for edition,expected in (("V1","校订[^1]"),("JA","訳文[^1]")):
+                    status,_,body=request(port,f"/api/book/{book['id']}/chapter/C001?edition={edition}")
+                    self.assertEqual(status,200)
+                    self.assertEqual(next(b for b in json.loads(body) if b["id"]=="p1")["translated"],expected)
+
+    def test_git_revision_rejects_change_to_other_edition_fallback(self):
+        folder=self.publish_base()
+        # Model a legitimate legacy published V2 with no explicit p1,
+        # so its effective same-language text inherits V1.
+        write(folder/"数据/V2/C001.json",{})
+        meta_path=folder/"数据/项目.json"
+        meta=json.loads(meta_path.read_bytes())
+        meta["edition_languages"]={"V1":"zh","V2":"zh"}
+        write(meta_path,meta)
+        sys.path.insert(0,str(CLI.parent))
+        from prepare_book_pr import entry
+        refreshed=entry(folder,"test-book","V1","同名作品")
+        catalog=json.loads((self.repo/"catalog.json").read_bytes())
+        catalog["books"][0]=refreshed
+        write(self.repo/"catalog.json",catalog)
+        self.git("add","--all")
+        self.git("commit","-qm","sparse historical V2")
+        head=self.git("rev-parse","HEAD").decode().strip()
+        bundle=self.tmp/"revision.json"
+        write(bundle,{"format":"open-book-library/revisions/1","book":{"id":"test-book","edition":"V1"},
+                      "changes":[{"chapter":"C001","id":"p1","previous":"一部新作。","text":"新改。"}]})
+        result=run(sys.executable,"-B",str(CLI.with_name("prepare_revision_pr.py")),str(bundle),"--repo",str(self.repo),
+                   "--id","test-book","--edition","V1","--chapter","C001","--base-head",head,
+                   "--base-manifest",refreshed["locator"]["sha256"],"--patch",str(self.patch),"--confirm-public-rights",check=False)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn("回退".encode(),result.stderr)
+        self.assertFalse(self.patch.exists())
+        self.assertEqual(self.git("status","--porcelain"),b"")
+
     def test_existing_patch_is_untouched(self):
         self.patch.write_bytes(b"mine")
         self.cli(expect=False)
