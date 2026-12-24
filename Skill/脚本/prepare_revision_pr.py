@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from book_records import NOTE_REF, TRANSLATABLE, read_chapters, read_json, unique_object
 from book_layout import versions
-from editions import reader_chain, reader_translation
+from editions import reader_chain, reader_translation, record
 from prepare_book_pr import MIB, digest, encode, git, restore_public_book, safe_path
 
 
@@ -106,6 +106,9 @@ def prepare(bundle, repo, key, edition, chapter, base_head, base_manifest, patch
         if not isinstance(current,dict) or any(not isinstance(v,str) for v in current.values()) or set(current)-rows.keys():
             raise ValueError("目标译文不是有效段落映射")
         # Reject edits whose numeric fallback would silently change other editions.
+        marker = record(folder, edition)
+        if marker.is_file() and read_json(marker).get("pending"):
+            raise ValueError("目标版仍有待定稿记录，请先完成独立发布")
         chains = {name:reader_chain(folder,name,info) for name in names}
         other = {name:reader_translation(folder,chain,chapter+".json")
                  for name,chain in chains.items() if name != edition and edition in chain}
