@@ -95,6 +95,12 @@ class CatalogBook {
   );
 }
 
+class RegisteredCatalogs {
+  const RegisteredCatalogs(this.sources, {this.stale = false});
+  final List<GitRepoSource> sources;
+  final bool stale;
+}
+
 /// Manifest downloads never silently fall back to a whole archive or forward Git credentials.
 class CatalogService {
   const CatalogService({this.defaultClient});
@@ -329,6 +335,145 @@ class CatalogService {
     } finally {
       if (client == null && defaultClient == null) transport.close();
     }
+  }
+
+
+  static const registryUrl =
+      'https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/sources.json';
+  static const _registryLimit = 64 << 10;
+  static const _registryCache = 'registered-sources-v1.json';
+
+  static List<Map<String, dynamic>> _registryRows(dynamic body, {required bool root}) {
+    final dynamic rows;
+    if (root) {
+      if (body is! Map || body['schema'] != 1 ||
+          body['revision'] is! String ||
+          (body['revision'] as String).length > 120 ||
+          (body['revision'] as String).trim().isEmpty ||
+          _parts(body['revision']).length != 1) {
+        _invalid('书库登记格式无效');
+      }
+      rows = body['sources'];
+    } else {
+      rows = body;
+    }
+    if (rows is! List || rows.length > (root ? 31 : 32)) {
+      _invalid('书库登记条目过多或格式无效');
+    }
+    final official = catalogUri(GitRepoSource.defaultPreset()).toString();
+    final officialId = _hash(utf8.encode(official));
+    final seen = <String>{};
+    final accepted = <Map<String, dynamic>>[];
+    bool shortText(dynamic value, int max, {bool nonempty = false}) =>
+        value is String && value.length <= max &&
+        (!nonempty || value.trim().isNotEmpty) &&
+        !RegExp(r'[\x00-\x1f\x7f]').hasMatch(value);
+    for (final entry in rows) {
+      if (entry is! Map || entry['id'] is! String || entry['url'] is! String ||
+          !{'official','community'}.contains(entry['kind']) ||
+          !shortText(entry['name'], 120, nonempty: true)) {
+        _invalid('书库登记条目无效');
+      }
+      final url = entry['url'] as String, id = entry['id'] as String;
+      final source = GitRepoSource(id:id,name:entry['name'] as String,url:url,branch:'main',token:'');
+      final uri = catalogUri(source);
+      if (uri.toString() != url || id != _hash(utf8.encode(url)) || !seen.add(id)) {
+        _invalid('书库登记地址或标识无效');
+      }
+      if (id == officialId || url == official) {
+        if (root || id != officialId || url != official || entry['kind'] != 'official') {
+          _invalid('不得覆盖内置公版书库');
+        }
+        continue;
+      }
+      final status = root ? entry['status'] : (entry['status'] ?? 'active');
+      final category = root ? entry['category'] : (entry['category'] ?? '');
+      final description = root ? entry['description'] : (entry['description'] ?? '');
+      if (!{'active','disabled'}.contains(status) ||
+          !shortText(category,40) || !shortText(description,160)) {
+        _invalid('书库登记状态或描述无效');
+      }
+      if (status == 'active') {
+        accepted.add({'id':id,'name':entry['name'],'url':url,'kind':entry['kind'],
+          'status':'active','category':category,'description':description});
+      }
+    }
+    if (accepted.length > 31) _invalid('书库登记条目过多');
+    return accepted;
+  }
+
+  static RegisteredCatalogs _registryResult(List<Map<String,dynamic>> rows, {bool stale = false}) =>
+      RegisteredCatalogs([
+        for (final row in rows) GitRepoSource(id:row['id'] as String,
+          name:row['name'] as String,url:row['url'] as String,branch:'main',token:''),
+      ],stale:stale);
+
+  Future<({Uint8List bytes,String? mode})> _getRegistry(http.Client client,Uri uri) async {
+    final response = await client.send(http.Request('GET',uri)..followRedirects=false)
+        .timeout(const Duration(seconds:10));
+    if (response.statusCode != 200 || (response.contentLength ?? 0) > _registryLimit) {
+      await response.stream.listen(null).cancel();
+      _invalid('无法获取书库登记');
+    }
+    final out=BytesBuilder(copy:false);
+    await for(final chunk in response.stream.timeout(const Duration(seconds:10))){
+      if(out.length+chunk.length>_registryLimit)_invalid('书库登记超过大小上限');
+      out.add(chunk);
+    }
+    return (bytes:out.takeBytes(),mode:response.headers['x-openbook-registry']);
+  }
+
+  /// Fixed root only: a configured HTTPS site is an optional registry authority,
+  /// never a custom root URL. Its cache/builtin hint cannot suppress a live Git root.
+  Future<RegisteredCatalogs> loadRegistered({
+    required String siteCatalogUrl, Directory? cacheDir, http.Client? client,
+  }) async {
+    final transport=client ?? defaultClient ?? http.Client();
+    final cache=cacheDir==null?null:File(p.join(cacheDir.path,_registryCache));
+    Future<RegisteredCatalogs> fresh(List<Map<String,dynamic>> rows) async {
+      if(cache!=null){
+        try{
+          final bytes=Uint8List.fromList(utf8.encode(jsonEncode({'schema':1,'revision':'last-valid','sources':rows})));
+          if(bytes.length<=_registryLimit)await _writeCatalogCache(cache,bytes);
+        }on FileSystemException{/* cache optional */}
+      }
+      return _registryResult(rows);
+    }
+    List<Map<String,dynamic>>? serverCache;
+    try{
+      try{
+        final site=officialTransportUri(siteCatalogUrl);
+        if(site!=null){
+          final reply=await _getRegistry(transport,site.replace(path:'/api/public-sources'));
+          final raw=jsonDecode(utf8.decode(reply.bytes));
+          final rows=_registryRows(raw,root:false);
+          if(reply.mode=='configured'||reply.mode=='git'||(reply.mode==null&&raw is List&&raw.isNotEmpty)){
+            return await fresh(rows);
+          }
+          if(reply.mode=='cache')serverCache=rows;
+        }
+      }catch(_){/* configured authority unavailable; use fixed Git root */}
+      try{
+        final reply=await _getRegistry(transport,Uri.parse(registryUrl));
+        return await fresh(_registryRows(jsonDecode(utf8.decode(reply.bytes)),root:true));
+      }catch(_){/* never replace last valid registry with malformed or failed response */}
+      if(cache!=null){
+        try{
+          if(await cache.length()<=_registryLimit){
+            return _registryResult(_registryRows(jsonDecode(await cache.readAsString()),root:true),stale:true);
+          }
+        }catch(_){/* no valid local cache */}
+      }
+      return _registryResult(serverCache??const [],stale:serverCache!=null);
+    }finally{if(client==null&&defaultClient==null)transport.close();}
+  }
+
+  /// Expired registration permits inspection of an existing validated catalog only.
+  Future<List<CatalogBook>> loadCached(GitRepoSource source,Directory cacheDir) async {
+    final uri=catalogUri(source);
+    final file=File(p.join(cacheDir.path,'${_hash(utf8.encode(uri.toString()))}.json'));
+    if(!await file.exists()||await file.length()>_maxCatalog)_invalid('该登记源离线，尚无缓存目录');
+    return _parseCatalog(uri,source.name,await file.readAsBytes());
   }
 
   CatalogBook _entry(
