@@ -12,6 +12,47 @@ import 'package:openbook_mobile/services/git_sync_service.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('fixed public registry honors configured emptiness, strict Git rows, and cached read-only directory', () async {
+    final root=await Directory.systemTemp.createTemp('registered-sources-');
+    addTearDown(()=>root.deleteSync(recursive:true));
+    final site=Uri.parse('https://site.example/api/public-sources');
+    final git=Uri.parse(CatalogService.registryUrl);
+    const url='https://raw.githubusercontent.com/owner/books/main/catalog.json';
+    final uri=Uri.parse(url),id=sha256.convert(utf8.encode(url)).toString();
+    final row={'id':id,'url':url,'kind':'community','status':'active','name':'Community','category':'test','description':''};
+    final disabledUrl='https://books.example/disabled/catalog.json';
+    final disabled={...row,'id':sha256.convert(utf8.encode(disabledUrl)).toString(),'url':disabledUrl,'status':'disabled'};
+    final official=CatalogService.catalogUri(GitRepoSource.defaultPreset()).toString();
+    var phase=0;
+    final calls=<Uri>[];
+    String envelope(List<Map<String,String>> rows)=>jsonEncode({'schema':1,'revision':'r1','sources':rows});
+    final client=MockClient((r) async {
+      calls.add(r.url);
+      if(r.url==site && phase==0)return http.Response('[]',200,headers:{'x-openbook-registry':'configured'});
+      if(r.url==site && phase==5)return http.Response(jsonEncode([{'id':id,'url':url,'kind':'community','name':'Community'}]),200);
+      if(r.url==git && phase==1)return http.Response(envelope([row,disabled]),200);
+      if(r.url==git && phase==2)return http.Response(envelope([row,{...row,'name':'Duplicate'}]),200);
+      if(r.url==git && phase==3)return http.Response(envelope([{...row,'id':sha256.convert(utf8.encode(official)).toString(),'url':official,'kind':'official'}]),200);
+      if(r.url==uri && phase==1)return http.Response(jsonEncode({'schema':1,'books':[{'id':'one','path':'Book','title':'Fixture','locator':{'kind':'repo-relative','manifest':'Book/manifest.json','sha256':'a'*64}}]}),200);
+      return http.Response('unavailable',503);
+    });
+    final service=CatalogService(defaultClient:client);
+    Future<RegisteredCatalogs> registered({String configured='https://site.example/api/public-library/catalog.json'})=>service.loadRegistered(siteCatalogUrl:configured,cacheDir:root);
+    final configured=await registered();
+    expect(configured.sources,isEmpty);expect(configured.stale,isFalse);expect(calls,[site]);
+    phase=1;calls.clear();
+    final live=await registered(configured:'');expect(calls,[git]);expect(live.sources.single.id,id);expect(live.stale,isFalse);
+    expect((await service.load(live.sources.single,cacheDir:root)).single.id,'one');
+    phase=2;calls.clear();final duplicate=await registered();
+    expect(calls,[site,git]);expect(duplicate.stale,isTrue);expect(duplicate.sources.single.id,id);
+    phase=3;calls.clear();final rejectedBuiltin=await registered();
+    expect(rejectedBuiltin.stale,isTrue);expect(rejectedBuiltin.sources.single.id,id);
+    phase=4;calls.clear();final stale=await registered();
+    expect(stale.stale,isTrue);expect(stale.sources.single.id,id);
+    calls.clear();expect((await service.loadCached(stale.sources.single,root)).single.id,'one');expect(calls,isEmpty);
+    phase=5;calls.clear();final legacy=await registered();expect(legacy.sources.single.id,id);expect(legacy.stale,isFalse);expect(calls,[site]);
+  });
+
   test('official site is preferred, then GitHub, then the same offline cache', () async {
     final root = await Directory.systemTemp.createTemp('official-site-');
     addTearDown(() => root.deleteSync(recursive: true));
