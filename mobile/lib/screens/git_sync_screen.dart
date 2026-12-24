@@ -49,6 +49,10 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   bool _showArchiveSettings = false;
   bool _showCatalogMore = false;
   bool _catalogCached = false;
+  bool _registryStale = false;
+  bool _registryBusy = false;
+  bool _catalogRegistered = false;
+  List<GitRepoSource> _registeredSources = const [];
   String? _catalogError;
   String? _installing;
   String _catalogQuery = '';
@@ -91,7 +95,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     // source. Opening settings alone should not issue any network request.
     if (!_showSourceSettings)
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _browse(_catalogSource);
+        if (mounted) { _browse(_catalogSource); _refreshRegistered(); }
       });
   }
 
@@ -202,7 +206,37 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     _showToast('已保存书库源「${source.name}」');
   }
 
-  Future<void> _browse(GitRepoSource source, {bool save = false}) async {
+
+  Future<void> _refreshRegistered() async {
+    if (_registryBusy) return;
+    setState(() => _registryBusy = true);
+    try {
+      final result = await widget.catalogService.loadRegistered(
+        siteCatalogUrl:widget.controller.settings.officialCatalogUrl,
+        cacheDir:widget.controller.storage.catalogCacheDir,
+      );
+      if(!mounted)return;
+      setState(() {
+        _registeredSources=result.sources;
+        _registryStale=result.stale;
+        if(_catalogRegistered && _registryStale) _catalogCached=true;
+      });
+      if(_catalogRegistered && !_registeredSources.any((s)=>s.id==_catalogSource.id&&s.url==_catalogSource.url)){
+        await _browse(GitRepoSource.defaultPreset());
+      }
+    } catch (_) {
+      if(mounted)setState((){_registryStale=true;if(_catalogRegistered)_catalogCached=true;});
+    } finally {
+      if(mounted)setState(()=>_registryBusy=false);
+    }
+  }
+
+  Future<void> _refreshPublic() async {
+    await _refreshRegistered();
+    if(mounted)await _browse(_catalogSource, registered:_catalogRegistered);
+  }
+
+  Future<void> _browse(GitRepoSource source, {bool save = false,bool registered = false}) async {
     if (source.url.isEmpty) {
       _showToast('请先填写书库地址');
       return;
@@ -224,9 +258,10 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
         _catalogSource.id == source.id &&
         _catalogSource.url == source.url &&
         _catalogSource.branch == source.branch &&
-        _catalogSource.name == source.name;
+        _catalogSource.name == source.name && _catalogRegistered==registered;
     setState(() {
       _catalogSource = source;
+      _catalogRegistered=registered;
       _catalogBusy = true;
       _catalogError = null;
       _coverFutures.clear();
@@ -238,8 +273,10 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       if (save) _showSourceSettings = false;
     });
     try {
-      var cached = false;
-      final books = _isFixedOfficial(source) &&
+      var cached = registered&&_registryStale;
+      final books = cached
+          ? await widget.catalogService.loadCached(source,controller.storage.catalogCacheDir)
+          : _isFixedOfficial(source) &&
               controller.settings.officialCatalogUrl.isNotEmpty
           ? await widget.catalogService.loadOfficial(
               siteCatalogUrl: controller.settings.officialCatalogUrl,
@@ -299,7 +336,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   }
 
   Future<void> _installBook(CatalogBook book) async {
-    if (_installing != null) return;
+    if (_installing != null||_catalogCached||(_catalogRegistered&&(_registryBusy||_registryStale))) return;
     setState(() => _installing = book.localId);
     try {
       await widget.catalogService.install(
@@ -322,7 +359,8 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   void _toggleSourceSettings() {
     setState(() => _showSourceSettings = !_showSourceSettings);
     if (!_showSourceSettings && _catalogBooks.isEmpty && !_catalogBusy) {
-      _browse(_catalogSource);
+      _browse(_catalogSource,registered:_catalogRegistered);
+      _refreshRegistered();
     }
   }
 
@@ -336,6 +374,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     // an old customized preset may legitimately retain the official ID.
     final choices = <String, GitRepoSource>{
       'official': GitRepoSource.defaultPreset(),
+      for(var i=0;i<_registeredSources.length;i++) 'registered-$i':_registeredSources[i],
       for (var i = 0; i < sources.length; i++) 'custom-$i': sources[i],
     };
     final selected = _isFixedOfficial(_catalogSource)
@@ -344,6 +383,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                   .where(
                     (entry) =>
                         entry.key != 'official' &&
+                        entry.key.startsWith('registered-')==_catalogRegistered &&
                         entry.value.id == _catalogSource.id &&
                         entry.value.url == _catalogSource.url &&
                         entry.value.branch == _catalogSource.branch,
@@ -363,7 +403,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
               ].any((value) => value.toLowerCase().contains(query)),
         )
         .toList();
-    final interactionLocked = ctrl.isSyncing || _installing != null;
+    final interactionLocked = ctrl.isSyncing || _installing != null || (_catalogRegistered&&_registryBusy);
     final busy = _catalogBusy || interactionLocked;
     final installedById = {
       for (final book in ctrl.books.where((book) => book.catalogSource != null))
@@ -396,7 +436,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                       ? null
                       : (id) {
                           final source = choices[id];
-                          if (source != null) _browse(source);
+                          if (source != null) _browse(source,registered:id?.startsWith('registered-')??false);
                         },
                 ),
               ),
@@ -453,7 +493,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                 ),
                 TextButton.icon(
                   key: const Key('sync_now_button'),
-                  onPressed: busy ? null : () => _browse(_catalogSource),
+                  onPressed: busy ? null : _refreshPublic,
                   icon: const Icon(Icons.refresh, size: 16),
                   label: const Text('刷新目录'),
                 ),
@@ -580,7 +620,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       _showToast(uri == null ? '已恢复官方 GitHub 直连' : '官网优先，失败自动回退 GitHub');
       if (_isFixedOfficial(_catalogSource)) {
         // Refresh only the official directory, never download any book.
-        await _browse(_catalogSource);
+        await _refreshPublic();
       }
     } catch (error) {
       if (mounted) _showToast(error.toString());
