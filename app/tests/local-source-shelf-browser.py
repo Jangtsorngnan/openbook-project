@@ -166,7 +166,8 @@ def capture_preview(browser, url, width, output):
         elif path==f'libraries/{A}/catalog':
             data=dict(cached=True,total=len(public),page_size=40,books=[
                 dict(**{k:v for k,v in b.items() if k!='id'},id=local_ids[b['id']],book_id=b['id'],
-                     available=True,downloaded=b['id'] in downloaded,revision='c'*64) for b in public])
+                     available=True,downloaded=b['id'] in downloaded,revision='c'*64,
+                     edition='JA' if 'edition_languages' in b else 'V1') for b in public])
         elif path.startswith(f'libraries/{A}/books/') and req.method=='POST':
             downloaded.add(path.rsplit('/',1)[1]);data=dict(ok=True)
         else:data={}
@@ -209,11 +210,11 @@ def capture_preview(browser, url, width, output):
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.evaluate('document.fonts.ready')
     page.screenshot(path=str(output/f'fixture-{width}-private.png'))
-    # Preview only: keep true public catalog screenshots intact. Simulate five
-    # additional translators' language options for the real Lovecraft title,
+    # Preview only: keep true public catalog screenshots intact. Simulate additional
+    # translation language options for the real Lovecraft title,
     # without publishing or modifying any book data.
     public[0].update(translation_languages=['ru','fr','de','es','ja','zh'],
-                     edition='JA',edition_languages={'JA':'ja','V1':'zh'})
+                     edition_languages={'JA':'ja','V1':'zh'})
     page.reload()
     page.locator('#shelves [data-shelf="catalog"]').click()
     multi=page.locator('#catalogBooks li').filter(has_text=public[0]['title'])
