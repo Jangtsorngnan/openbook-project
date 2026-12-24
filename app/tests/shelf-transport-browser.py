@@ -33,6 +33,8 @@ class Fixture:
         self.direct_log = []
         self.private_writes = []
         self.registry_ok = True
+        self.registry_invalid = False
+        self.server_invalid = False
 
     def book_data(self, rel):
         return self.routes.get('A/' + rel)
@@ -55,6 +57,8 @@ class Fixture:
                 if path == '/api/public-sources':
                     if not owner.registry_ok:
                         return self.reply(503, b'{}')
+                    if owner.registry_invalid:
+                        return self.reply(200, encode([dict(id='not-a-digest',url='https://wrong.example/catalog.json',kind='official',name='坏目录')]))
                     return self.reply(200, encode([dict(id=OFFICIAL_ID, url=OFFICIAL,
                         kind='official', name='官方书库', transport_url='/api/public-library/catalog.json')]))
                 if path == '/api/books':
@@ -64,6 +68,8 @@ class Fixture:
                         library_downloads=False, personal_local=False, books=[], private_workspace=[dict(
                         id=PRIVATE_ID,title=PRIVATE_SENTINEL,local=True,public=False)])))
                 if path.startswith('/api/public-library/'):
+                    if owner.server_invalid and path.endswith('/catalog.json'):
+                        return self.reply(200,b'{bad JSON')
                     data = owner.book_data(path.removeprefix('/api/public-library/'))
                     return self.reply(200 if owner.server_ok and data is not None else 503,
                                       data if owner.server_ok and data is not None else b'{}')
@@ -143,7 +149,7 @@ def check(browser):
         assert '/api/public-library/catalog.json' in f.server_log, f.server_log
         assert f.direct_log==[],f.direct_log
         href=card().locator('a').first.get_attribute('href')
-        assert href, 'public book must have readable route'
+        assert href and 'r'+digest((OFFICIAL_ID+':shared').encode()) in href, ('must use same canonical ID as server acquisition',href)
         assert not any('manifest.json' in x or '/原文/' in x for x in f.server_log)
         # Same-origin server failure must trigger direct official GitHub, without
         # changing the canonical public book identity and its progress keys.
@@ -155,8 +161,16 @@ def check(browser):
         card().locator('a').first.click()
         expect(page.locator('#content')).to_contain_text('中译 A/shared/r1')
         assert all(OTHER not in p for p in f.direct_log)
+        # HTTP 200 invalid catalog also falls back rather than replacing cache.
+        f.server_ok=True;f.server_invalid=True;reset_requests();open_catalog()
+        assert '/api/public-library/catalog.json' in f.server_log and 'catalog.json' in f.direct_log
+        assert card().locator('a').first.get_attribute('href')==href
+        # Registry with malformed official must not suppress the canonical official.
+        f.registry_invalid=True;reset_requests();open_catalog()
+        assert 'catalog.json' in f.direct_log
+        assert card().locator('a').first.get_attribute('href')==href
         # No deployed registry = static website/local UI still uses the same official.
-        f.registry_ok=False;reset_requests();open_catalog()
+        f.registry_invalid=False;f.registry_ok=False;reset_requests();open_catalog()
         assert 'catalog.json' in f.direct_log
         assert card().locator('a').first.get_attribute('href')==href
         # After successful browse, both transports fail. Last valid catalog
