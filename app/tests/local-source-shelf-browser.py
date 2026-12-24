@@ -24,6 +24,8 @@ def exercise(browser, url, width):
         if path=='books':
             data=dict(admin=True,library_downloads=True,books=[item('private','独有私人书'),
                  item('site','站内发布',False)]+[item(ids[s],'同名书',library_source='源'+s[0]) for s in state['copies']])
+        elif path=='libraries' and state.get('empty'):
+            data=dict(sources=[],copies=[])
         elif path=='libraries':
             data=dict(sources=[dict(id=s,name='源'+s[0],kind='official' if s==A else 'community',
                   url='https://example.test/'+s+'/catalog.json',cached=s in state['cached'],removable=s!=A) for s in (A,B)],
@@ -39,10 +41,11 @@ def exercise(browser, url, width):
             else:
                 data=dict(cached=s in state['cached'],total=2,page_size=40,books=[
                     dict(id=ids[s],book_id='same',title='同名书',author='公版作者',available=True,downloaded=s in state['copies'],
-                         bytes=100,revision='c'*64,translation_languages=['zh']),
+                         cover=True,update=state.get('update',False),bytes=100,revision='c'*64,translation_languages=['zh']),
                     dict(id='r'+'4'*64,book_id='unused',title='未选书',author='作者',available=True,downloaded=False,bytes=40,revision='d'*64)])
         elif path.startswith('libraries/') and path.endswith('/books/same'):
             assert method=='POST'
+            if state['offline']:return route.fulfill(status=503,json={'detail':'更新失败'})
             state['copies'].append(path.split('/')[1]);data=dict(ok=True)
         else: data={}
         route.fulfill(json=data)
@@ -54,14 +57,24 @@ def exercise(browser, url, width):
     expect(catalog).to_contain_text('同名书')
     expect(catalog).not_to_contain_text('独有私人书')
     assert ('POST','libraries/'+A+'/catalog') in requests
-    assert not any('/books/' in path for method,path in requests)
+    assert not any('/books/' in path and not path.endswith('/cover') for method,path in requests)
     expect(page.locator('#sourcePicker')).to_have_value(A)
+    expect(page.locator('#sourcePicker')).to_be_hidden()
+    expect(page.locator('#shelf')).to_have_attribute('data-view','cover')
+    expect(catalog.locator('.cover')).to_have_count(2)
+    # A non-image preview must fall back to the built-in cloth artwork.
+    expect(catalog.locator('.cover img')).to_have_count(0)
+    expect(catalog.locator('.cover svg')).to_have_count(2)
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.locator('#advancedSearch > summary').click()
     page.locator('#sourceOptions summary').click()
     expect(page.locator('#removeSource')).to_be_disabled()
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.locator('#shelfView').select_option('list')
     page.locator('#sourceOptions summary').click()
     page.locator('#shelves [data-shelf="local"]').click()
     expect(page.locator('#grid .card')).to_have_count(1)
+    expect(page.locator('#shelf')).to_have_attribute('data-view','list')
     page.locator('#sourcesButton').click()
     expect(page.locator('#sourceCopies')).to_be_visible()
     expect(page.locator('#downloadedBooks')).to_contain_text('损坏副本')
@@ -69,7 +82,7 @@ def exercise(browser, url, width):
     expect(page.locator('#downloadedBooks')).not_to_contain_text('损坏副本')
     page.locator('#closeSources').click()
     page.locator('#shelves [data-shelf="catalog"]').click()
-    page.get_by_role('button',name='同名书 · 下载',exact=True).click()
+    page.get_by_role('button',name='同名书 · 获取',exact=True).click()
     expect(page.get_by_role('button',name='同名书 · 阅读',exact=True)).to_be_visible()
     expect(catalog).to_contain_text('未选书')
     expect(catalog).not_to_contain_text('独有私人书')
@@ -85,8 +98,8 @@ def exercise(browser, url, width):
     page.locator('#shelves [data-shelf="catalog"]').click()
     expect(catalog).to_contain_text('同名书')
     page.locator('#sourcePicker').select_option(B)
-    expect(page.get_by_role('button',name='同名书 · 下载',exact=True)).to_be_visible()
-    page.get_by_role('button',name='同名书 · 下载',exact=True).click()
+    expect(page.get_by_role('button',name='同名书 · 获取',exact=True)).to_be_visible()
+    page.get_by_role('button',name='同名书 · 获取',exact=True).click()
     expect(page.get_by_role('button',name='同名书 · 阅读',exact=True)).to_be_visible()
     state['offline']=True
     page.locator('#refreshCatalog').click()
@@ -100,6 +113,21 @@ def exercise(browser, url, width):
     assert [path for method,path in requests if method=='POST' and '/books/' in path]==[
         'libraries/'+A+'/books/same','libraries/'+B+'/books/same']
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.locator('#advancedSearch > summary').click()
+    state['update']=True
+    page.reload()
+    expect(page.locator('#shelf')).to_have_attribute('data-view','list')
+    expect(catalog.locator('.card')).to_have_count(2)
+    expect(page.locator('#shelfView')).to_be_hidden()
+    page.get_by_role('button',name='同名书 · 更新',exact=True).click()
+    expect(page.locator('#sourcesStatus')).to_have_text('更新失败')
+    expect(page.get_by_role('button',name='同名书 · 阅读',exact=True)).to_be_visible()
+    state['empty']=True
+    page.reload()
+    expect(page.locator('#sourcesStatus')).to_contain_text('暂无书库')
+    expect(catalog.locator('.card')).to_have_count(0)
+    page.locator('#shelves [data-shelf="local"]').click()
+    expect(grid.locator('.card')).to_have_count(3)
     page.close()
 
 def capture_preview(browser, url, width, output):
@@ -147,7 +175,7 @@ def capture_preview(browser, url, width, output):
     page.evaluate('document.fonts.ready')
     page.screenshot(path=str(output/f'fixture-{width}-public.png'))
     for book in public[:2]:
-        page.get_by_role('button',name=book['title']+' · 下载',exact=True).click()
+        page.get_by_role('button',name=book['title']+' · 获取',exact=True).click()
         expect(page.get_by_role('button',name=book['title']+' · 阅读',exact=True)).to_be_visible()
     page.locator('#shelves [data-shelf="local"]').click()
     expect(page.locator('#shelfName')).to_have_text('私人书架')

@@ -1,30 +1,24 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=19"><link rel="stylesheet" href="/web/reader.css?v=22"><link rel="stylesheet" href="/web/ai.css?v=5"><script defer src="/web/reader.js?v=32"></script>
-<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=29"></script><script defer src="/web/library-sources.js?v=3"></script><script defer src="/web/ai.js?v=6"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=20"><link rel="stylesheet" href="/web/reader.css?v=22"><link rel="stylesheet" href="/web/ai.css?v=5"><script defer src="/web/reader.js?v=32"></script>
+<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=30"></script><script defer src="/web/library-sources.js?v=4"></script><script defer src="/web/ai.js?v=6"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
-<nav id="shelves" aria-label="书架" hidden><button data-shelf="catalog" hidden>公共</button><button data-shelf="local">私人</button><button data-shelf="site">站内</button><button data-shelf="favorites">收藏</button></nav>
-<div class="bar-actions"><a href="/public-read" id="publicShelf" hidden>公共书库</a><a href="/" id="returnSite" hidden>站内书架</a><select hidden id="publicSourcePicker" aria-label="公共书库来源"></select><button type="button" id="sourcesButton" aria-haspopup="dialog" hidden>下载管理</button><button type="button" id="aiToggleShelf" hidden class="ai-trigger-btn" aria-controls="aiDrawer" aria-expanded="false">AI 伴读</button><a class="issue-link" href="https://github.com/Jangtsorngnan/openbook-project/issues" target="_blank" rel="noopener noreferrer" aria-label="GitHub Issues" title="反馈问题 · GitHub Issues"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6" stroke-linecap="round"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg><span>Issue</span></a><button id="account">登录</button></div>
+<nav id="shelves" aria-label="书架" hidden><button data-shelf="catalog" hidden>公共</button><button data-shelf="local">私人</button><button data-shelf="site">站内</button></nav>
+<div class="bar-actions"><a href="/public-read" id="publicShelf" hidden>公共书库</a><a href="/" id="returnSite" hidden>站内书架</a><button type="button" id="aiToggleShelf" hidden class="ai-trigger-btn" aria-controls="aiDrawer" aria-expanded="false">AI 伴读</button><a class="issue-link" href="https://github.com/Jangtsorngnan/openbook-project/issues" target="_blank" rel="noopener noreferrer" aria-label="GitHub Issues" title="反馈问题 · GitHub Issues"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6" stroke-linecap="round"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg><span>Issue</span></a><button id="account">登录</button></div>
 </div></header>
 <main id="shelf">
 <div class="titlebar"><div><span class="small">OPEN BOOK LIBRARY</span><h1><span id="shelfName">书架</span><span id="amount"></span></h1></div>
-<div class="shelf-search"><label class="search"><svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="search" type="search" aria-label="搜索书名、作者、标签或来源" autocomplete="off" placeholder="搜书"></label><details id="advancedSearch"><summary><svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M4 7h16M4 12h12M4 17h8"/></svg><span>高级搜索</span></summary><div class="search-options"><label>范围 <select id="searchField" aria-label="搜索范围"><option value="all">全部</option><option value="title">书名</option><option value="author">作者</option><option value="tags">标签</option><option value="source">来源</option></select></label><label>语言 <select id="searchLanguage" aria-label="可读语言"><option value="">不限</option></select></label><label class="search-semantic"><input id="semanticSearch" type="checkbox" role="switch">语义搜索</label></div></details></div></div>
-<section id="publicCatalog" hidden aria-label="公共书库目录"></section><div id="grid"></div><p id="empty" role="status" hidden>暂无图书</p>
-</main>
-<dialog id="sourcesDialog" aria-labelledby="sourcesTitle">
-  <div class="dlgTitle"><b id="sourcesTitle">书库来源</b><button type="button" id="closeSources" aria-label="关闭">×</button></div>
-  <div class="sources-body">
-    <div class="options" id="libraryTabs">
-      <button type="button" id="browseSources" aria-pressed="true">找书</button>
-      <button type="button" id="manageCopies" aria-pressed="false">已下载</button>
-    </div>
-    <section id="sourceBrowse">
-      <div class="source-toolbar">
-        <label>来源 <select id="sourcePicker"></select></label>
-        <button type="button" id="refreshCatalog">刷新目录</button>
-      </div>
+<div class="shelf-search"><label class="search"><svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="search" type="search" aria-label="搜索书名、作者、标签或来源" autocomplete="off" placeholder="搜书"></label><details id="advancedSearch"><summary><svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M4 7h16M4 12h12M4 17h8"/></svg><span>更多</span></summary><div class="search-options">
+<label>显示 <select id="shelfView" aria-label="显示方式"><option value="cover">封面</option><option value="list">列表</option></select></label>
+<label>范围 <select id="searchField" aria-label="搜索范围"><option value="all">全部</option><option value="title">书名</option><option value="author">作者</option><option value="tags">标签</option><option value="source">来源</option></select></label><label>语言 <select id="searchLanguage" aria-label="可读语言"><option value="">不限</option></select></label><label class="search-semantic"><input id="semanticSearch" type="checkbox" role="switch">语义搜索</label>
+<select hidden id="publicSourcePicker" aria-label="公共书库来源"></select><button type="button" id="sourcesButton" aria-haspopup="dialog" hidden>下载管理</button>
+<div id="sourceBrowse" hidden>
+  <div class="source-toolbar">
+    <label>来源 <select id="sourcePicker"></select></label>
+    <button type="button" id="refreshCatalog">刷新目录</button>
+  </div>
       <details id="sourceOptions">
         <summary>管理来源</summary>
         <p id="sourceAddress"></p>
@@ -39,15 +33,23 @@
           </div>
         </form>
       </details>
-      <input id="sourceSearch" type="search" aria-label="搜索此书库目录" placeholder="搜书名、作者或标签" autocomplete="off">
-      <ul id="catalogBooks" class="source-results"></ul>
+</div>
+</div></details></div></div>
+<section id="publicCatalog" hidden aria-label="公共书库目录">
+  <p id="sourcesStatus" role="status"></p>
+  <ul id="catalogBooks" class="books"></ul>
       <div class="options" id="catalogPages" hidden>
         <button type="button" id="previousCatalogPage">上一页</button><span id="catalogPage"></span>
         <button type="button" id="nextCatalogPage">下一页</button>
       </div>
-    </section>
-    <section id="sourceCopies" hidden><ul id="downloadedBooks" class="source-results"></ul></section>
-    <p id="sourcesStatus" role="status"></p>
+</section>
+<div id="grid" class="books"></div><p id="empty" role="status" hidden>暂无图书</p>
+</main>
+<dialog id="sourcesDialog" aria-labelledby="sourcesTitle">
+  <div class="dlgTitle"><b id="sourcesTitle">下载管理</b><button type="button" id="closeSources" aria-label="关闭">×</button></div>
+  <div class="sources-body">
+    <section id="sourceCopies"><ul id="downloadedBooks" class="source-results"></ul></section>
+    <p id="copiesStatus" role="status"></p>
   </div>
 </dialog>
 <div id="reader" hidden>
