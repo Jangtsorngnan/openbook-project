@@ -60,6 +60,7 @@ class _PickerService extends CatalogService {
   Completer<void>? installGate;
   late List<CatalogBook> entries;
   late List<CatalogBook> customEntries;
+  Future<List<CatalogBook>>? replacementLoad;
   int browseCalls = 0;
   GitRepoSource? browsedSource;
   Future<void> prepare() async {
@@ -78,7 +79,9 @@ class _PickerService extends CatalogService {
     browsedSource = source;
     if (source.url == GitRepoSource.defaultRepoUrl) return entries;
     if (source.url == 'https://gitee.com/Owner/Books') return customEntries;
-    return super.load(source);
+    final request = super.load(source);
+    replacementLoad = request;
+    return request;
   }
 
   @override
@@ -218,8 +221,17 @@ void main() {
       await tester.enterText(url, 'https://replacement.example/catalog.json');
       final save = find.text('保存配置');
       await tester.ensureVisible(save);
-      await tester.tap(save);
+      // The replacement directory really uses CatalogService + MockClient.
+      // Run this network/stream operation on real time, not Flutter fakeAsync.
+      await tester.runAsync(() async {
+        await tester.tap(save);
+        for (var i = 0; i < 100 && service.replacementLoad == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        await service.replacementLoad!.timeout(const Duration(seconds: 5));
+      });
       await tester.pumpAndSettle();
+      expect(calls.last, Uri.parse('https://replacement.example/catalog.json'));
       expect(
         service.browsedSource?.url,
         'https://replacement.example/catalog.json',
