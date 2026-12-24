@@ -120,6 +120,10 @@ fn safe_part(part: &str) -> bool {
         })
 }
 
+pub(super) fn safe_root_revision(revision: &str) -> bool {
+    revision.chars().count() <= 120 && safe_part(revision)
+}
+
 fn safe_path(path: &str) -> bool {
     path.len() <= 600 && path.split('/').count() <= 12 && path.split('/').all(safe_part)
 }
@@ -352,6 +356,11 @@ impl SourceHttp {
         let bytes = self.get(self.url(path), limit).await?;
         if path == "catalog.json" { parse_catalog(&bytes)?; }
         Ok(bytes)
+    }
+
+    /// Only the caller's fixed official catalog transport can request this sibling.
+    pub(super) async fn public_root(&self) -> Result<Vec<u8>, ApiError> {
+        self.get(self.url("sources.json"), super::ROOT_MAX).await
     }
 
     pub async fn catalog(&self) -> Result<Vec<u8>, ApiError> {

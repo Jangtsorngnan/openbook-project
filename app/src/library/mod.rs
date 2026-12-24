@@ -20,11 +20,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_SOURCES: usize = 32;
 const MAX_COPIES: usize = 300;
@@ -59,6 +59,8 @@ struct Source {
     description: String,
     #[serde(default)]
     status: SourceStatus,
+    #[serde(skip)]
+    stale: bool,
 }
 
 impl Source {
@@ -69,7 +71,7 @@ impl Source {
     fn new(name: &str, url: &str, kind: SourceKind) -> Result<Self, ApiError> {
         let name = name.trim();
         let url = catalog_url(url)?.to_string();
-        if name.is_empty() || name.len() > 120 || name.chars().any(char::is_control) {
+        if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
             return Err(ApiError::bad_request("请输入有效的书库名称"));
         }
         Ok(Self {
@@ -80,12 +82,14 @@ impl Source {
             category: String::new(),
             description: String::new(),
             status: SourceStatus::Active,
+            stale: false,
         })
     }
 
     fn directory_value(&self, builtin_id: &str) -> Value {
         let mut value = json!({"id":self.id,"name":self.name,"url":self.url,"kind":self.kind,
             "category":self.category,"description":self.description,"status":self.status});
+        if self.stale { value["stale"] = json!(true); }
         if self.id == builtin_id {
             value["transport_url"] = json!("/api/public-library/catalog.json");
         }
@@ -128,6 +132,67 @@ impl ConfiguredSource {
         source.description = description.to_owned();
         source.status = self.status;
         Ok(source)
+    }
+}
+
+const ROOT_MAX: usize = 64 * 1024;
+const ROOT_TTL_MS: u64 = 5 * 60 * 1000;
+const ROOT_RETRY: Duration = Duration::from_secs(60);
+
+#[derive(Deserialize, Serialize)]
+struct PublicRootCache {
+    fetched_at: u64,
+    root: Value,
+}
+
+fn root_attempts() -> &'static std::sync::Mutex<HashMap<PathBuf, Instant>> {
+    static ATTEMPTS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
+    ATTEMPTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()
+        .min(u64::MAX as u128) as u64
+}
+
+fn parse_root(value: &Value) -> Result<Vec<Source>, ApiError> {
+    let bad = || ApiError::bad_request("官方书库登记根格式无效");
+    if value.get("schema").and_then(Value::as_u64) != Some(1)
+        || !value.get("revision").and_then(Value::as_str).is_some_and(protocol::safe_root_revision) {
+        return Err(bad());
+    }
+    let rows = value.get("sources").and_then(Value::as_array).ok_or_else(bad)?;
+    if rows.len() >= MAX_SOURCES { return Err(bad()); }
+    let builtin = Source::builtin()?.id;
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = row.get("id").and_then(Value::as_str).ok_or_else(bad)?;
+        let url = row.get("url").and_then(Value::as_str).ok_or_else(bad)?;
+        for (field, limit) in [("name",120), ("category",40), ("description",160)] {
+            let text = row.get(field).and_then(Value::as_str).ok_or_else(bad)?;
+            if text.chars().count() > limit || text.chars().any(char::is_control)
+                || (field == "name" && (text.trim().is_empty() || text.trim().len() > 120)) {
+                return Err(bad());
+            }
+        }
+        if row.get("status").and_then(Value::as_str).is_none() { return Err(bad()); }
+        let input: ConfiguredSource = serde_json::from_value(row.clone()).map_err(|_| bad())?;
+        let source = input.into_source()?;
+        if source.id != id || source.url != url || source.id == builtin || !seen.insert(source.id.clone()) {
+            return Err(bad());
+        }
+        entries.push(source);
+    }
+    Ok(entries)
+}
+
+fn root_header(response: &mut Response, mode: &str, timestamp: Option<u64>) {
+    response.headers_mut().insert("x-openbook-registry", axum::http::HeaderValue::from_str(mode).expect("fixed registry mode"));
+    if let Some(timestamp) = timestamp {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&timestamp.to_string()) {
+            response.headers_mut().insert("x-openbook-registry-time", value);
+        }
     }
 }
 
@@ -229,22 +294,85 @@ impl Library {
         Ok(sources)
     }
 
+    fn has_config(&self) -> Result<bool, ApiError> {
+        match fs::symlink_metadata(self.configured_path()) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(disk_error(e)),
+        }
+    }
+
+    fn root_cache_path(&self) -> PathBuf {
+        self.root.with_file_name("public-source-root-cache.json")
+    }
+
+    fn root_cache(&self) -> Option<PublicRootCache> {
+        let path = self.root_cache_path();
+        if path.ancestors().any(is_symlink) || fs::metadata(&path).ok()?.len() > (ROOT_MAX + 2048) as u64 { return None; }
+        let mut bytes = Vec::new();
+        fs::File::open(path).ok()?.take((ROOT_MAX + 2049) as u64).read_to_end(&mut bytes).ok()?;
+        if bytes.len() > ROOT_MAX + 2048 { return None; }
+        let cache: PublicRootCache = serde_json::from_slice(&bytes).ok()?;
+        if cache.fetched_at > now_ms() || serde_json::to_vec(&cache.root).ok()?.len() > ROOT_MAX || parse_root(&cache.root).is_err() { return None; }
+        Some(cache)
+    }
+
+    fn public_registration(&self) -> Result<(Vec<Source>, &'static str, Option<u64>), ApiError> {
+        if self.has_config()? {
+            return Ok((self.configured()?, "configured", None));
+        }
+        if let Some(cache) = self.root_cache() {
+            let fresh = now_ms().saturating_sub(cache.fetched_at) < ROOT_TTL_MS;
+            let mut rows = parse_root(&cache.root)?;
+            for source in &mut rows { source.stale = !fresh; }
+            return Ok((rows, if fresh { "git" } else { "cache" }, Some(cache.fetched_at)));
+        }
+        Ok((Vec::new(), "builtin", None))
+    }
+
+    async fn refresh_root(&self) {
+        if !matches!(self.has_config(), Ok(false))
+            || self.root_cache().is_some_and(|cache| now_ms().saturating_sub(cache.fetched_at) < ROOT_TTL_MS) {
+            return;
+        }
+        // One bounded SSRF-safe acquisition at a time, without retaining DNS pins.
+        // Persist the verified public directory in this deployment only. Rate-limit
+        // failed lookups as well as successful requests; no user data is cached.
+        static INFLIGHT: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        let Ok(_flight) = INFLIGHT.get_or_init(|| tokio::sync::Mutex::new(())).try_lock() else { return; };
+        {
+            let mut attempts = root_attempts().lock().unwrap_or_else(|err| err.into_inner());
+            attempts.retain(|_, at| at.elapsed() < ROOT_RETRY);
+            if attempts.contains_key(&self.root) || attempts.len() >= 64 { return; }
+            attempts.insert(self.root.clone(), Instant::now());
+        }
+        #[cfg(test)]
+        if self.fixture.is_none() { return; }
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            let source = Source::builtin()?;
+            self.http(&source).await?.public_root().await
+        }).await;
+        let Ok(Ok(bytes)) = result else { return; };
+        let Ok(root) = serde_json::from_slice::<Value>(&bytes) else { return; };
+        if parse_root(&root).is_err() || !matches!(self.has_config(), Ok(false)) { return; }
+        let path = self.root_cache_path();
+        if path.ancestors().any(is_symlink) { return; }
+        if let Ok(data) = serde_json::to_vec(&PublicRootCache { fetched_at: now_ms(), root }) {
+            if data.len() <= ROOT_MAX + 2048 { let _ = atomic_write_bytes(&path, &data); }
+        }
+    }
+
     fn sources(&self, registry: &Registry) -> Result<Vec<Source>, ApiError> {
         let official = Source::builtin()?;
         let official_id = official.id.clone();
         let mut sources = vec![official];
-        let configured = self.configured()?;
-        // The same canonical source can be both registered and voluntarily
-        // subscribed. It counts once, not as two separate catalog identities.
-        let source_count = configured.iter().chain(&registry.custom)
-            .map(|source| source.id.as_str())
-            .filter(|id| *id != official_id.as_str())
-            .collect::<BTreeSet<_>>().len();
-        if source_count >= MAX_SOURCES {
-            return Err(ApiError::too_large("书库来源数量超限"));
-        }
+        let (configured, _, _) = self.public_registration()?;
+        // Remote/maintainer registration and personal subscriptions each have
+        // their own admission limit. A newer public root must never make a
+        // previously saved private source or downloaded copy inaccessible.
         for source in configured {
-            if source.status == SourceStatus::Active && !sources.iter().any(|entry| entry.id == source.id) {
+            if source.status == SourceStatus::Active && !sources.iter().any(|entry| entry.id == source.id)
+                && !(source.stale && registry.custom.iter().any(|entry| entry.id == source.id)) {
                 sources.push(source);
             }
         }
@@ -253,6 +381,7 @@ impl Library {
                 let mut local_source = source.clone();
                 local_source.kind = SourceKind::Custom;
                 local_source.status = SourceStatus::Active;
+                local_source.stale = false;
                 sources.push(local_source);
             }
         }
@@ -704,10 +833,26 @@ fn reply(result: Result<Value, ApiError>) -> Response {
 
 // Only maintainer-configured, intentionally public sources. Never consult the
 // local registry, private workspace, downloaded books, or user credentials.
-pub(crate) fn public_directory(data_dir: &Path) -> Result<Vec<Value>, ApiError> {
-    let builtin_id = Source::builtin()?.id;
-    Ok(Library::new(data_dir).sources(&Registry::default())?.into_iter()
-        .map(|source| source.directory_value(&builtin_id)).collect())
+pub(crate) async fn public_directory(data_dir: &Path, local: Option<&Library>) -> Response {
+    let fallback = Library::new(data_dir);
+    let library = local.unwrap_or(&fallback);
+    library.refresh_root().await;
+    let result: Result<_, ApiError> = (|| {
+        let builtin = Source::builtin()?;
+        let builtin_id = builtin.id.clone();
+        let (entries, mode, timestamp) = library.public_registration()?;
+        let rows = std::iter::once(builtin).chain(entries.into_iter().filter(|s| s.status == SourceStatus::Active))
+            .map(|source| source.directory_value(&builtin_id)).collect::<Vec<_>>();
+        Ok((rows, mode, timestamp))
+    })();
+    match result {
+        Ok((rows, mode, timestamp)) => {
+            let mut response = Json(rows).into_response();
+            root_header(&mut response, mode, timestamp);
+            response
+        }
+        Err(error) => api_error_response(error),
+    }
 }
 
 // Only authenticated maintainers may change an already-reviewed registration.
@@ -797,8 +942,11 @@ pub async fn list(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    reply((|| {
-        let library = enabled(&state, peer, &headers)?;
+    let library = match enabled(&state, peer, &headers) {
+        Ok(library) => library, Err(error) => return api_error_response(error),
+    };
+    library.refresh_root().await;
+    let mut response = reply((|| {
         let registry = library.registry()?;
         let official_id = Source::builtin()?.id;
         let sources = library
@@ -816,7 +964,9 @@ pub async fn list(
             "bytes":copy.bytes,"available":library.snapshot(copy).is_some()
         })).collect::<Vec<_>>();
         Ok(json!({"sources":sources,"copies":copies}))
-    })())
+    })());
+    if let Ok((_, mode, timestamp)) = library.public_registration() { root_header(&mut response, mode, timestamp); }
+    response
 }
 
 pub async fn add_source(
@@ -836,8 +986,10 @@ pub async fn add_source(
         if source.id != Source::builtin()?.id
             && !registry.custom.iter().any(|entry| entry.id == source.id)
         {
+            if registry.custom.len() >= MAX_SOURCES - 1 {
+                return Err(ApiError::too_large("个人订阅数量超限"));
+            }
             registry.custom.push(source.clone());
-            library.sources(&registry)?;
         }
         library.save(&registry)?;
         Ok(json!({"id":source.id}))
@@ -948,7 +1100,8 @@ pub async fn catalog(
                 "source_language":book.source_language,"translation_languages":translations,
                 "cover":book.cover_path().is_some(),"bytes":book.bytes,"downloaded":copy.is_some(),
                 "update":copy.is_some_and(|copy| copy.revision != book.locator.sha256),
-                "available":book.bytes <= crate::store::OFFLINE_MAX_BOOK,
+                "available":!source.stale && book.bytes <= crate::store::OFFLINE_MAX_BOOK,
+                "stale":source.stale,
                 "revision":book.locator.sha256})
             })
             .collect();
@@ -965,6 +1118,7 @@ pub async fn cover(
     let result = async {
         let library = enabled(&state, peer, &headers)?;
         let source = library.source(&library.registry()?, &source_id)?;
+        if source.stale { return Err(ApiError::conflict("登记来源已过期，请刷新登记或主动订阅")); }
         let book = library.catalog(&source)?
             .and_then(|catalog| catalog.books.into_iter().find(|b| b.id == book_id))
             .filter(|b| b.cover_path().is_some())
@@ -990,7 +1144,9 @@ pub async fn refresh(
         async {
             let library = enabled(&state, peer, &headers)?;
             let _operation = library.busy()?;
+            library.refresh_root().await;
             let source = library.source(&library.registry()?, &source_id)?;
+            if source.stale { return Err(ApiError::conflict("登记来源已过期，请刷新登记或主动订阅")); }
             library.refresh(&source).await?;
             Ok(json!({"ok":true}))
         }
@@ -1068,8 +1224,10 @@ pub async fn download(
         async {
             let library = enabled(&state, peer, &headers)?;
             let _operation = library.busy()?;
+            library.refresh_root().await;
             let mut registry = library.registry()?;
             let source = library.source(&registry, &source_id)?;
+            if source.stale { return Err(ApiError::conflict("登记来源已过期，请刷新登记或主动订阅")); }
             let catalog = library
                 .catalog(&source)?
                 .ok_or_else(|| ApiError::not_found("请先获取目录"))?;

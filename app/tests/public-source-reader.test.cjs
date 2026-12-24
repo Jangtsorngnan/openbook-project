@@ -2,10 +2,12 @@ const test=require('node:test'), assert=require('node:assert/strict'), fs=requir
 const {createHash,webcrypto}=require('node:crypto'),vm=require('node:vm');
 const code=fs.readFileSync(path.join(__dirname,'../web/public-source-reader.js'),'utf8').replaceAll('export async function ','async function ');
 const hash=x=>createHash('sha256').update(x).digest('hex'), encode=JSON.stringify;
-function fixture(books,{blocks,catalogFields={}}={}){
-  const routes=new Map(),calls=[],sources=[];
+const ROOT='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/sources.json';
+const BUILTIN='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json';
+function fixture(books,{blocks,catalogFields={},canonical=false}={}){
+  const routes=new Map(),calls=[],sources=[],cache=new Map();
   for(const [i,title] of books.entries()){
-    const url='https://source'+i+'.example/目录/catalog.json',id=hash(url);sources.push({id,url,name:title,kind:'community'});
+    const raw='https://source'+i+'.example/目录/catalog.json',url=canonical?new URL(raw).href:raw,id=hash(url);sources.push({id,url,name:title,kind:'community'});
     const content={'数据/原文/C001.json':blocks??[{id:'B1',kind:'paragraph',text:'hello'}],'数据/V1/C001.json':{B1:title},'数据/V2/C001.json':{B1:''},'数据/JA/C001.json':{B1:'こんにちは'},'数据/参考/版本继承/V2.json':{},'数据/项目.json':{edition_languages:{V1:'zh',V2:'zh',JA:'ja'}}};
     const endpoint=p=>new URL(p,url).href,files=Object.entries(content).map(([p,d])=>{
       const t=encode(d);routes.set(endpoint('书/'+p),t);return {path:p,sha256:hash(t),bytes:Buffer.byteLength(t)};
@@ -14,14 +16,16 @@ function fixture(books,{blocks,catalogFields={}}={}){
     routes.set(url,encode({schema:1,books:[{id:'same',title,path:'书',edition:'V1',edition_languages:{V1:'zh',V2:'zh',JA:'ja'},...catalogFields,bytes,locator:{kind:'repo-relative',manifest:'书/manifest.json',sha256:hash(manifest)}}]}));
   }
   routes.set('/api/public-sources',encode(sources));
-  return {sources,routes,calls,open(i=0){
+  return {sources,routes,calls,cache,open(i=0,local=null){
     function node(tag){return {tag,children:[],replaceChildren(){this.children=[]},append(...children){this.children.push(...children)}}}
-    const pick=node('select'),loc={search:i==null?'':'?source='+sources[i].id};
+    const pick=node('select'),loc={search:i==null?'':'?source='+sources[i].id,origin:'https://reader.example'};
     this.lastPicker=pick;
     const context={URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,setTimeout,clearTimeout,crypto:webcrypto,BookLanguages:{code:x=>x||''},location:loc,
-      document:{querySelector:()=>pick,createElement:node},fetch:async (u,opts)=>{calls.push(u);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');
-        if(!routes.has(u))throw Error('unexpected request '+u);return new Response(routes.get(u))}};
-    return vm.runInNewContext(code+';openPublicShelf()',context);
+      document:{querySelector:()=>pick,createElement:node},local,
+      localStorage:{getItem:k=>cache.get(k)??null,setItem:(k,v)=>cache.set(k,v),get length(){return cache.size},key:i=>[...cache.keys()][i]},
+      fetch:async (u,opts)=>{calls.push(u);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');
+        if(!routes.has(u))throw Error('unexpected request '+u);const v=routes.get(u);return typeof v==='string'?new Response(v):new Response(v.body,{status:v.status??200,headers:v.headers??{}})}};
+    return vm.runInNewContext(code+';openPublicShelf(local)',context);
   }};
 }
 test('browser-only public sources browse without body requests, fetch selected chapter, isolate same IDs and honor standalone snapshots',async()=>{
@@ -89,4 +93,139 @@ test('a noncanonical URL cannot impersonate the builtin source identity',async()
   assert.equal(a.source.url,builtin);
   assert.equal((await a.request('books')).books[0].title,'B');
   assert.deepEqual(f.calls,['/api/public-sources',builtin]);
+});
+
+const rootOf=(sources,revision='rev-1')=>encode({schema:1,revision,sources:sources.map(s=>({status:'active',category:'',description:'',...s}))});
+const site=(sources,kind='configured',at)=>({body:encode(['git','cache'].includes(kind)?sources.map(s=>({status:'active',category:'',description:'',...s})):sources),headers:{'X-OpenBook-Registry':kind,...(at?{'X-OpenBook-Registry-Time':String(at)}:{})}});
+test('configured website including empty configuration is authoritative, no Git root fetch',async()=>{
+  const f=fixture(['A','B'],{canonical:true});
+  f.routes.set('/api/public-sources',site(f.sources));
+  f.routes.set(ROOT,rootOf(f.sources));
+  const a=await f.open(0);
+  assert.equal((await a.request('books')).books[0].title,'A');
+  assert.deepEqual(f.calls,['/api/public-sources',f.sources[0].url]);
+  f.calls.length=0;f.routes.set('/api/public-sources',site(f.sources,'git',Date.now()));
+  await f.open(0);assert.deepEqual(f.calls,['/api/public-sources',f.sources[0].url]);
+  f.calls.length=0;f.routes.set('/api/public-sources',site([]));f.routes.set(BUILTIN,f.routes.get(f.sources[0].url));
+  const builtin=await f.open(null);assert.equal(builtin.source.url,BUILTIN);
+  assert.deepEqual(f.calls,['/api/public-sources',BUILTIN]);
+});
+test('missing website or builtin-only marked response falls back to fixed Git registry; no unselected catalog or chapter fetched',async()=>{
+  const f=fixture(['A','B'],{canonical:true});
+  f.routes.set('/api/public-sources',site([],'builtin'));f.routes.set(ROOT,rootOf(f.sources));
+  const a=await f.open(0);assert.equal((await a.request('books')).books.length,1);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT,f.sources[0].url]);
+  f.calls.length=0;f.routes.delete('/api/public-sources');
+  const b=await f.open(1);
+  assert.notEqual((await a.request('books')).books[0].id,(await b.request('books')).books[0].id);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT,f.sources[1].url]);
+});
+test('bad Git root never replaces validated cache; stale registration can browse cached directory but cannot fetch new content',async()=>{
+  const f=fixture(['A','B'],{canonical:true});
+  f.routes.delete('/api/public-sources');f.routes.set(ROOT,rootOf([{...f.sources[0],name:'书'.repeat(40),category:'📚'.repeat(40)},f.sources[1]]));
+  await f.open(0);
+  const prior=f.cache.get('obl.publicRegistry.v1');
+  const badRoots=[
+    rootOf([{...f.sources[0],id:'a'.repeat(64)}]),
+    rootOf([{...f.sources[0],name:'书'.repeat(41)}]),
+    rootOf([{...f.sources[0],category:'📚'.repeat(41)}]),
+    rootOf([{...f.sources[0],description:'bad\u0085'}]),
+    encode({schema:1,revision:'missing-category',sources:[{...f.sources[0],status:'active',description:''}]}),
+    encode({schema:1,revision:'missing-description',sources:[{...f.sources[0],status:'active',category:''}]}),
+    rootOf(f.sources,'../invalid'),
+    rootOf([f.sources[0],f.sources[0]]),
+    rootOf(Array.from({length:32},(_,i)=>({...f.sources[0],name:String(i)}))),
+    rootOf([{id:hash(BUILTIN),url:BUILTIN,kind:'official',name:'冒用内置'}]),
+    'x'.repeat(64*1024+1)
+  ];
+  for(const bad of badRoots){
+    f.routes.set(ROOT,bad);f.calls.length=0;
+    const a=await f.open(0),books=(await a.request('books')).books;
+    assert.equal(books[0].title,'A');assert.equal(a.source.stale,true);
+    assert.equal(f.cache.get('obl.publicRegistry.v1'),prior);
+    assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+    await assert.rejects(()=>a.request('book/'+books[0].id+'/chapter/C001'),/登记目录离线/);
+    assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+  }
+  f.routes.delete(ROOT);f.calls.length=0;
+  const stale=await f.open(0);assert.equal(stale.source.stale,true);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+});
+test('valid root withdrawal removes an old registration, independent local copy and deliberate subscription survive',async()=>{
+  const f=fixture(['A','B'],{canonical:true});
+  f.routes.delete('/api/public-sources');f.routes.set(ROOT,rootOf(f.sources));
+  await f.open(0);f.routes.set(ROOT,rootOf([{...f.sources[0],status:'disabled'},f.sources[1]],'rev-2'));
+  const saved={id:'local-existing',title:'私人副本'};
+  const local={subscriptions:async()=>[],books:async()=>[saved]};
+  f.calls.length=0;const removed=await f.open(0,local);
+  assert.match(removed.error.message,/撤回/);
+  assert.deepEqual(JSON.parse(JSON.stringify((await removed.request('books')).books)),[saved]);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+  const explicit={...local,subscriptions:async()=>[{...f.sources[0],kind:'custom'}]};
+  f.calls.length=0;const manual=await f.open(0,explicit);
+  assert.equal(manual.source.kind,'custom');
+  assert.equal((await manual.request('books')).books.length,2);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT,f.sources[0].url]);
+  // If both transports go down now, the last effective index must not resurrect A.
+  f.routes.delete(ROOT);f.calls.length=0;
+  const stillRemoved=await f.open(0,local);assert.match(stillRemoved.error.message,/撤回/);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+  // An older Git snapshot served by a backend may not roll back the browser's
+  // more recently verified withdrawal.
+  f.routes.set('/api/public-sources',site(f.sources,'git',Date.now()-60000));
+  f.calls.length=0;const old=await f.open(0,local);
+  assert.match(old.error.message,/撤回/);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+});
+test('marked backend cache is used only if fresher and fixed Git is unreachable',async()=>{
+  const f=fixture(['A'],{canonical:true});
+  const at=Date.now()-1000;
+  f.routes.set('/api/public-sources',site(f.sources,'cache',at));
+  const stale=await f.open(0);
+  assert.equal(stale.source.stale,true);assert.equal(stale.source.cacheAt,at);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+});
+
+test('validated Git response preserves backend fetch timestamp and missing/future timestamps do not become fresh',async()=>{
+  const f=fixture(['A'],{canonical:true}),at=Date.now()-1000;
+  f.routes.set('/api/public-sources',site(f.sources,'git',at));
+  const a=await f.open(0);
+  assert.equal(a.source.stale,undefined);
+  assert.equal(JSON.parse(f.cache.get('obl.publicRegistry.v1')).at,at);
+  assert.deepEqual(f.calls,['/api/public-sources',f.sources[0].url]);
+  f.calls.length=0;await f.open(0);
+  assert.equal(JSON.parse(f.cache.get('obl.publicRegistry.v1')).at,at);
+  assert.deepEqual(f.calls,['/api/public-sources',f.sources[0].url]);
+  for(const time of [undefined,Date.now()+60000]){
+    f.cache.clear();f.calls.length=0;
+    f.routes.set('/api/public-sources',site(f.sources,'git',time));f.routes.delete(ROOT);
+    const stale=await f.open(0);
+    assert.equal(stale.source.stale,true);assert.equal(stale.source.cacheAt,null);
+    assert.ok(!f.cache.has('obl.publicRegistry.v1'));
+    assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+  }
+  f.calls.length=0;f.routes.set(ROOT,rootOf(f.sources));
+  const fresh=await f.open(0);
+  assert.equal(fresh.source.stale,undefined);
+  assert.ok(JSON.parse(f.cache.get('obl.publicRegistry.v1')).at>at);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT,f.sources[0].url]);
+});
+
+test('marked Git and cache must satisfy required root fields and canonical URL before use',async()=>{
+  const f=fixture(['A'],{canonical:true}),s=f.sources[0],at=Date.now()-1000;
+  const raw='https://raw.githubusercontent.com/OWNER/books/main/catalog.json';
+  f.routes.set(ROOT,rootOf(f.sources));
+  for(const kind of ['git','cache'])for(const invalid of [
+    {...s,category:undefined},{...s,description:undefined},{...s,status:undefined},
+    {...s,url:raw,id:hash(raw)}
+  ]){
+    f.cache.clear();f.calls.length=0;f.routes.set(ROOT,rootOf(f.sources));
+    f.routes.set('/api/public-sources',site([invalid],kind,at));
+    const a=await f.open(0);
+    assert.equal(a.source.id,s.id);assert.equal(a.source.stale,undefined);
+    assert.deepEqual(f.calls,['/api/public-sources',ROOT,s.url]);
+    f.cache.clear();f.calls.length=0;f.routes.delete(ROOT);
+    const rejected=await f.open(0);assert.match(rejected.error.message,/撤回/);
+    assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+  }
 });
