@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:openbook_mobile/services/catalog_service.dart';
+import 'package:openbook_mobile/models/reader_models.dart';
 import 'package:openbook_mobile/app.dart';
 import 'package:openbook_mobile/data/local_storage.dart';
 import 'package:openbook_mobile/screens/git_sync_screen.dart';
@@ -11,6 +14,16 @@ import 'package:openbook_mobile/screens/reader_screen.dart';
 import 'package:openbook_mobile/state/app_controller.dart';
 import 'package:openbook_mobile/theme/app_theme.dart';
 import 'package:path/path.dart' as p;
+
+class _EmptyCatalogService extends CatalogService {
+  @override
+  Future<List<CatalogBook>> load(
+    GitRepoSource source, {
+    http.Client? client,
+    Directory? cacheDir,
+    void Function()? onCached,
+  }) async => [];
+}
 
 void main() {
   late Directory tempRoot;
@@ -50,6 +63,48 @@ void main() {
       Duration.zero,
     );
   });
+
+  testWidgets(
+    'Private shelf keeps legacy favorites and reading progress while remembering display mode',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final book = controller.books.first;
+      await tester.runAsync(() async {
+        await controller.toggleFavorite(book.id, book.title);
+        await controller.saveReadingProgress(
+          ReadingProgress(
+            bookId: book.id,
+            chapterId: 'C001',
+            edition: 'V1',
+            scrollOffset: 18,
+            updatedAt: DateTime.now(),
+          ),
+        );
+        await controller.updateSettings(
+          controller.settings.copyWith(shelfListMode: true),
+        );
+      });
+      await tester.pumpWidget(OpenBookApp(controller: controller));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('我的收藏'), findsNothing);
+      expect(find.byTooltip('所有本机书籍'), findsNothing);
+      await tester.tap(find.byKey(const Key('advanced_search_toggle')));
+      await tester.pumpAndSettle();
+      final selected = tester.widget<ChoiceChip>(
+        find.byKey(const Key('shelf_list_mode')),
+      );
+      expect(selected.selected, isTrue);
+      await tester.tap(find.byKey(const Key('shelf_favorites_filter')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(Key('book_card_${book.id}')), findsOneWidget);
+      expect(controller.favorites[book.id], book.title);
+      expect(controller.progressFor(book.id)?.scrollOffset, 18);
+      final saved = await tester.runAsync(storage.loadSettings);
+      expect(saved?.shelfListMode, isTrue);
+    },
+  );
 
   testWidgets(
     'Bookshelf displays demo book, 10 tags, search, e-ink toggle, and metadata editing',
@@ -500,14 +555,20 @@ void main() {
       await tester.pumpWidget(
         OpenBookApp(
           controller: controller,
-          homeOverride: GitSyncScreen(controller: controller),
+          homeOverride: GitSyncScreen(
+            controller: controller,
+            catalogService: _EmptyCatalogService(),
+          ),
         ),
       );
       await tester.pumpAndSettle();
       expect(find.text('公共书库'), findsOneWidget);
       expect(find.text('OpenBook 公开示例书库'), findsOneWidget);
-      expect(find.byKey(const Key('sync_now_button')), findsOneWidget);
+      expect(find.byKey(const Key('sync_now_button')), findsNothing);
       expect(find.byKey(const Key('git_repo_url_input')), findsNothing);
+      await tester.tap(find.byKey(const Key('public_shelf_more')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('sync_now_button')), findsOneWidget);
       expect(
         find.byKey(const Key('delete_repo_default-openbook-public-library')),
         findsNothing,

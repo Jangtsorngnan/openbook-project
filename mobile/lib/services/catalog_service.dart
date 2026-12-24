@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
+import 'package:xml/xml.dart';
 
 import '../data/openbook_parser.dart';
 import '../models/book_models.dart';
@@ -55,12 +56,41 @@ class CatalogBook {
     this.manifest,
     this.digest,
     this.bytes,
+    this.author,
+    this.sourceLanguage,
+    this.translationLanguages,
+    this.coverUri,
   );
 
   final Uri catalog, manifest;
+  final Uri? coverUri;
+  final String author;
+  final String? sourceLanguage;
+  final List<String> translationLanguages;
   final String sourceName, id, title, languages, digest;
   final int? bytes;
   String get localId => CatalogService.localId(catalog, id);
+
+  BookSummary shelfSummary({String? coverPath}) => BookSummary(
+    id: localId,
+    dirPath: '',
+    title: title,
+    author: author,
+    isbn: '',
+    defaultEdition: '',
+    editions: [
+      for (var i = 0; i < translationLanguages.length; i++) 'catalog-$i',
+    ],
+    editionLanguages: {
+      for (var i = 0; i < translationLanguages.length; i++)
+        'catalog-$i': translationLanguages[i],
+    },
+    sourceLanguage: sourceLanguage,
+    startChapter: '',
+    chapterIds: const [],
+    tags: const [],
+    coverPath: coverPath,
+  );
 }
 
 /// Manifest downloads never silently fall back to a whole archive or forward Git credentials.
@@ -270,7 +300,195 @@ class CatalogService {
       _relative(uri, manifest),
       _digest(locator['sha256']),
       entry['bytes'] as int?,
+      entry['author'] is String ? entry['author'] : '',
+      normalizeBookLanguage(entry['source_language']),
+      (entry['translation_languages'] is List
+          ? (entry['translation_languages'] as List)
+                .map(normalizeBookLanguage)
+                .whereType<String>()
+                .toSet()
+                .take(50)
+                .toList()
+          : [
+              if (normalizeBookLanguage(entry['target_language'])
+                  case final String lang)
+                lang,
+            ]),
+      _coverUri(uri, entry),
     );
+  }
+
+  static Uri? _coverUri(Uri catalog, Map entry) {
+    try {
+      final root = entry['path'], cover = entry['cover'];
+      if (root is! String || cover is! String) return null;
+      final pieces = _parts(cover);
+      if (pieces.length < 3 || pieces[0] != '数据' || pieces[1] != '资源')
+        return null;
+      final extension = p.extension(pieces.last).toLowerCase();
+      if (!{'.svg', '.png'}.contains(extension)) return null;
+      return _relative(catalog, '$root/$cover');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Lightweight display-only art, not part of the book install trust chain.
+  /// Only same-catalog relative assets; no redirects, tokens, manifests or
+  /// body downloads. Unsafe/missing previews fall back to our shared cover.
+  Future<Uint8List?> loadCover(CatalogBook book) async {
+    final uri = book.coverUri;
+    if (uri == null) return null;
+    final client = defaultClient ?? http.Client();
+    try {
+      final bytes = await _get(client, uri, 256 * 1024);
+      if (uri.path.toLowerCase().endsWith('.svg')) {
+        return _safeSvg(bytes) ? bytes : null;
+      }
+      const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+      if (bytes.length < 24 ||
+          !pngSignature.asMap().entries.every(
+            (entry) => bytes[entry.key] == entry.value,
+          ) ||
+          ascii.decode(bytes.sublist(12, 16), allowInvalid: true) != 'IHDR')
+        return null;
+      final header = ByteData.sublistView(bytes);
+      final width = header.getUint32(16), height = header.getUint32(20);
+      return width > 0 && height > 0 && width <= 2048 && height <= 2048
+          ? bytes
+          : null;
+    } catch (_) {
+      return null;
+    } finally {
+      if (defaultClient == null) client.close();
+    }
+  }
+
+  static bool _safeSvg(Uint8List bytes) {
+    final source = utf8.decode(bytes);
+    if (RegExp(
+      r'<!DOCTYPE|<!ENTITY|<\?',
+      caseSensitive: false,
+    ).hasMatch(source))
+      return false;
+    final document = XmlDocument.parse(source);
+    final root = document.rootElement;
+    if (root.name.local != 'svg') return false;
+    final viewBox = (root.getAttribute('viewBox') ?? '')
+        .trim()
+        .split(RegExp(r'[ ,]+'))
+        .map(double.tryParse)
+        .toList();
+    if (viewBox.length != 4 ||
+        viewBox.any(
+          (value) => value == null || !value.isFinite || value.abs() > 4096,
+        ) ||
+        viewBox[2]! <= 0 ||
+        viewBox[3]! <= 0)
+      return false;
+    // Official covers may specify viewBox only; derive omitted dimensions.
+    final rawWidth = root.getAttribute('width'),
+        rawHeight = root.getAttribute('height');
+    final width = rawWidth == null ? viewBox[2] : double.tryParse(rawWidth);
+    final height = rawHeight == null ? viewBox[3] : double.tryParse(rawHeight);
+    if (width == null ||
+        height == null ||
+        !width.isFinite ||
+        !height.isFinite ||
+        width <= 0 ||
+        height <= 0 ||
+        width > 2048 ||
+        height > 2048)
+      return false;
+    const resources = {
+      'pattern',
+      'linearGradient',
+      'radialGradient',
+      'clipPath',
+    };
+    final ids = <String, XmlElement>{};
+    final references = <String>{};
+    const tags = {
+      'svg',
+      'g',
+      'defs',
+      'pattern',
+      'rect',
+      'path',
+      'text',
+      'tspan',
+      'circle',
+      'ellipse',
+      'line',
+      'polyline',
+      'polygon',
+      'linearGradient',
+      'radialGradient',
+      'stop',
+      'clipPath',
+    };
+    final nodes = [
+      document.rootElement,
+      ...document.rootElement.descendants.whereType<XmlElement>(),
+    ];
+    if (nodes.length > 2000) return false;
+    for (final node in nodes) {
+      if (!tags.contains(node.name.local) ||
+          (node != root && node.name.local == 'svg'))
+        return false;
+      var depth = 0;
+      var inResource =
+          resources.contains(node.name.local) || node.name.local == 'defs';
+      for (
+        XmlNode? parent = node.parent;
+        parent is XmlElement;
+        parent = parent.parent
+      ) {
+        if (++depth > 24) return false;
+        if (resources.contains(parent.name.local) ||
+            parent.name.local == 'defs')
+          inResource = true;
+      }
+      final id = node.getAttribute('id');
+      if (id != null) {
+        if (ids.containsKey(id)) return false;
+        ids[id] = node;
+      }
+      for (final attr in node.attributes) {
+        final key = attr.name.qualified.toLowerCase(), value = attr.value;
+        if (key.startsWith('xmlns')) {
+          if (key != 'xmlns' || value != 'http://www.w3.org/2000/svg')
+            return false;
+          continue;
+        }
+        if (key.startsWith('on') ||
+            key.contains('href') ||
+            key == 'style' ||
+            key.contains(':'))
+          return false;
+        if (RegExp(
+          r'<|https?:|javascript:|data:',
+          caseSensitive: false,
+        ).hasMatch(value))
+          return false;
+        if (value.toLowerCase().contains('url(')) {
+          // Resource definitions cannot refer to any other definition; this
+          // rules out recursive patterns/gradients while allowing ordinary art.
+          final reference = RegExp(r'^url\(#([A-Za-z0-9_.-]+)\)$')
+              .firstMatch(value);
+          if (inResource || reference == null) return false;
+          references.add(reference.group(1)!);
+        }
+      }
+    }
+    return references.every(
+      (id) => ids.containsKey(id) && resources.contains(ids[id]!.name.local),
+    );
+  }
+
+  static bool needsUpdate(Directory dir, CatalogBook book) {
+    final data = receipt(dir);
+    return data != null && data['manifestDigest'] != book.digest;
   }
 
   static Map? receipt(Directory book) {
@@ -400,6 +618,7 @@ class CatalogService {
           'catalog': book.catalog.toString(),
           'id': book.id,
           'sourceName': book.sourceName,
+          'manifestDigest': book.digest,
           'files': {for (final e in files.entries) e.key: e.value.digest},
         }),
         flush: true,

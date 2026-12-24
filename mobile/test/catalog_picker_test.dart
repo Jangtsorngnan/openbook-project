@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,26 +8,44 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:openbook_mobile/data/local_storage.dart';
 import 'package:openbook_mobile/models/reader_models.dart';
+import 'package:openbook_mobile/models/book_models.dart';
+import 'package:openbook_mobile/data/openbook_parser.dart';
 import 'package:openbook_mobile/screens/git_sync_screen.dart';
 import 'package:openbook_mobile/services/catalog_service.dart';
 import 'package:openbook_mobile/state/app_controller.dart';
+import 'package:openbook_mobile/screens/reader_screen.dart';
+import 'package:path/path.dart' as p;
 
 class _MemoryController extends AppController {
-  _MemoryController()
-    : super(storage: LocalStorage(rootDir: Directory.systemTemp));
+  _MemoryController(Directory root)
+    : super(storage: LocalStorage(rootDir: root));
+  final List<BookSummary> installed = [];
   @override
-  GitRepoSource get activeRepo => const GitRepoSource(
+  List<BookSummary> get books => installed;
+  GitRepoSource _custom = const GitRepoSource(
     id: 'custom',
     name: '自定义',
     url: 'https://gitee.com/Owner/Books',
     token: 'custom-token',
   );
   @override
-  List<GitRepoSource> get repos => [activeRepo, GitRepoSource.defaultPreset()];
+  GitRepoSource get activeRepo => _custom;
+  @override
+  List<GitRepoSource> get repos => [
+    activeRepo,
+    const GitRepoSource(
+      id: GitRepoSource.defaultRepoId,
+      name: '旧自定义',
+      url: 'https://legacy.example/catalog.json',
+    ),
+    GitRepoSource.defaultPreset(),
+  ];
   int saves = 0;
   @override
   Future<void> saveRepo(GitRepoSource repo) async {
     saves++;
+    if (repo.id == 'custom') _custom = repo;
+    notifyListeners();
   }
 
   @override
@@ -34,13 +53,18 @@ class _MemoryController extends AppController {
 }
 
 class _PickerService extends CatalogService {
-  _PickerService(http.Client client) : super(defaultClient: client);
+  _PickerService(http.Client client, this.controller)
+    : super(defaultClient: client);
+  final _MemoryController controller;
   String? selected;
+  Completer<void>? installGate;
   late List<CatalogBook> entries;
+  late List<CatalogBook> customEntries;
   int browseCalls = 0;
   GitRepoSource? browsedSource;
   Future<void> prepare() async {
     entries = await super.load(GitRepoSource.defaultPreset());
+    customEntries = await super.load(controller.activeRepo);
   }
 
   @override
@@ -52,7 +76,9 @@ class _PickerService extends CatalogService {
   }) async {
     browseCalls++;
     browsedSource = source;
-    return entries;
+    if (source.url == GitRepoSource.defaultRepoUrl) return entries;
+    if (source.url == 'https://gitee.com/Owner/Books') return customEntries;
+    return super.load(source);
   }
 
   @override
@@ -62,6 +88,36 @@ class _PickerService extends CatalogService {
     http.Client? client,
   }) async {
     selected = book.id;
+    if (installGate != null) await installGate!.future;
+    final dir = Directory(
+      p.join(CatalogService.copies(booksDir).path, book.localId),
+    );
+    void write(String relative, Object data) {
+      final file = File(p.join(dir.path, relative));
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(jsonEncode(data));
+    }
+
+    write('数据/项目.json', {'title': book.title, 'edition': 'V1'});
+    write('数据/原文/C001.json', [
+      {'id': 'p', 'kind': 'paragraph', 'text': 'Original'},
+    ]);
+    write('数据/V1/C001.json', {'p': '已下载的译文'});
+    write('.openbook-receipt.json', {
+      'catalog': book.catalog.toString(),
+      'id': book.id,
+      'sourceName': book.sourceName,
+      'files': {},
+      'manifestDigest': 'legacy',
+    });
+    controller.installed.removeWhere((entry) => entry.id == book.localId);
+
+    controller.installed.add(
+      const OpenBookParser().parseBookSummary(
+        dir,
+        catalogSource: book.sourceName,
+      )!,
+    );
   }
 }
 
@@ -69,7 +125,9 @@ void main() {
   testWidgets(
     'directory picker lists titles and selects exactly one book without ZIP fallback',
     (tester) async {
-      final controller = _MemoryController();
+      final root = Directory.systemTemp.createTempSync('catalog-picker-test-');
+      final controller = _MemoryController(root);
+      addTearDown(() => root.deleteSync(recursive: true));
       addTearDown(controller.dispose);
       final calls = <Uri>[];
       final service = _PickerService(
@@ -96,34 +154,140 @@ void main() {
             200,
           );
         }),
+        controller,
       );
       await tester.runAsync(service.prepare);
       await tester.pumpWidget(
         MaterialApp(
-          home: GitSyncScreen(controller: controller, catalogService: service),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => GitSyncScreen(
+                      controller: controller,
+                      catalogService: service,
+                    ),
+                  ),
+                ),
+                child: const Text('打开公共书架'),
+              ),
+            ),
+          ),
         ),
       );
-      final browse = find.byKey(const Key('sync_now_button'));
-      await tester.ensureVisible(browse);
-      await tester.tap(browse);
+      await tester.tap(find.text('打开公共书架'));
       await tester.pumpAndSettle();
-      expect(calls.map((u) => u.pathSegments.last), ['catalog.json']);
+      expect(calls.map((u) => u.pathSegments.last), [
+        'catalog.json',
+        'catalog.json',
+      ]);
       expect(service.browseCalls, 1);
       expect(service.browsedSource!.url, GitRepoSource.defaultRepoUrl);
       expect(service.browsedSource!.token, isEmpty);
       expect(controller.saves, 0);
+      final itemA = service.entries.first;
+      final itemB = service.entries.last;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      for (final width in [320.0, 390.0, 1440.0]) {
+        tester.view.physicalSize = Size(width, 844);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      // Same names/IDs from another source must replace the rendered catalog,
+      // but not the identities of the prior source.
+      final picker = find.byKey(const Key('public_source_picker'));
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('自定义').last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(Key('book_card_${itemA.localId}')), findsNothing);
       expect(
-        find.text('作品A'),
+        find.byKey(Key('book_card_${service.customEntries.first.localId}')),
         findsOneWidget,
-        reason: tester
-            .widgetList<Text>(find.byType(Text))
-            .map((t) => t.data)
-            .join('|'),
       );
-      await tester.tap(find.text('作品B'));
+      await tester.tap(find.byKey(const Key('public_shelf_more')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('source_settings_toggle')));
+      await tester.pumpAndSettle();
+      final url = find.byKey(const Key('git_repo_url_input'));
+      await tester.ensureVisible(url);
+      await tester.enterText(url, 'https://replacement.example/catalog.json');
+      final save = find.text('保存配置');
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(
+        service.browsedSource?.url,
+        'https://replacement.example/catalog.json',
+      );
+      final returnShelf = find.byKey(const Key('source_settings_toggle'));
+      await tester.ensureVisible(returnShelf);
+      await tester.tap(returnShelf);
+      await tester.pumpAndSettle();
+      final replacement = CatalogService.localId(
+        Uri.parse('https://replacement.example/catalog.json'),
+        'A',
+      );
+      expect(find.byKey(Key('book_card_$replacement')), findsOneWidget);
+      expect(
+        find.byKey(Key('book_card_${service.customEntries.first.localId}')),
+        findsNothing,
+      );
+
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(GitRepoSource.defaultRepoName).last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(Key('book_card_${itemA.localId}')), findsOneWidget);
+      expect(find.byKey(Key('book_card_${itemB.localId}')), findsOneWidget);
+      if (find.byKey(const Key('sync_now_button')).evaluate().isEmpty) {
+        await tester.tap(find.byKey(const Key('public_shelf_more')));
+        await tester.pumpAndSettle();
+      }
+      expect(find.byKey(const Key('sync_now_button')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('shelf_list_mode')));
+      await tester.pumpAndSettle();
+      expect(controller.settings.shelfListMode, isTrue);
+      // Both the labeled action and card invite the same one-book acquisition.
+      expect(
+        find.descendant(
+          of: find.byKey(Key('catalog_action_${itemB.localId}')),
+          matching: find.text('获取'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(Key('book_card_${itemB.localId}')));
       await tester.pumpAndSettle();
       expect(service.selected, 'B');
       expect(find.text('《作品B》已可离线阅读'), findsOneWidget);
+      expect(find.byKey(Key('book_card_${itemA.localId}')), findsOneWidget);
+      expect(find.byKey(Key('book_card_${itemB.localId}')), findsOneWidget);
+      final action = find.byKey(Key('catalog_action_${itemB.localId}'));
+      expect(
+        find.descendant(of: action, matching: find.text('阅读')),
+        findsOneWidget,
+      );
+      // Updating an installed copy must block its reader and the back route.
+      final update = find.byKey(Key('catalog_update_${itemB.localId}'));
+      service.installGate = Completer<void>();
+      await tester.tap(update);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(Key('book_card_${itemB.localId}')));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderScreen), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(GitSyncScreen), findsOneWidget);
+      service.installGate!.complete();
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderScreen), findsOneWidget);
+      expect(service.selected, 'B');
     },
   );
 }
