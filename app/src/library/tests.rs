@@ -630,6 +630,44 @@ async fn fixed_root_fallback_stale_and_explicit_subscription() {
     assert_eq!(remote.seen(),[root_path]);
     assert_eq!(library.root_cache().unwrap().root["sources"][0]["status"],"disabled");
 
+    // The root may legitimately contain its full 31 registered rows,
+    // including disabled ones. Its size does not consume personal slots
+    // or block previously acquired books from unrelated personal sources.
+    let mut full_root=root_fixture("disabled");
+    for i in 0..30 {
+        let source=Source::new(&format!("Root {i}"),&format!("https://library.example/root{i}/catalog.json"),SourceKind::Community).unwrap();
+        full_root["sources"].as_array_mut().unwrap().push(json!({
+            "id":source.id,"name":source.name,"url":source.url,"kind":"community",
+            "status":"active","category":"","description":""
+        }));
+    }
+    atomic_write_json(&library.root_cache_path(),&PublicRootCache{fetched_at:now_ms(),root:full_root}).unwrap();
+    remote.publish("B","私人订阅译文",false);
+    let private=api.post("/api/libraries",json!({"name":"B","url":"https://library.example/B/catalog.json"}),StatusCode::OK).await;
+    let private_id=private["id"].as_str().unwrap();
+    let private_catalog=format!("/api/libraries/{private_id}/catalog");
+    api.post(&private_catalog,Value::Null,StatusCode::OK).await;
+    let entry=api.get(&private_catalog).await;
+    let downloaded=api.post(&format!("/api/libraries/{private_id}/books/shared"),json!({"revision":entry["books"][0]["revision"]}),StatusCode::OK).await;
+    let download_id=downloaded["id"].as_str().unwrap();
+    let visible=api.get("/api/libraries").await;
+    assert!(visible["sources"].as_array().unwrap().iter().any(|s|s["id"]==private_id && s["kind"]=="custom"));
+    assert!(visible["copies"].as_array().unwrap().iter().any(|c|c["id"]==download_id && c["available"]==true));
+    assert!(api.get("/api/books").await["books"].as_array().unwrap().iter().any(|b|b["id"]==download_id));
+    let public=api.get("/api/public-sources").await;
+    assert_eq!(public.as_array().unwrap().len(),31);
+    assert!(!public.as_array().unwrap().iter().any(|s|s["id"]==id || s["id"]==private_id));
+    let mut registry=library.registry().unwrap();
+    while registry.custom.len() < MAX_SOURCES-1 {
+        let index=registry.custom.len();
+        registry.custom.push(Source::new(&format!("Personal {index}"),&format!("https://library.example/manual{index}/catalog.json"),SourceKind::Custom).unwrap());
+    }
+    library.save(&registry).unwrap();
+    api.post("/api/libraries",json!({"name":"Overflow","url":"https://library.example/overflow/catalog.json"}),StatusCode::PAYLOAD_TOO_LARGE).await;
+    let still_visible=api.get("/api/libraries").await;
+    assert!(still_visible["sources"].as_array().unwrap().iter().any(|s|s["id"]==private_id));
+    assert!(still_visible["copies"].as_array().unwrap().iter().any(|c|c["id"]==download_id && c["available"]==true));
+
     let mut malformed=root_fixture("active");
     malformed["sources"][0]["id"]=json!("wrong-id");
     assert!(parse_root(&malformed).is_err());
