@@ -153,26 +153,85 @@ class CatalogService {
     return bytes.takeBytes();
   }
 
+  static const _maxCatalog = 4 << 20;
+
+  List<CatalogBook> _parseCatalog(Uri uri, String sourceName, List<int> bytes) {
+    if (bytes.length > _maxCatalog) _invalid('书库文件超过接收限额');
+    final catalog = jsonDecode(utf8.decode(bytes));
+    if (catalog is! Map ||
+        catalog['schema'] != 1 ||
+        catalog['books'] is! List ||
+        (catalog['books'] as List).length > 10000) {
+      _invalid('不支持的书库目录');
+    }
+    final ids = <String>{};
+    return [
+      for (final entry in catalog['books'] as List)
+        _entry(uri, sourceName, entry, ids),
+    ];
+  }
+
+  static Future<void> _writeCatalogCache(File target, Uint8List bytes) async {
+    await target.parent.create(recursive: true);
+    final temp = await target.parent.createTemp('.incoming-');
+    try {
+      final payload = File(p.join(temp.path, 'catalog.json'));
+      await payload.writeAsBytes(bytes, flush: true);
+      await payload.rename(target.path);
+    } finally {
+      try {
+        await temp.delete(recursive: true);
+      } on FileSystemException {
+        /* best effort */
+      }
+    }
+  }
+
   Future<List<CatalogBook>> load(
     GitRepoSource source, {
     http.Client? client,
+    Directory? cacheDir,
+    void Function()? onCached,
   }) async {
     final uri = catalogUri(source),
         transport = client ?? defaultClient ?? http.Client();
+    // Key only by normalized origin URL: no credentials, no cross-source reuse.
+    final cache = cacheDir == null
+        ? null
+        : File(
+            p.join(cacheDir.path, '${_hash(utf8.encode(uri.toString()))}.json'),
+          );
     try {
-      final catalog = jsonDecode(
-        utf8.decode(await _get(transport, uri, 4 << 20)),
-      );
-      if (catalog is! Map ||
-          catalog['schema'] != 1 ||
-          catalog['books'] is! List ||
-          (catalog['books'] as List).length > 10000)
-        _invalid('不支持的书库目录');
-      final ids = <String>{};
-      return [
-        for (final entry in catalog['books'] as List)
-          _entry(uri, source.name, entry, ids),
-      ];
+      try {
+        final bytes = await _get(transport, uri, _maxCatalog);
+        final books = _parseCatalog(uri, source.name, bytes);
+        // Only a completely validated directory may replace the previous cache.
+        if (cache != null) {
+          try {
+            await _writeCatalogCache(cache, bytes);
+          } on FileSystemException {
+            /* offline cache is optional */
+          }
+        }
+        return books;
+      } catch (_) {
+        if (cache != null) {
+          try {
+            if (await cache.length() <= _maxCatalog) {
+              final books = _parseCatalog(
+                uri,
+                source.name,
+                await cache.readAsBytes(),
+              );
+              onCached?.call();
+              return books;
+            }
+          } catch (_) {
+            /* Invalid/missing cache: preserve original connection error. */
+          }
+        }
+        rethrow;
+      }
     } finally {
       if (client == null && defaultClient == null) transport.close();
     }

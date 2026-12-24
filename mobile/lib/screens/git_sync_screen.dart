@@ -174,10 +174,15 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
         await controller.saveRepo(source);
         _editingRepoId = source.id;
       }
-      final books = await widget.catalogService.load(source);
+      var cached = false;
+      final books = await widget.catalogService.load(
+        source,
+        cacheDir: controller.storage.catalogCacheDir,
+        onCached: () => cached = true,
+      );
       if (!mounted) return;
       if (books.isEmpty) {
-        _showToast('这个目录暂时没有书');
+        _showToast(cached ? '离线目录暂无书籍' : '这个目录暂时没有书');
         return;
       }
       final installed = controller.books.map((book) => book.id).toSet();
@@ -190,7 +195,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 ListTile(
-                  title: Text(source.name),
+                  title: Text(cached ? '${source.name} · 离线目录' : source.name),
                   subtitle: books.length < 8
                       ? const Text('选择一本下载到本地')
                       : TextField(
@@ -237,6 +242,10 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
         ),
       );
       if (choice == null || !mounted) return;
+      if (cached && installed.contains(choice.localId)) {
+        _showToast('已下载，可返回私人书架阅读');
+        return;
+      }
       await widget.catalogService.install(
         choice,
         booksDir: controller.storage.booksDir,

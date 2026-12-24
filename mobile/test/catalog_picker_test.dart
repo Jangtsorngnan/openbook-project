@@ -47,6 +47,8 @@ class _PickerService extends CatalogService {
   Future<List<CatalogBook>> load(
     GitRepoSource source, {
     http.Client? client,
+    Directory? cacheDir,
+    void Function()? onCached,
   }) async {
     browseCalls++;
     browsedSource = source;
