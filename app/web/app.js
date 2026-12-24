@@ -57,6 +57,22 @@ function message(text){
 // authenticated reader keeps its original API and CSP.
 const publicRead = location.pathname === '/public-read';
 let remoteReader;
+// Public previews are bounded, credential-free image fetches. Never insert
+// remote markup into the document or open a book to discover its cover.
+const previewObserver=publicRead?new IntersectionObserver(entries=>{
+  for(const {target:img,isIntersecting} of entries){
+    if(!isIntersecting)continue;
+    previewObserver.unobserve(img);
+    remoteReader.then(reader=>reader.preview(img.dataset.book)).then(blob=>{
+      if(!img.isConnected)return;
+      const src=URL.createObjectURL(blob);
+      const release=()=>URL.revokeObjectURL(src);
+      img.addEventListener('load',release,{once:true});
+      img.addEventListener('error',release,{once:true});
+      img.src=src;
+    }).catch(()=>img.onerror());
+  }
+}):null;
 async function api(path,method='GET',data){
   if(publicRead){
     if(method!=='GET')throw Error('公开书库只读');
@@ -171,22 +187,6 @@ function syncLanguageFilter(books,listed=[]){
   select.disabled=choices.length===1;
   return $('#advancedSearch').open?select.value:'';
 }
-// Public previews are bounded, credential-free image fetches. Never insert
-// remote markup into the document or open a book to discover its cover.
-const previewObserver=publicRead?new IntersectionObserver(entries=>{
-  for(const {target:img,isIntersecting} of entries){
-    if(!isIntersecting)continue;
-    previewObserver.unobserve(img);
-    remoteReader.then(reader=>reader.preview(img.dataset.book)).then(blob=>{
-      if(!img.isConnected)return;
-      const src=URL.createObjectURL(blob);
-      const release=()=>URL.revokeObjectURL(src);
-      img.addEventListener('load',release,{once:true});
-      img.addEventListener('error',release,{once:true});
-      img.src=src;
-    }).catch(()=>img.remove());
-  }
-}):null;
 function bookCard(b,{catalog=false,coverUrl}={}){
   const color=b.color??(b.id.charCodeAt(b.id.length-1)%4);
   const card=el(catalog?'li':'section',null,'card'),a=el(catalog||b.unavailable?'div':'a',null,'book-link');
@@ -199,7 +199,6 @@ function bookCard(b,{catalog=false,coverUrl}={}){
     if(length>11)title.className=length>17?'long':'medium';
     cover.replaceChildren(title,art(color),el('small',b.author));
   };
-  fallback();
   if(b.cover){
     const img=el('img');img.alt='';img.loading='lazy';img.decoding='async';
     img.onerror=fallback;
@@ -207,7 +206,7 @@ function bookCard(b,{catalog=false,coverUrl}={}){
     else img.src=coverUrl||'/api/book/'+encodeURIComponent(b.id)+'/cover';
     img.dataset.book=b.id;
     cover.append(img);
-  }
+  }else fallback();
   const meta=el('div',null,'meta');
   if(b.author){const author=el('span',b.author,'book-author');author.title=b.author;meta.append(author);}
   const condensed=BookLanguages.cardText(b,2);
