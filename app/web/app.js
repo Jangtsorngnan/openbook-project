@@ -53,7 +53,16 @@ function message(text){
   $('#notice').textContent=text;$('#notice').hidden=false;
   clearTimeout(timer);timer=setTimeout(()=>$('#notice').hidden=true,2900);
 }
+// Only this explicit route reads registered external sources. The normal
+// authenticated reader keeps its original API and CSP.
+const publicRead = location.pathname === '/public-read';
+let remoteReader;
 async function api(path,method='GET',data){
+  if(publicRead){
+    if(method!=='GET')throw Error('公开书库只读');
+    remoteReader ||= import('/web/public-source-reader.js').then(m=>m.openPublicShelf()).catch(e=>{remoteReader=null;throw e});
+    return (await remoteReader).request(path);
+  }
   const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store'});
   const result=await resp.json().catch(()=>({}));
   if(!resp.ok)throw Error(typeof result.detail==='string'?result.detail:'请求失败，请刷新重试');
@@ -126,7 +135,7 @@ function searchShelf(){
   semanticIds=[];
   drawShelf();
   const query=$('#search').value.trim();
-  if(!query||query.length>500||shelf!=='site'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
+  if(publicRead||!query||query.length>500||shelf!=='site'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
   searchTimer=setTimeout(async()=>{
     try{
       const status=await api('search/status');
@@ -289,8 +298,11 @@ async function route(){
     directView=state.direct_view===true;
     libraryDownloadEnabled=state.library_downloads===true;
     $('#sourcesButton').hidden=!libraryDownloadEnabled;
-    $('#account').hidden=shelfOffline;
-    if(OpenBookOffline.available&&(!directView||navigator.serviceWorker.controller)){
+    $('#account').hidden=shelfOffline||publicRead;
+    $('#publicShelf').hidden=publicRead||shelfOffline||libraryDownloadEnabled;
+    $('#returnSite').hidden=!publicRead;
+    if(publicRead){$('#semanticSearch').disabled=true;$('#semanticSearch').closest('label').hidden=true;}
+    if(!publicRead&&OpenBookOffline.available&&(!directView||navigator.serviceWorker.controller)){
       // A changed deployment must not offer a previous site’s cached shelf as direct books.
       const ids=directView?[]:library.filter(book=>!book.local&&book.public===true).map(book=>book.id);
       OpenBookOffline.send(shelfOffline?'list':'reconcile',{ids}).then(found=>{

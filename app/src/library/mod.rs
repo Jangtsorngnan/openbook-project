@@ -613,6 +613,14 @@ fn reply(result: Result<Value, ApiError>) -> Response {
     }
 }
 
+// Only maintainer-configured, intentionally public sources. Never consult the
+// local registry, private workspace, downloaded books, or user credentials.
+pub(crate) fn public_directory(data_dir: &Path) -> Result<Vec<Value>, ApiError> {
+    Ok(Library::new(data_dir).sources(&Registry::default())?.into_iter().map(|source|
+        json!({"id":source.id,"name":source.name,"url":source.url,"kind":source.kind})
+    ).collect())
+}
+
 pub async fn list(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

@@ -1,0 +1,144 @@
+"""Offline CLI test: generate/review/apply a new book patch in a throwaway Git library."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "prepare_book_pr.py"
+
+
+def run(*args, cwd=None, check=True):
+    r = subprocess.run(args, cwd=cwd, capture_output=True)
+    if check and r.returncode:
+        raise RuntimeError(f"{args}: {r.stderr.decode(errors='replace')}")
+    return r
+
+
+def write(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes((json.dumps(obj, ensure_ascii=False)+"\n").encode())
+
+
+class BookPR(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.repo = self.tmp/"library"
+        run("git","init","-q","-b","main",self.repo)
+        self.git("config","user.name","Fixture")
+        self.git("config","user.email","fixture@example.invalid")
+        self.git("config","core.autocrlf","true")
+        self.catalog = {"schema":1,"books":[],"extra":"keep me"}
+        write(self.repo/"catalog.json",self.catalog)
+        self.git("add","catalog.json")
+        self.git("commit","-qm","empty library")
+        self.book = self.tmp/"private-work"
+        self.data = self.book/"数据"
+        write(self.data/"项目.json",dict(title="同名作品",author="公开作者",source_language="en",
+            target_language="zh",public_tags=[f"标签{i}" for i in range(10)],private_extra="PRIVATE-FIELD"))
+        write(self.data/"原文"/"C001.json",[dict(id="p1",kind="paragraph",text="A new story.",location=r"C:\PRIVATE-PATH\original.pdf")])
+        write(self.data/"V1"/"C001.json",{"p1":"一部新作。"})
+        write(self.data/"_工作"/"draft.json",{"private":"PRIVATE-DRAFT"})
+        (self.data/"资源").mkdir()
+        (self.data/"资源"/"封面.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00binary-fixture\r\n")
+        self.rights = self.tmp/"notice.md"
+        self.rights.write_text("Synthetic original, translation, and illustration.",encoding="utf8")
+        self.patch = self.tmp/"review.patch"
+
+    def git(self,*args):
+        return run("git",*args,cwd=self.repo).stdout
+
+    def cli(self,key="test-book",expect=True):
+        r = run(sys.executable,"-B",str(CLI),str(self.book),"--edition","V1","--id",key,
+                "--repo",str(self.repo),"--rights",str(self.rights),"--patch",str(self.patch),check=False)
+        self.assertEqual(r.returncode == 0,expect,r.stderr.decode(errors="replace"))
+        return r
+
+    def test_independent_publication(self):
+        self.cli()
+        self.assertEqual(self.git("status","--porcelain"),b"")
+        self.assertNotIn(b"PRIVATE",self.patch.read_bytes())
+        self.git("switch","-qc","submit")
+        self.git("apply","--check",str(self.patch))
+        self.git("-c","core.autocrlf=false","apply","--index",str(self.patch))
+        self.git("commit","-qm","proposed book")
+        self.assertEqual(json.loads(self.git("show","main:catalog.json"))["books"],[])
+        self.git("switch","-q","main")
+        self.git("merge","--ff-only","submit")
+        clone = self.tmp/"reader"
+        run("git","clone","--quiet","--no-local",self.repo,clone)
+        catalog=json.loads((clone/"catalog.json").read_bytes())
+        self.assertEqual(catalog["extra"],"keep me")
+        [entry]=catalog["books"]
+        self.assertEqual(entry["translation_languages"],["zh"])
+        blob=(clone/entry["locator"]["manifest"]).read_bytes()
+        self.assertEqual(hashlib.sha256(blob).hexdigest(),entry["locator"]["sha256"])
+        manifest=json.loads(blob)
+        self.assertEqual(manifest["id"],entry["id"])
+        self.assertEqual(manifest["chapters"],["C001"])
+        self.assertEqual(entry["bytes"],sum(f["bytes"] for f in manifest["files"]))
+        for f in manifest["files"]:
+            data=(clone/entry["path"]/f["path"]).read_bytes()
+            self.assertEqual(len(data),f["bytes"])
+            self.assertEqual(hashlib.sha256(data).hexdigest(),f["sha256"])
+        self.assertEqual(json.loads((clone/"test-book"/"数据"/"V1"/"C001.json").read_bytes())["p1"],"一部新作。")
+        self.assertTrue((clone/"test-book"/"RIGHTS.md").is_file())
+        self.assertNotIn("location",json.loads((clone/"test-book"/"数据"/"原文"/"C001.json").read_bytes())[0])
+        # Optional actual reader gate; required by the existing Linux CI build.
+        if os.environ.get("OPENBOOK_RUST_BIN"):
+            sys.path.insert(0,str(CLI.parents[2]/"app"/"tests"))
+            from contract import request, server
+            binary=Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True)
+            with server(self.tmp,self.tmp/"reader-data",binary,direct=clone) as port:
+                status,headers,body=request(port,"/api/books")
+                self.assertEqual(status,200)
+                self.assertEqual(headers["x-openbook-backend"],"rust")
+                shelf=json.loads(body)
+                self.assertTrue(shelf["direct_view"])
+                book=next(b for b in shelf["books"] if b["title"]=="同名作品")
+                status,_,body=request(port,f"/api/book/{book['id']}/chapter/C001?edition=V1")
+                self.assertEqual(status,200)
+                [paragraph]=json.loads(body)
+                self.assertEqual(paragraph["text"],"A new story.")
+                self.assertEqual(paragraph["translated"],"一部新作。")
+            self.assertEqual(run("git","status","--porcelain",cwd=clone).stdout,b"")
+            print("PASS Rust reader HTTP from independently merged book checkout")
+        self.patch.unlink()
+        self.cli(expect=False)  # Existing ID/folder retained, no patch on failure.
+        self.assertFalse(self.patch.exists())
+        self.cli("same-title-new-id")  # A second work with the same title is independent.
+        self.git("apply","--check",str(self.patch))
+        self.assertEqual(self.git("status","--porcelain"),b"")
+
+    def test_refuses_registered_and_untracked_collisions(self):
+        self.catalog["books"]=[{"id":"test-book","path":"different"}]
+        write(self.repo/"catalog.json",self.catalog)
+        self.git("commit","-qam","register id")
+        self.cli(expect=False)
+        self.assertFalse(self.patch.exists())
+        (self.repo/"my-untracked-book").mkdir()
+        self.cli("my-untracked-book",expect=False)
+        self.assertFalse(self.patch.exists())
+
+    def test_refuses_bad_data_and_missing_rights(self):
+        write(self.data/"原文"/"C001.json",[{"id":"p1","kind":"heading","level":"bad","text":"Title"}])
+        self.cli(expect=False)
+        self.assertFalse(self.patch.exists())
+        self.rights.write_text("")
+        self.cli(expect=False)
+        self.assertFalse(self.patch.exists())
+        self.assertEqual(self.git("status","--porcelain"),b"")
+
+    def test_existing_patch_is_untouched(self):
+        self.patch.write_bytes(b"mine")
+        self.cli(expect=False)
+        self.assertEqual(self.patch.read_bytes(),b"mine")
+
+
+if __name__ == "__main__":
+    unittest.main()

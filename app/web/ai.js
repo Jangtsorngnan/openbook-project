@@ -1,5 +1,6 @@
 (function(){
   'use strict';
+  if(location.pathname==='/public-read')return;
 
   const STORAGE_KEY = 'obl.ai.config.v1';
   const ENABLE_KEY = 'obl.ai.enabled.v1';
