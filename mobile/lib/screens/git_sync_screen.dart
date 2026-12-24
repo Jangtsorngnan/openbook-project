@@ -621,6 +621,8 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       if (_isFixedOfficial(_catalogSource)) {
         // Refresh only the official directory, never download any book.
         await _refreshPublic();
+      } else {
+        await _refreshRegistered();
       }
     } catch (error) {
       if (mounted) _showToast(error.toString());
