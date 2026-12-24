@@ -30,3 +30,14 @@ git diff --cached
 ~~~
 
 应用前必须核对 `git rev-parse HEAD` 与工具输出的完整提交一致；不同则重新生成补丁。逐项确认仅含准备公开的书目、原文、所选译本、图片和授权说明，再自行 commit 并推送**自己的投稿分支**，向目标书库提 PR；维护者审核合入后才进入该库。自建分库可按同一格式独立发布。目录有冲突时同步后重新生成，不要强推。新书模式只新增一本书，不覆盖同 ID 或已有目录。给已有书追加同语或其他语言的完整新译本时，沿用已登记书目 ID，改用未占用的版次并传入 `--append-edition`；只添加对应原文的完整译文、独立快照和该版授权说明，保留旧版、原文、现有默认译本及其他元数据，更新单书清单和总目录。段落校订仍走上面的改稿流程。若新建自有书库，先提交初始 `catalog.json`：`{"schema":1,"books":[]}`。
+
+
+## Git 书库单章文字校订
+
+先确认改稿包可公开分享；包内 `book.id`、`edition` 必须对应目标目录的确切书号、译本。若站内编号不同，请人工核对后仅在审核副本上写清对应的 Git 书号。不自动替换映射或发送私人改稿。核对底本的完整 `git rev-parse HEAD` 和该目录条目的 `locator.sha256`，再生成投稿补丁：
+
+```sh
+python -B "Skill/脚本/prepare_revision_pr.py" /path/to/审核改稿.json --repo /path/to/书库fork --id my-book --edition V1 --chapter C001 --base-head 完整提交SHA --base-manifest 清单SHA256 --confirm-public-rights --patch /path/to/校订.patch
+```
+
+一次只改本章已有的非空文字段落；旧译必须逐字相等，注码必须与原文一致，未经确认的图片或跨章改动、清空译文、影响其他版次回退均会拒绝。补丁只更新本章译文及单书清单、总目录校验；仍按上节人工核对 HEAD、`git apply --check`、`git apply --index`、审核和投稿，不自动上架。
