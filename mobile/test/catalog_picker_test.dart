@@ -168,12 +168,25 @@ void main() {
     await tester.tap(find.byKey(const Key('public_source_picker')));await tester.pumpAndSettle();
     await tester.tap(find.text('登记库').last);await tester.pumpAndSettle();
     expect(service.loads,1);expect(service.covers,1);
-    expect(find.text('登记书a'),findsOneWidget);expect(find.text('登记书b'),findsOneWidget);
+    void expectEachRegisteredCard(){
+      expect(service.fixture.length,2);
+      for(final book in service.fixture){
+        // A generated cover also prints the title, so count cards by identity
+        // and require a single metadata title within each card.
+        final card=find.byKey(Key('book_card_${book.localId}'));
+        expect(card,findsOneWidget);
+        expect(find.descendant(of:card,matching:find.byWidgetPredicate(
+          (widget)=>widget is Text&&widget.data==book.title&&widget.maxLines==1,
+        )),findsOneWidget);
+      }
+    }
+    expectEachRegisteredCard();
     service.stale=true;
     await tester.tap(find.byKey(const Key('public_shelf_more')));await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('sync_now_button')));await tester.pumpAndSettle();
     expect(find.text('离线目录'),findsOneWidget);
     expect(service.cachedLoads,1);expect(service.loads,1);
+    expectEachRegisteredCard();
     service.hold.complete(null);await tester.pumpAndSettle();
     expect(service.covers,1,reason:'second queued cover must not start after registration expires');
     expect(service.downloads,0);
