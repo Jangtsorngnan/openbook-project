@@ -5,7 +5,7 @@
 - 原生 App 可从私人书架设置导入标准书稿 ZIP；在临时目录完成路径、归档及阅读数据校验后写入本机独立副本，不覆盖现存书，也不上传。共用 Git ZIP 校验及写入锁，保留 dev.7 的目录缓存。当前是普通本机 ZIP 导入，专用离线包及其附加清单校验留待后续。
 - 原生阅读器支持默认锁定的本机文字草稿、冲突提示和核对目标站内书号后导出；仅改本机草稿，保留原文、下载副本和其他版次。不自动上传，跨章/插图审核和 Git 段落改稿入库仍待实现。
 - 已有书可用 Git 补丁追加完整同语或跨语译本，保留原书 ID、原文、旧版与默认版，按清单校验。工具输出完整目标 HEAD，应用前需核对，偏离则重新生成。可选 Gitee 镜像工具只同步固定公开书库经校验的主线，不强推；历史须另审，尚未建立或推送真实镜像。
-- 集成 Git 投稿 8 项、镜像 5 项、Skill smoke、Node 17 项、Dart URL fixture 11 项通过；独立复核原生导入真实示例、共享锁、恶意ZIP拒绝、草稿冲突与章 ID 边界通过。全项目 Flutter analyze 无错误或警告（仅 info）；目标 Flutter Widget 测试因云主机缺少 clang，PDFium native assets 未构建，仍待 CI。Linux x64 新增镜像测试和公私书架的实际 Chromium fixture 截图 artifact；截图与正式 CI 尚未验收，真实设备和公网部署另验。未修改真实书库。
+- Git 投稿 8 项、镜像 5 项、Node 17 项、Skill smoke 及 Dart URL fixture 11 项通过。修复原生编辑/导出弹窗生命周期问题，Flutter 63 项通过；Windows、Linux x64/ARM64、Flutter 分析/测试、Android APK、iOS 无签名归档六项 CI 全绿。Linux x64 真实 Chromium 公私书架测试与 390/1440 px 截图通过。[PR #19](https://github.com/Jangtsorngnan/openbook-project/pull/19) 已合入。真实设备、公开网络及 Gitee 实际镜像尚未验收；未修改真实书库。
 
 ## 0.2.1-dev.7 · 公共书架、私人书架与固定目录
 
