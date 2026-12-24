@@ -8,8 +8,8 @@ use crate::chapter::{
 use crate::store::{
     ApiError, BookMeta, BookSummary, atomic_write_json, build_chapter_response,
     build_offline_manifest, canonical_inside, cover_file, direct_folders, direct_id, is_symlink,
-    load_chapter_blocks, load_json_typed, load_site_book_stored, local_meta, local_summary,
-    re_image_name, re_local_key, re_site_key, site_meta_from_stored, site_summary_from_stored,
+    load_chapter_blocks, load_json_typed, load_site_book_stored, local_meta, local_summary, local_search_summary,
+    re_image_name, re_local_key, re_site_key, site_meta_from_stored, site_summary_from_stored, site_search_summary_from_stored,
     public_summary_value, public_meta_value,
 };
 use axum::Json;
@@ -223,6 +223,7 @@ fn collect_visible_books(
     state: &AppState,
     peer: SocketAddr,
     headers: &HeaderMap,
+    exact_search: bool,
 ) -> (bool, Vec<(PathBuf, BookSummary)>) {
     let admin = is_admin_req(state, headers);
     let local_req = is_local_request(state, peer, headers);
@@ -241,9 +242,12 @@ fn collect_visible_books(
         };
         if let Some(root_dir) = root {
             for folder in direct_folders(root_dir, &state.app_root) {
-                if let Ok(Some(sum)) = local_summary(&folder, None, state.direct) {
-                    items.push((folder, sum));
-                }
+                let summary = if exact_search {
+                    local_search_summary(&folder, None, state.direct)
+                } else {
+                    local_summary(&folder, None, state.direct)
+                };
+                if let Ok(Some(sum)) = summary { items.push((folder, sum)); }
             }
         }
         if state.direct {
@@ -268,7 +272,8 @@ fn collect_visible_books(
         for dir in dirs {
             if let Ok(stored) = load_site_book_stored(&dir) {
                 if admin || stored.public {
-                    let sum = site_summary_from_stored(&dir, &stored);
+                    let sum = if exact_search { site_search_summary_from_stored(&dir, &stored) }
+                        else { site_summary_from_stored(&dir, &stored) };
                     items.push((dir, sum));
                 }
             }
@@ -405,7 +410,7 @@ pub async fn get_books(
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
         let _downloads = st.library.as_ref().and_then(|library| library.files.read().ok());
-        let (admin, items) = collect_visible_books(&st, peer, &headers);
+        let (admin, items) = collect_visible_books(&st, peer, &headers, false);
         let source_names = if personal {
             st.library.as_ref().map(|library| library.copy_sources()).unwrap_or_default()
         } else {
@@ -878,7 +883,7 @@ pub async fn get_search(
 
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
-        let (_, candidates) = collect_visible_books(&st, peer, &headers);
+        let (_, candidates) = collect_visible_books(&st, peer, &headers, exact_field.is_some());
         let tags: Vec<String> = query
             .tags
             .split(',')
@@ -1139,7 +1144,7 @@ pub async fn post_ai_chat(
     let st_vis = state.clone();
     let hdr_vis = headers.clone();
     let visible = match tokio::task::spawn_blocking(move || {
-        let (_, candidates) = collect_visible_books(&st_vis, peer, &hdr_vis);
+        let (_, candidates) = collect_visible_books(&st_vis, peer, &hdr_vis, false);
         candidates
     })
     .await
@@ -1185,7 +1190,7 @@ pub async fn post_ai_deep_research(
     let st_vis = state.clone();
     let hdr_vis = headers.clone();
     let visible = match tokio::task::spawn_blocking(move || {
-        let (_, candidates) = collect_visible_books(&st_vis, peer, &hdr_vis);
+        let (_, candidates) = collect_visible_books(&st_vis, peer, &hdr_vis, false);
         candidates
     })
     .await
