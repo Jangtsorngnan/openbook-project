@@ -65,3 +65,31 @@ ZIP 与单文件分别不超过 32 MiB，解压含清单总计不超过 160 MiB�
 每书清单同样声明 `schema: 1`，提供与目录一致的 `id`、`bytes`，以及默认 `edition`、`chapters`（原文章节 ID 数组）和 `files`。每个文件条目包含相对本书目录的 `path`、精确 `bytes` 和原始内容的 `sha256`。文件从 `数据/` 开始，包含阅读所需的项目元数据、原文章节、各译本和图片。路径使用 `/`，同一书内路径需唯一，避免大小写冲突。每次改动书稿时，先更新各文件的字节数和校验值，再更新目录内对应的清单校验值。可参考[公版总目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json)与[单书清单](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/星之彩/manifest.json)。
 
 每个目录上限 4 MiB、10,000 本书，较大的书库可拆成多个目录来源。每书清单上限 1 MiB，每个文件最多 32 MiB，每书合计最多 160 MiB、2,500 个文件。目录地址和书籍 ID 保持稳定，方便更新后接续阅读或恢复收藏。校验值用于验证下载文件与目录一致，公开授权与来源仍须按[贡献指南](../CONTRIBUTING.md)核对。
+
+## 官方分仓根索引（可选）
+
+官方公版仓可提供固定 HTTPS 原始文件 `https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/sources.json`。它只登记经审核的附加分仓，不复制书目目录或正文；内置公版 `catalog.json` 不受根索引替换。此协议不要求第三方部署者创建该文件。
+
+~~~json
+{
+  "schema": 1,
+  "revision": "rev-1",
+  "sources": [
+    {
+      "id": "维护者计算的规范目录 URL 的 SHA-256 小写十六进制",
+      "kind": "community",
+      "name": "艺术分仓",
+      "url": "https://books.example.org/catalog.json",
+      "category": "艺术",
+      "description": "独立维护的公版书",
+      "status": "active"
+    }
+  ]
+}
+~~~
+
+根索引限制 64 KiB、最多 31 个附加分仓；`revision` 为非空安全文件名式短标识（最多 120 字符），用于展示或核查版本。每条 `id` 必须是规范 HTTPS 原始 `catalog.json` URL 的 SHA-256；GitHub raw URL 的所有者和仓名小写。地址不含凭据、查询参数或片段；根索引不定义代理地址。名称必须非空且 UTF-8 不超过 120 字节；分类、简介可省略，分别最多 40、160 字符；`kind` 为 `official` 或 `community`，`status` 必须为 `active` 或 `disabled`。无效标识、重复 ID 或包含内置公版 ID 的根索引拒绝整体更新，不以损坏的数据覆盖最后有效缓存；停用项不出现在官方发现列表。
+
+官网维护者配置优先（有效的空配置也生效）。若无配置或官网不可用，客户端尝试固定 Git 根索引，再退回最后成功验证的登记缓存；没有有效缓存时仍可使用内置公版目录。缓存标明时间，过时的附加来源只读取已缓存目录、已有私人副本，不自动从未经重新核实的来源获取新书。用户主动添加同一地址作为私人订阅不属于官方登记，不随官方停用删除；已下载副本和个人进度保持本地。
+
+旧站点仍返回 `GET /api/public-sources` 的来源数组。新的响应可用 `X-OpenBook-Registry` 表示 `configured`（本站经审核配置）、`git`（有效 Git 根）、`cache`（已验证缓存）或 `builtin`（只保留内置来源）；缓存的 `X-OpenBook-Registry-Time` 为最近成功核验的 Unix 毫秒。成功配置/根索引优先；后端仅缓存或不可达时网页可尝试固定 Git 根，失败再比较可信缓存时间。根索引或网站失联不允许私有数据上传，也不允许增加任意 URL 公网代理。
