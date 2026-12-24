@@ -50,7 +50,8 @@ impl Remote {
             }
             let manifest = serde_json::to_vec(&json!({"schema":1,"id":id,"bytes":size,"edition":"V1","chapters":["C001"],"files":specs})).unwrap();
             files.insert(format!("/{source}/{book}/manifest.json"), manifest.clone());
-            books.push(json!({"id":id,"path":book,"title":book,"author":"Author","source_language":"en",
+            files.insert(format!("/{source}/{book}/数据/资源/封面.svg"), b"<svg/>".to_vec());
+            books.push(json!({"cover":if id=="shared" {"数据/资源/封面.svg"} else {"数据/原文/C001.json"},"id":id,"path":book,"title":book,"author":"Author","source_language":"en",
                 "target_language":"zh","bytes":size,"locator":{"kind":"repo-relative","manifest":format!("{book}/manifest.json"),
                     "sha256":digest(&manifest)}}));
         }
@@ -203,6 +204,25 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
         let result = api.get(&format!("{prefix}/catalog")).await;
         assert_eq!(result["total"], 2);
         assert_eq!(remote.seen(), [format!("/{name}/catalog.json")]);
+        assert_eq!(result["languages"], json!(["en", "zh"]));
+        assert_eq!(api.get(&format!("{prefix}/catalog?field=title&q=author")).await["total"], 0);
+        assert_eq!(api.get(&format!("{prefix}/catalog?field=author&q=author&language=zh")).await["total"], 2);
+        assert_eq!(api.get(&format!("{prefix}/catalog?language=ja")).await["total"], 0);
+        assert_eq!(result["books"][0]["cover"], true);
+        assert_eq!(result["books"][1]["cover"], false);
+        let path = format!("{prefix}/books/shared/cover");
+        let response = api.client.get(api.base.join(&path).unwrap()).send().await.unwrap();
+        assert_eq!(response.headers()["content-type"], "image/svg+xml");
+        assert_eq!(response.headers()["content-security-policy"], crate::routes::SANDBOX_SVG_CSP);
+        assert_eq!(response.text().await.unwrap(), "<svg/>");
+        assert_eq!(remote.seen(), [format!("/{name}/同名书/数据/资源/封面.svg")]);
+        api.request(reqwest::Method::GET, &format!("{prefix}/books/other/cover"), Value::Null, StatusCode::NOT_FOUND).await;
+        let foreign = api.client.get(api.base.join(&path).unwrap()).header("sec-fetch-site","cross-site").send().await.unwrap();
+        assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+        assert!(remote.seen().is_empty());
+        remote.content.lock().unwrap().insert(format!("/{name}/同名书/数据/资源/封面.svg"),vec![0; 512*1024+1]);
+        api.request(reqwest::Method::GET, &path, Value::Null, StatusCode::PAYLOAD_TOO_LARGE).await;
+        assert_eq!(remote.seen().len(), 1);
         let revision = &result["books"][0]["revision"];
         let downloaded = api
             .post(

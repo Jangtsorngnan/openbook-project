@@ -1,40 +1,37 @@
 (() => {
-  const dialog = $('#sourcesDialog');
-  const originalParent = dialog.parentNode;
-  let inline = false;
-  const picker = $('#sourcePicker');
-  const status = $('#sourcesStatus');
-  const results = $('#catalogBooks');
-  const labels = {official:'官方', community:'社区', custom:'自定义'};
-  let sources = [], copies = [], page = 0, generation = 0, searchTimer;
-  let busy = false, showCopies = false;
-  const resource = (id=picker.value) => 'libraries/'+encodeURIComponent(id);
-  const bytesLabel = bytes => bytes >= 1048576 ? (bytes/1048576).toFixed(1)+' MB' : Math.ceil(bytes/1024)+' KB';
+  const dialog=$('#sourcesDialog'), picker=$('#sourcePicker');
+  const status=$('#sourcesStatus'), results=$('#catalogBooks');
+  const labels={official:'官方',community:'社区',custom:'自定义'};
+  let sources=[], copies=[], page=0, generation=0, searchTimer;
+  let busy=false, visible=false, reopen=false, lastQuery;
+  const resource=(id=picker.value)=>'libraries/'+encodeURIComponent(id);
+  const bytesLabel=bytes=>bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':Math.ceil(bytes/1024)+' KB';
 
   function button(text, action, name) {
-    const control = el('button',text);
-    control.type = 'button';
-    if(name) control.setAttribute('aria-label', name);
-    control.onclick = action;
+    const control=el('button',text);
+    control.type='button';
+    control.setAttribute('aria-label',name);
+    control.onclick=action;
     return control;
   }
 
-  function setTab(copiesTab) {
-    showCopies = copiesTab;
-    $('#browseSources').setAttribute('aria-pressed', String(!copiesTab));
-    $('#manageCopies').setAttribute('aria-pressed', String(copiesTab));
-    $('#sourceBrowse').hidden = copiesTab;
-    $('#sourceCopies').hidden = !copiesTab;
+  function read(id) {
+    const book=library.find(book=>book.id===id&&book.local);
+    if(!book){message('副本暂不可用，请刷新书架');return}
+    if(dialog.open)dialog.close();
+    shelf='local';
+    $('#search').value='';$('#searchLanguage').value='';
+    location.hash=url(id,pref('obl.chapter.'+id)||book.start);
   }
 
   function drawCopies() {
-    const list = $('#downloadedBooks');
+    const list=$('#downloadedBooks');
     list.replaceChildren();
     for(const copy of copies) {
-      const row = el('li'), meta = el('div');
-      meta.append(el('strong',copy.title), el('small',copy.source_name+' · '+bytesLabel(copy.bytes)));
-      const actions = el('div',null,'options');
-      if(copy.available) actions.append(button('阅读',()=>read(copy.id),copy.title+' · 阅读'));
+      const row=el('li'), meta=el('div');
+      meta.append(el('strong',copy.title),el('small',copy.source_name+' · '+bytesLabel(copy.bytes)));
+      const actions=el('div',null,'options');
+      if(copy.available)actions.append(button('阅读',()=>read(copy.id),copy.title+' · 阅读'));
       actions.append(button('移除副本',()=>mutate('正在移除…',async()=>{
         await api('libraries/copies/'+encodeURIComponent(copy.id),'DELETE');
         await route();
@@ -43,174 +40,177 @@
       },'已移除下载副本'),copy.title+' · 移除副本'));
       row.append(meta,actions);list.append(row);
     }
-    if(!copies.length) list.append(el('li','暂无下载副本'));
+    if(!copies.length)list.append(el('li','暂无下载副本'));
   }
 
   async function loadSources(preferred=picker.value) {
-    const data = await api('libraries');
-    sources = data.sources;
-    copies = data.copies;
+    const data=await api('libraries');
+    sources=data.sources;
+    copies=data.copies;
     picker.replaceChildren();
     for(const source of sources) {
-      const option = el('option',labels[source.kind]+' · '+source.name);
-      option.value = source.id;picker.append(option);
+      const option=el('option',labels[source.kind]+' · '+source.name);
+      option.value=source.id;picker.append(option);
     }
-    if(sources.some(source=>source.id===preferred)) picker.value = preferred;
-    updateSelection();
+    picker.value=sources.find(s=>s.id===preferred)?.id||sources.find(s=>s.kind==='official')?.id||sources[0]?.id||'';
+    const selected=sources.find(s=>s.id===picker.value);
+    $('#sourceAddress').textContent=selected?.url||'';
+    $('#removeSource').disabled=!selected||selected.removable===false;
+    picker.disabled=$('#refreshCatalog').disabled=!selected;
+    return selected;
   }
 
-  function updateSelection() {
-    const selected = sources.find(source=>source.id===picker.value);
-    $('#sourceAddress').textContent = selected?.url || '';
-    picker.disabled = !selected;
-    $('#sourceSearch').disabled = !selected;
-    $('#refreshCatalog').disabled = !selected;
-
-    $('#removeSource').disabled = !selected || selected.removable===false;
+  function catalogCard(book,source) {
+    const path=resource(source)+'/books/'+encodeURIComponent(book.book_id);
+    const local=book.downloaded&&library.find(b=>b.local&&b.id===book.id);
+    const card=bookCard({...book,cover:local?local.cover:book.cover},{
+      catalog:true,coverUrl:local?null:'/api/'+path+'/cover'
+    });
+    const actions=el('div',null,'catalog-actions');
+    if(local)actions.append(button('阅读',()=>read(book.id),book.title+' · 阅读'));
+    if(!local||book.update){
+      const action=local?'更新':'获取';
+      const download=button(action,()=>mutate('正在'+action+'《'+book.title+'》…',async()=>{
+        await api(path,'POST',{revision:book.revision});
+        await route();
+        await loadSources(source);
+        if(visible)await drawCatalog();
+      },'《'+book.title+'》已保存到私人书架'),book.title+' · '+action);
+      download.disabled=!book.available;
+      actions.append(download);
+      if(!book.available)actions.append(el('small','超过体积上限'));
+    }
+    // The explicit button owns the keyboard action. A pointer on the
+    // cover or title performs that same action, never a pending update.
+    const primary=actions.firstElementChild;
+    if(!primary.disabled){
+      const link=card.querySelector('.book-link');
+      link.classList.add('actionable');
+      link.onclick=()=>primary.click();
+    }
+    card.append(actions);
+    return card;
   }
 
-  function read(id) {
-    if(dialog.open) dialog.close();
-    shelf = 'local';
-    const book = library.find(book=>book.id===id);
-    if(book) location.hash = url(id,pref('obl.chapter.'+id)||book.start);
+  function query(){
+    const advanced=$('#advancedSearch').open;
+    return new URLSearchParams({q:$('#search').value,field:advanced?$('#searchField').value:'all',
+      language:advanced?$('#searchLanguage').value:''}).toString();
   }
 
-  async function drawCatalog() {
-    const current = ++generation;
-    const source = picker.value;
-    if(!source) {
-      $('#catalogPages').hidden = true;
-      results.replaceChildren(el('li','在「管理来源」添加一个公开书库'));
+  function clearResults(){
+    ++generation;
+    clearTimeout(searchTimer);
+    results.replaceChildren();
+    $('#catalogPages').hidden=true;
+    if(visible)$('#amount').textContent='';
+  }
+
+  async function drawCatalog(){
+    if(!visible)return;
+    const current=++generation,source=picker.value;
+    lastQuery=query();
+    if(!source){
+      clearResults();
+      status.textContent='暂无书库，请在「更多」中添加来源';
       return;
     }
-    const params = new URLSearchParams({q:$('#sourceSearch').value,page});
-    try {
-      const data = await api(resource(source)+'/catalog?'+params);
-      if(current!==generation) return;
-      results.replaceChildren();
-      if(!data.cached) results.append(el('li','点击「刷新目录」获取书目'));
-      else if(!data.books.length) results.append(el('li','没有符合条件的图书'));
-      for(const book of data.books) {
-        const row = el('li'), meta = el('div');
-        const condensed = BookLanguages.cardText(book,2);
-        meta.append(el('strong',book.title),el('small',[book.author,condensed.text].filter(Boolean).join(' · ')));
-        if(condensed.extra) {
-          const all = el('details',null,'source-languages');
-          all.append(el('summary','更多语言'),el('small',condensed.full));
-          meta.append(all);
-        }
-        const actions = el('div',null,'options');
-        if(book.downloaded) actions.append(button('阅读',()=>read(book.id), book.title+' · 阅读'));
-        if(!book.downloaded||book.update) {
-          const action = book.update?'更新':'下载';
-          const download = button(action+' · '+bytesLabel(book.bytes),()=>mutate('正在'+action+'《'+book.title+'》…',async()=>{
-            await api(resource(source)+'/books/'+encodeURIComponent(book.book_id),'POST',{revision:book.revision});
-            await route();
-            await loadSources(source);
-            await drawCatalog();
-          },'《'+book.title+'》已保存到本机'),book.title+' · '+action);
-          download.disabled = !book.available;
-          actions.append(download);
-          if(!book.available) actions.append(el('small','超过单书体积上限'));
-        }
-        row.append(meta,actions);results.append(row);
-      }
-      const pages = Math.ceil(data.total/(data.page_size||1));
-      $('#catalogPages').hidden = pages<=1;
-      $('#previousCatalogPage').disabled = page===0;
-      $('#nextCatalogPage').disabled = page+1>=pages;
-      $('#catalogPage').textContent = (page+1)+' / '+pages;
-    }catch(error) {
-      if(current===generation) {results.replaceChildren(el('li','目录暂不可用'));$('#catalogPages').hidden=true;status.textContent = error.message;}
+    let data;
+    try{
+      data=await api(resource(source)+'/catalog?'+lastQuery+'&page='+page);
+    }catch(error){
+      if(current===generation&&visible)throw error;
+      return;
     }
+    if(current!==generation||!visible)return;
+    syncLanguageFilter([],data.languages||[]);
+    results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));
+    if(!data.cached)results.append(el('li','请在「更多」中刷新目录'));
+    else if(!data.books.length)results.append(el('li','没有符合条件的图书'));
+    const selected=sources.find(s=>s.id===source);
+    const label=selected&&selected.id!==sources[0]?.id?' · '+selected.name:'';
+    $('#amount').textContent=data.cached?data.total+' 本'+label:'';
+    const pages=Math.ceil(data.total/(data.page_size||1));
+    $('#catalogPages').hidden=pages<=1;
+    $('#previousCatalogPage').disabled=page===0;
+    $('#nextCatalogPage').disabled=page+1>=pages;
+    $('#catalogPage').textContent=(page+1)+' / '+pages;
   }
 
-  async function mutate(pending, action, success) {
-    if(busy) return;
-    busy = true;
-    const body = $('.sources-body');
-    for(const element of body.querySelectorAll('button,input,select')) {
-      if(!element.disabled) {
-        element.dataset.libraryBusy='1';
-        element.disabled=true;
-      }
-    }
-    dialog.setAttribute('aria-busy','true');
-    status.textContent = pending;
-    try {
+  async function mutate(pending,action,success=''){
+    if(busy)return;
+    busy=true;
+    const output=dialog.open?$('#copiesStatus'):status;
+    output.textContent=pending;
+    const controls=document.querySelectorAll('#sourceBrowse,#catalogPages,#catalogBooks,#downloadedBooks,#sourcesButton');
+    controls.forEach(control=>control.inert=true);
+    try{
       await action();
-      status.textContent = success;
-    }catch(error) {
-      status.textContent = error.message;
-    }finally {
-      busy = false;
-      for(const element of body.querySelectorAll('[data-library-busy]')) {
-        element.disabled=false;
-        delete element.dataset.libraryBusy;
-      }
-      updateSelection();
-      dialog.removeAttribute('aria-busy');
+      if(output.textContent===pending)output.textContent=success;
+    }catch(error){
+      output.textContent=error.message;
+    }finally{
+      controls.forEach(control=>control.inert=false);
+      busy=false;
+      if(visible&&reopen)openSource();
+      else if(visible&&lastQuery!==query())search();
     }
   }
 
-  async function readCatalog() {
-    updateSelection();
-    page=0;
-    $('#sourceSearch').value='';
-    status.textContent='';
-    const selected=sources.find(source=>source.id===picker.value);
-    // Never display another source's results while the selection changes.
-    ++generation;results.replaceChildren();$('#catalogPages').hidden=true;
-    if(selected&&!selected.cached) {
-      $('#catalogPages').hidden=true;
-      await refresh();
-    }else {
-      await drawCatalog();
-      if(selected?.cached&&!status.textContent)status.textContent='已缓存目录 · 可刷新获取最新书目';
-    }
-  }
-
-  async function refresh() {
+  async function refresh(){
     const source=picker.value;
-    if(!source) return;
-    await mutate('正在获取目录…',async()=>{
-      await api(resource(source)+'/catalog','POST');
-      page=0;
-      await loadSources(source);
-      await drawCatalog();
-    },'目录已更新');
+    if(!source)return;
+    await api(resource(source)+'/catalog','POST');
+    await loadSources(source);
+    page=0;
+    await drawCatalog();
   }
 
-  async function open(copiesTab=false, asShelf=false) {
-    if(dialog.open&&inline!==asShelf)dialog.close();
-    inline=asShelf;
-    dialog.classList.toggle('inline-catalog',inline);
-    if(inline)$('#publicCatalog').append(dialog);
-    else if(dialog.parentNode!==originalParent)originalParent.append(dialog);
-    setTab(copiesTab);
-    if(!dialog.open){if(inline)dialog.show();else dialog.showModal();}
-    status.textContent='';
-    try {
-      await loadSources();
-      if(showCopies) drawCopies();
-      else await readCatalog();
-    }catch(error) {status.textContent=error.message}
+  function openSource(preferred=picker.value){
+    reopen=busy;
+    if(busy)return;
+    clearResults();
+    page=0;
+    lastQuery=query();
+    mutate('正在获取目录…',async()=>{
+      const selected=await loadSources(preferred);
+      if(!visible)return;
+      if(selected&&!selected.cached)await refresh();
+      else await drawCatalog();
+    });
   }
-  window.openLibrarySources=open;
-  window.showLibraryCatalog=()=>{if(!inline||!dialog.open)open(false,true)};
-  window.hideLibraryCatalog=()=>{if(inline){if(dialog.open)dialog.close();inline=false;dialog.classList.remove('inline-catalog');originalParent.append(dialog)}};
-  $('#sourcesButton').onclick=()=>{if(libraryDownloadEnabled)open(true)};
-  $('#closeSources').onclick=()=>dialog.close();
-  $('#browseSources').onclick=()=>{setTab(false);readCatalog()};
-  $('#manageCopies').onclick=()=>{setTab(true);status.textContent='';drawCopies()};
-  picker.onchange=readCatalog;
-  $('#refreshCatalog').onclick=refresh;
-  $('#sourceSearch').oninput=()=>{
-    page=0;clearTimeout(searchTimer);searchTimer=setTimeout(drawCatalog,160);
+
+  function search(){
+    if(busy||!visible)return;
+    ++generation;
+    clearTimeout(searchTimer);
+    searchTimer=setTimeout(()=>drawCatalog().catch(error=>status.textContent=error.message),160);
+  }
+  window.showLibraryCatalog=()=>{
+    if(!visible){visible=true;openSource()}
+    else if(lastQuery!==query()){page=0;search()}
   };
-  $('#previousCatalogPage').onclick=()=>{page--;drawCatalog()};
-  $('#nextCatalogPage').onclick=()=>{page++;drawCatalog()};
+  window.hideLibraryCatalog=()=>{
+    if(visible){visible=false;reopen=false;clearResults()}
+  };
+  $('#sourcesButton').onclick=()=>{
+    dialog.showModal();
+    mutate('正在读取…',async()=>{await loadSources();drawCopies()});
+  };
+  $('#closeSources').onclick=()=>dialog.close();
+  picker.onchange=()=>{
+    $('#search').value='';$('#searchLanguage').value='';
+    openSource();
+  };
+  $('#refreshCatalog').onclick=()=>mutate('正在刷新目录…',refresh,'目录已更新');
+  function turnPage(delta){
+    mutate('正在读取…',async()=>{
+      page+=delta;
+      try{await drawCatalog()}catch(error){page-=delta;throw error}
+    });
+  }
+  $('#previousCatalogPage').onclick=()=>turnPage(-1);
+  $('#nextCatalogPage').onclick=()=>turnPage(1);
   $('#addSource').onsubmit=event=>{
     event.preventDefault();
     const form=event.currentTarget;
@@ -218,10 +218,11 @@
     mutate('正在添加来源…',async()=>{
       const result=await api('libraries','POST',input);
       form.reset();
+      clearResults();
+      $('#search').value='';$('#searchLanguage').value='';
       await loadSources(result.id);
-      page=0;
-      await drawCatalog();
-    },'来源已添加，可刷新目录');
+      await refresh();
+    });
   };
   $('#clearCatalog').onclick=()=>mutate('正在清理…',async()=>{
     await api('libraries/catalogs','DELETE');
@@ -230,8 +231,9 @@
   },'已清理目录缓存');
   $('#removeSource').onclick=()=>mutate('正在移除…',async()=>{
     await api(resource(),'DELETE');
+    clearResults();page=0;
+    $('#search').value='';$('#searchLanguage').value='';
     await loadSources();
-    page=0;
     await drawCatalog();
-  },'来源已移除，可在「已下载」管理已有副本');
+  },'来源已移除，已有副本可在私人书架阅读');
 })();

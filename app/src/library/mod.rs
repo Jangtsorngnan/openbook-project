@@ -713,6 +713,10 @@ pub struct CatalogQuery {
     #[serde(default)]
     q: String,
     #[serde(default)]
+    field: String,
+    #[serde(default)]
+    language: String,
+    #[serde(default)]
     page: usize,
 }
 
@@ -731,20 +735,31 @@ pub async fn catalog(
             return Ok(json!({"cached":false,"books":[],"total":0}));
         };
         let query_text = query.q.to_lowercase();
+        let mut languages = BTreeSet::new();
         let found: Vec<_> = catalog
             .books
             .iter()
             .filter(|book| {
-                query_text.split_whitespace().all(|word| {
-                    [
-                        &book.title,
-                        &book.title_original,
-                        &book.author,
-                        &source.name,
-                    ]
-                    .into_iter()
-                    .chain(&book.tags)
-                    .any(|field| field.to_lowercase().contains(word))
+                let mut matches_language = query.language.is_empty();
+                let translations = if book.translation_languages.is_empty() {
+                    book.target_language.as_slice()
+                } else {
+                    &book.translation_languages
+                };
+                for raw in book.source_language.iter().chain(translations) {
+                    if let Some(code) = crate::store::normalize_language(Some(&json!(raw))) {
+                        matches_language |= query.language == code;
+                        languages.insert(code);
+                    }
+                }
+                matches_language && query_text.split_whitespace().all(|word| {
+                    let matches = |key: &str, value: &str| {
+                        (query.field.is_empty() || query.field == "all" || query.field == key)
+                            && value.to_lowercase().contains(word)
+                    };
+                    matches("title", &book.title) || matches("title", &book.title_original)
+                        || matches("author", &book.author) || matches("source", &source.name)
+                        || book.tags.iter().any(|tag| matches("tags", tag))
                 })
             })
             .collect();
@@ -765,14 +780,38 @@ pub async fn catalog(
                 };
                 json!({"id":id,"book_id":book.id,"title":book.title,"author":book.author,
                 "source_language":book.source_language,"translation_languages":translations,
-                "bytes":book.bytes,"downloaded":copy.is_some(),
+                "cover":book.cover_path().is_some(),"bytes":book.bytes,"downloaded":copy.is_some(),
                 "update":copy.is_some_and(|copy| copy.revision != book.locator.sha256),
                 "available":book.bytes <= crate::store::OFFLINE_MAX_BOOK,
                 "revision":book.locator.sha256})
             })
             .collect();
-        Ok(json!({"cached":true,"books":books,"total":found.len(),"page_size":PAGE_SIZE}))
+        Ok(json!({"cached":true,"books":books,"total":found.len(),"page_size":PAGE_SIZE,"languages":languages}))
     })())
+}
+
+pub async fn cover(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath((source_id, book_id)): AxumPath<(String, String)>,
+) -> Response {
+    let result = async {
+        let library = enabled(&state, peer, &headers)?;
+        let source = library.source(&library.registry()?, &source_id)?;
+        let book = library.catalog(&source)?
+            .and_then(|catalog| catalog.books.into_iter().find(|b| b.id == book_id))
+            .filter(|b| b.cover_path().is_some())
+            .ok_or_else(|| ApiError::not_found("无封面"))?;
+        library.http(&source).await?.cover(&book).await
+    }.await;
+    match result {
+        Ok((mime, data)) => ([
+            ("content-type", mime),
+            ("content-security-policy", crate::routes::SANDBOX_SVG_CSP),
+        ], data).into_response(),
+        Err(error) => api_error_response(error),
+    }
 }
 
 pub async fn refresh(

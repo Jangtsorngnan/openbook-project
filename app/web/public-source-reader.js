@@ -48,6 +48,10 @@ const languageTag=v=>typeof v==='string'&&v.length<=64?v.trim():'';
 const languageMap=v=>Object.fromEntries(plain(v)?Object.entries(v).filter(([k,x])=>safePart(k)&&!reserved.has(k)&&languageTag(x)).map(([k,x])=>[k,languageTag(x)]):[]);
 const languageList=v=>Array.isArray(v)?[...new Set(v.map(languageTag).filter(Boolean))]:[];
 const raster={'png':'image/png','jpg':'image/jpeg','jpeg':'image/jpeg','gif':'image/gif','webp':'image/webp'};
+const previewType=path=>{
+  const match=typeof path==='string'&&/^数据\/资源\/封面\.(svg|png|jpe?g|webp)$/.exec(path);
+  return match&&(match[1]==='svg'?'image/svg+xml':raster[match[1]]);
+};
 const reserved=new Set(['原文','参考','资源','术语','__proto__','constructor','prototype']);
 async function openBook(source,b,summary){
   const m=json(await read(here(source.url,b.locator.manifest),MiB,b.locator.sha256)),files=filesFor(m,b);
@@ -125,11 +129,15 @@ export async function openPublicShelf(){
   const books=entries(json(await read(source.url,4*MiB)));
   const details=new Map(), summaries=books.map((b,i)=>{
     const id='p'+source.id+'-'+b.id,langs=languageMap(b.edition_languages);
-    const s={id,title:b.title,author:typeof b.author==='string'?b.author:'',color:i%4,local:false,public:true,cover:false,start:'first',edition:safePart(b.edition)?b.edition:'V1',editions:Object.keys(langs),source_language:languageTag(b.source_language),translation_languages:languageList(b.translation_languages),edition_languages:langs,public_tags:Array.isArray(b.tags)?b.tags.filter(v=>typeof v==='string'):[],public_source:source.name};
+    const s={id,title:b.title,author:typeof b.author==='string'?b.author:'',color:i%4,local:false,public:true,cover:!!previewType(b.cover),start:'first',edition:safePart(b.edition)?b.edition:'V1',editions:Object.keys(langs),source_language:languageTag(b.source_language),translation_languages:languageList(b.translation_languages),edition_languages:langs,public_tags:Array.isArray(b.tags)?b.tags.filter(v=>typeof v==='string'):[],public_source:source.name};
     details.set(id,{b,s});return s;
   });
   let active;
-  return {async request(path){
+  return {async preview(id){
+    const b=details.get(id)?.b,type=previewType(b?.cover);
+    valid(type);
+    return new Blob([await read(here(source.url,b.path+'/'+b.cover),512*1024)],{type});
+  },async request(path){
     if(path==='books')return {books:summaries,admin:false,direct_view:true,library_downloads:false};
     const u=new URL(path,'https://openbook.invalid/'),[,kind,id,section,c]=u.pathname.split('/');
     valid(kind==='book'&&details.has(id)&&(!section||section==='chapter'),'只读模式不支持此操作');

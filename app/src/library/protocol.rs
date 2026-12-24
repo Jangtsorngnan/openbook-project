@@ -142,6 +142,8 @@ pub struct Entry {
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
+    cover: serde_json::Value,
+    #[serde(default)]
     pub source_language: Option<String>,
     #[serde(default)]
     pub target_language: Option<String>,
@@ -149,6 +151,16 @@ pub struct Entry {
     pub translation_languages: Vec<String>,
     pub bytes: u64,
     pub locator: Locator,
+}
+
+impl Entry {
+    // Older directories omit the cover or use a boolean. A bad optional
+    // preview must neither reject the book nor become a free-form URL.
+    pub fn cover_path(&self) -> Option<&str> {
+        let path = self.cover.as_str()?;
+        let ext = path.strip_prefix("数据/资源/封面.")?;
+        crate::store::COVER_EXTS.contains(&ext).then_some(path)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -323,6 +335,13 @@ impl SourceHttp {
 
     pub async fn catalog(&self) -> Result<Vec<u8>, ApiError> {
         self.get(self.catalog.clone(), MAX_CATALOG).await
+    }
+
+    pub async fn cover(&self, book: &Entry) -> Result<(&'static str, Vec<u8>), ApiError> {
+        let path = book.cover_path().ok_or_else(|| ApiError::not_found("无封面"))?;
+        let mime = crate::routes::mime_for_path(std::path::Path::new(path));
+        let data = self.get(self.url(&format!("{}/{path}", book.path)), 512 * 1024).await?;
+        Ok((mime, data))
     }
 
     pub async fn manifest(&self, book: &Entry) -> Result<Manifest, ApiError> {

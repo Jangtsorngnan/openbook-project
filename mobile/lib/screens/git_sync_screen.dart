@@ -1,4 +1,13 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+
+import '../models/book_models.dart';
+import '../widgets/book_cover.dart';
+import '../widgets/shelf_book_card.dart';
+import 'reader_screen.dart';
 
 import '../models/reader_models.dart';
 import '../services/catalog_service.dart';
@@ -28,6 +37,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   late final TextEditingController _branchController;
   late final TextEditingController _tokenController;
   late final TextEditingController _serverUrlController;
+  late final TextEditingController _catalogSearchController;
 
   String _editingRepoId = '';
   bool _obscureToken = true;
@@ -36,6 +46,17 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   bool _catalogBusy = false;
   bool _showSourceSettings = false;
   bool _showArchiveSettings = false;
+  bool _showCatalogMore = false;
+  bool _catalogCached = false;
+  String? _catalogError;
+  String? _installing;
+  String _catalogQuery = '';
+  int _catalogGeneration = 0;
+  GitRepoSource _catalogSource = GitRepoSource.defaultPreset();
+  List<CatalogBook> _catalogBooks = const [];
+  final Map<String, Future<Uint8List?>> _coverFutures = {};
+  final Map<String, bool> _updateStates = {};
+  Future<void> _coverQueue = Future<void>.value();
 
   bool _isFixedOfficial(GitRepoSource repo) =>
       (repo.id == GitRepoSource.defaultRepoId ||
@@ -52,6 +73,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   void initState() {
     super.initState();
     _showSourceSettings = widget.showSourceSettings;
+    _catalogSearchController = TextEditingController();
     final active = _firstCustomRepo;
     _editingRepoId = active?.id ?? '';
     _nameController = TextEditingController(text: active?.name ?? '自定义 Git 书库');
@@ -61,6 +83,12 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     _serverUrlController = TextEditingController(
       text: widget.controller.settings.semanticServerUrl,
     );
+    // The public library opens on the official catalog, not the last form
+    // source. Opening settings alone should not issue any network request.
+    if (!_showSourceSettings)
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _browse(_catalogSource);
+      });
   }
 
   @override
@@ -70,6 +98,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     _branchController.dispose();
     _tokenController.dispose();
     _serverUrlController.dispose();
+    _catalogSearchController.dispose();
     super.dispose();
   }
 
@@ -100,6 +129,9 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       if (!mounted ||
           widget.controller.repos.any((repo) => repo.id == repoId)) {
         return;
+      }
+      if (_catalogSource.id == repoId) {
+        await _browse(GitRepoSource.defaultPreset());
       }
       if (_editingRepoId == repoId) {
         final active = _firstCustomRepo;
@@ -157,6 +189,11 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       return;
     }
     await widget.controller.saveRepo(source);
+    if (!mounted) return;
+    // Editing the selected custom repository invalidates its old directory.
+    if (!_isFixedOfficial(_catalogSource) && _catalogSource.id == source.id) {
+      await _browse(source);
+    }
     _showToast('已保存书库源「${source.name}」');
   }
 
@@ -166,97 +203,338 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       return;
     }
     final controller = widget.controller;
-    setState(() => _catalogBusy = true);
-    try {
-      if (save) {
-        // Validate the directory URL before saving the source.
+    if (save) {
+      try {
         CatalogService.catalogUri(source);
         await controller.saveRepo(source);
         _editingRepoId = source.id;
+      } catch (error) {
+        if (mounted) _showToast(error.toString());
+        return;
       }
+    }
+    if (!mounted) return;
+    final generation = ++_catalogGeneration;
+    final sameSource =
+        _catalogSource.id == source.id &&
+        _catalogSource.url == source.url &&
+        _catalogSource.branch == source.branch &&
+        _catalogSource.name == source.name;
+    setState(() {
+      _catalogSource = source;
+      _catalogBusy = true;
+      _catalogError = null;
+      _coverFutures.clear();
+      _updateStates.clear();
+      if (!sameSource) {
+        _catalogBooks = const [];
+        _catalogCached = false;
+      }
+      if (save) _showSourceSettings = false;
+    });
+    try {
       var cached = false;
       final books = await widget.catalogService.load(
         source,
         cacheDir: controller.storage.catalogCacheDir,
         onCached: () => cached = true,
       );
-      if (!mounted) return;
-      if (books.isEmpty) {
-        _showToast(cached ? '离线目录暂无书籍' : '这个目录暂时没有书');
-        return;
-      }
-      final installed = controller.books.map((book) => book.id).toSet();
-      var visible = books;
-      final choice = await showModalBottomSheet<CatalogBook>(
-        context: context,
-        builder: (sheet) => StatefulBuilder(
-          builder: (context, redraw) => SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  title: Text(cached ? '${source.name} · 离线目录' : source.name),
-                  subtitle: books.length < 8
-                      ? const Text('选择一本下载到本地')
-                      : TextField(
-                          decoration: const InputDecoration(
-                            hintText: '在当前目录查找书名',
-                          ),
-                          onChanged: (text) {
-                            redraw(
-                              () => visible = books
-                                  .where(
-                                    (book) => book.title.toLowerCase().contains(
-                                      text.trim().toLowerCase(),
-                                    ),
-                                  )
-                                  .toList(),
-                            );
-                          },
+      if (!mounted || generation != _catalogGeneration) return;
+      setState(() {
+        _catalogBooks = books;
+        _catalogCached = cached;
+      });
+    } catch (error) {
+      if (!mounted || generation != _catalogGeneration) return;
+      setState(() {
+        _catalogError = error.toString();
+        if (_catalogBooks.isNotEmpty) _catalogCached = true;
+      });
+    } finally {
+      if (mounted && generation == _catalogGeneration)
+        setState(() => _catalogBusy = false);
+    }
+  }
+
+  Future<Uint8List?> _previewFor(CatalogBook book) {
+    if (book.coverUri == null || _catalogCached) return Future.value(null);
+    final key = '${book.localId}:${book.digest}:${book.coverUri}';
+    final existing = _coverFutures[key];
+    if (existing != null) return existing;
+    if (_coverFutures.length >= 40)
+      _coverFutures.remove(_coverFutures.keys.first);
+    final generation = _catalogGeneration;
+    final future = _coverQueue.then<Uint8List?>((_) async {
+      if (!mounted ||
+          generation != _catalogGeneration ||
+          !_coverFutures.containsKey(key))
+        return null;
+      return widget.catalogService.loadCover(book);
+    });
+    _coverFutures[key] = future;
+    _coverQueue = future.then<void>((_) {}, onError: (Object _) {});
+    return future;
+  }
+
+  Future<void> _readCatalogBook(BookSummary book) async {
+    await Navigator.of(context).push(
+      OpenBookTheme.route<void>(
+        einkMode: widget.controller.settings.einkMode,
+        builder: (_) => ReaderScreen(controller: widget.controller, book: book),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _installBook(CatalogBook book) async {
+    if (_installing != null) return;
+    setState(() => _installing = book.localId);
+    try {
+      await widget.catalogService.install(
+        book,
+        booksDir: widget.controller.storage.booksDir,
+      );
+      await widget.controller.reloadBooks();
+      if (mounted) _showToast('《${book.title}》已可离线阅读');
+    } catch (error) {
+      if (mounted) _showToast(error.toString());
+    } finally {
+      if (mounted)
+        setState(() {
+          _installing = null;
+          _updateStates.clear();
+        });
+    }
+  }
+
+  void _toggleSourceSettings() {
+    setState(() => _showSourceSettings = !_showSourceSettings);
+    if (!_showSourceSettings && _catalogBooks.isEmpty && !_catalogBusy) {
+      _browse(_catalogSource);
+    }
+  }
+
+  Widget _buildCatalogShelf(
+    AppController ctrl,
+    OpenBookPalette palette,
+    bool eink,
+    List<GitRepoSource> sources,
+  ) {
+    // Do not use a repository's user-controlled ID as a dropdown key:
+    // an old customized preset may legitimately retain the official ID.
+    final choices = <String, GitRepoSource>{
+      'official': GitRepoSource.defaultPreset(),
+      for (var i = 0; i < sources.length; i++) 'custom-$i': sources[i],
+    };
+    final selected = _isFixedOfficial(_catalogSource)
+        ? 'official'
+        : (choices.entries
+                  .where(
+                    (entry) =>
+                        entry.key != 'official' &&
+                        entry.value.id == _catalogSource.id &&
+                        entry.value.url == _catalogSource.url &&
+                        entry.value.branch == _catalogSource.branch,
+                  )
+                  .firstOrNull
+                  ?.key ??
+              'official');
+    final query = _catalogQuery.trim().toLowerCase();
+    final visible = _catalogBooks
+        .where(
+          (book) =>
+              query.isEmpty ||
+              [
+                book.title,
+                book.author,
+                book.languages,
+              ].any((value) => value.toLowerCase().contains(query)),
+        )
+        .toList();
+    final interactionLocked = ctrl.isSyncing || _installing != null;
+    final busy = _catalogBusy || interactionLocked;
+    final installedById = {
+      for (final book in ctrl.books.where((book) => book.catalogSource != null))
+        book.id: book,
+    };
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: DropdownButton<String>(
+                  key: const Key('public_source_picker'),
+                  isExpanded: true,
+                  isDense: true,
+                  value: selected,
+                  items: [
+                    for (final choice in choices.entries)
+                      DropdownMenuItem(
+                        value: choice.key,
+                        child: Text(
+                          choice.value.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
+                      ),
+                  ],
+                  onChanged: interactionLocked
+                      ? null
+                      : (id) {
+                          final source = choices[id];
+                          if (source != null) _browse(source);
+                        },
                 ),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: visible.length,
-                    itemBuilder: (ctx, i) {
-                      final book = visible[i];
-                      return ListTile(
-                        title: Text(book.title),
-                        subtitle: book.languages.isEmpty
-                            ? null
-                            : Text(book.languages),
-                        trailing: Icon(
-                          installed.contains(book.localId)
-                              ? Icons.refresh
-                              : Icons.download_outlined,
-                        ),
-                        onTap: () => Navigator.pop(sheet, book),
-                      );
-                    },
+              ),
+              if (_catalogCached)
+                const Padding(
+                  padding: EdgeInsets.only(left: 8),
+                  child: Text('离线目录'),
+                ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('public_shelf_search'),
+                  controller: _catalogSearchController,
+                  onChanged: (value) => setState(() => _catalogQuery = value),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    hintText: '搜书',
+                    prefixIcon: Icon(Icons.search, size: 18),
                   ),
+                ),
+              ),
+              IconButton(
+                key: const Key('public_shelf_more'),
+                tooltip: '更多',
+                onPressed: () =>
+                    setState(() => _showCatalogMore = !_showCatalogMore),
+                icon: Icon(
+                  _showCatalogMore
+                      ? Icons.expand_less
+                      : Icons.filter_alt_outlined,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_showCatalogMore)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                ShelfDisplayChoices(
+                  listMode: ctrl.settings.shelfListMode,
+                  onChanged: (value) => ctrl.updateSettings(
+                    ctrl.settings.copyWith(shelfListMode: value),
+                  ),
+                ),
+                TextButton.icon(
+                  key: const Key('sync_now_button'),
+                  onPressed: busy ? null : () => _browse(_catalogSource),
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('刷新目录'),
+                ),
+                TextButton.icon(
+                  key: const Key('source_settings_toggle'),
+                  onPressed: interactionLocked ? null : _toggleSourceSettings,
+                  icon: const Icon(Icons.tune, size: 16),
+                  label: const Text('管理来源'),
                 ),
               ],
             ),
           ),
+        if (_catalogBusy) const LinearProgressIndicator(),
+        if (_catalogError != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Text(
+              _catalogBooks.isEmpty ? '目录暂不可用，请稍后刷新' : '刷新失败，保留上次目录',
+              style: TextStyle(color: palette.inkSecondary),
+            ),
+          ),
+        Expanded(
+          child: visible.isEmpty
+              ? Center(
+                  child: _catalogBusy
+                      ? const Text('正在读取目录…')
+                      : Text(
+                          _catalogError != null
+                              ? '目录加载失败'
+                              : query.isEmpty
+                              ? '目录暂无图书'
+                              : '没有符合条件的图书',
+                        ),
+                )
+              : ShelfBookLayout(
+                  count: visible.length,
+                  listMode: ctrl.settings.shelfListMode,
+                  itemBuilder: (context, index) {
+                    final book = visible[index],
+                        installed = installedById[book.localId];
+                    final summary = book.shelfSummary(
+                      coverPath: installed?.coverPath,
+                    );
+                    final update =
+                        installed != null &&
+                        !_catalogCached &&
+                        _updateStates.putIfAbsent(
+                          '${book.localId}:${book.digest}:${installed.dirPath}',
+                          () => CatalogService.needsUpdate(
+                            Directory(installed.dirPath),
+                            book,
+                          ),
+                        );
+                    final fetching = _installing == book.localId;
+                    final VoidCallback? action = fetching
+                        ? null
+                        : installed != null
+                        ? () => _readCatalogBook(installed)
+                        : busy || _catalogCached
+                        ? null
+                        : () => _installBook(book);
+                    return ShelfBookCard(
+                      book: summary,
+                      einkMode: eink,
+                      listMode: ctrl.settings.shelfListMode,
+                      onOpen: action,
+                      cover:
+                          installed?.coverPath != null ||
+                              eink ||
+                              _catalogCached ||
+                              book.coverUri == null
+                          ? null
+                          : _CatalogPreview(
+                              key: ValueKey('${book.localId}:${book.digest}'),
+                              book: book,
+                              future: _previewFor(book),
+                              summary: summary,
+                            ),
+                      actionLabel: fetching
+                          ? '正在获取…'
+                          : installed == null
+                          ? '获取'
+                          : '阅读',
+                      onAction: action,
+                      onUpdate: update && !busy
+                          ? () => _installBook(book)
+                          : null,
+                    );
+                  },
+                ),
         ),
-      );
-      if (choice == null || !mounted) return;
-      if (cached && installed.contains(choice.localId)) {
-        _showToast('已下载，可返回私人书架阅读');
-        return;
-      }
-      await widget.catalogService.install(
-        choice,
-        booksDir: controller.storage.booksDir,
-      );
-      await controller.reloadBooks();
-      if (mounted) _showToast('《${choice.title}》已可离线阅读');
-    } catch (e) {
-      if (mounted) _showToast(e.toString());
-    } finally {
-      if (mounted) setState(() => _catalogBusy = false);
-    }
+      ],
+    );
   }
 
   Future<void> _syncNow() async {
@@ -266,6 +544,9 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       return;
     }
     await widget.controller.saveRepo(source);
+    if (!_isFixedOfficial(_catalogSource) && _catalogSource.id == source.id) {
+      await _browse(source);
+    }
     final result = await widget.controller.syncRepository(source);
     if (!mounted) return;
     if (result != null) {
@@ -328,311 +609,401 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
         final progress = ctrl.syncProgress;
         final lastResult = ctrl.lastSyncResult;
 
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('公共书库'),
-            bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(1),
-              child: Container(height: 1, color: palette.border),
+        return PopScope<void>(
+          canPop: _installing == null,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _installing != null) _showToast('正在安全保存书籍，请稍候');
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              leading: _showSourceSettings
+                  ? IconButton(
+                      key: const Key('source_settings_toggle'),
+                      tooltip: '返回公共书架',
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: _toggleSourceSettings,
+                    )
+                  : null,
+              title: Text(_showSourceSettings ? '书库来源' : '公共书库'),
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(1),
+                child: Container(height: 1, color: palette.border),
+              ),
             ),
-          ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
-            children: <Widget>[
-              _SectionCard(
-                einkMode: eink,
-                title: GitRepoSource.defaultRepoName,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text('GitHub · 按需下载到私人书架'),
-                    const SizedBox(height: 10),
-                    FilledButton.icon(
-                      key: const Key('sync_now_button'),
-                      onPressed: ctrl.isSyncing || _catalogBusy
-                          ? null
-                          : () => _browse(GitRepoSource.defaultPreset()),
-                      icon: const Icon(Icons.menu_book_outlined, size: 18),
-                      label: Text(_catalogBusy ? '正在读取…' : '浏览书库目录'),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextButton.icon(
-                key: const Key('source_settings_toggle'),
-                onPressed: ctrl.isSyncing || _catalogBusy
-                    ? null
-                    : () => setState(
-                        () => _showSourceSettings = !_showSourceSettings,
-                      ),
-                icon: Icon(
-                  _showSourceSettings ? Icons.expand_less : Icons.expand_more,
-                ),
-                label: const Text('其他书库与服务'),
-              ),
-              if (_showSourceSettings) ...<Widget>[
-                _SectionCard(
-                  einkMode: eink,
-                  title: '自定义来源',
-                  trailing: TextButton.icon(
-                    onPressed: _prepareNewRepo,
-                    icon: const Icon(Icons.add, size: 17),
-                    label: const Text('新增书库源'),
-                  ),
-                  child: Column(
-                    children: sources.isEmpty
-                        ? const [Text('暂无自定义来源')]
-                        : sources.map((repo) {
-                            final selected = repo.id == _editingRepoId;
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Material(
-                                color: selected && !eink
-                                    ? palette.surfaceMuted
-                                    : palette.surface,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: eink
-                                      ? BorderRadius.zero
-                                      : BorderRadius.circular(8),
-                                  side: BorderSide(
-                                    color: selected
-                                        ? palette.accent
-                                        : palette.border,
-                                    width: selected ? 1.6 : 1,
-                                  ),
-                                ),
-                                child: ListTile(
-                                  dense: true,
-                                  onTap: () => _loadRepoIntoForm(repo),
-                                  title: Row(
-                                    children: <Widget>[
-                                      Expanded(
-                                        child: Text(
-                                          repo.name,
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w700,
-                                            color: palette.ink,
-                                          ),
-                                        ),
-                                      ),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 1.5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          border: Border.all(
-                                            color: palette.border,
-                                          ),
+            body: !_showSourceSettings
+                ? _buildCatalogShelf(ctrl, palette, eink, sources)
+                : ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+                    children: <Widget>[
+                      if (_showSourceSettings) ...<Widget>[
+                        _SectionCard(
+                          einkMode: eink,
+                          title: '自定义来源',
+                          trailing: TextButton.icon(
+                            onPressed: _prepareNewRepo,
+                            icon: const Icon(Icons.add, size: 17),
+                            label: const Text('新增书库源'),
+                          ),
+                          child: Column(
+                            children: sources.isEmpty
+                                ? const [Text('暂无自定义来源')]
+                                : sources.map((repo) {
+                                    final selected = repo.id == _editingRepoId;
+                                    return Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: Material(
+                                        color: selected && !eink
+                                            ? palette.surfaceMuted
+                                            : palette.surface,
+                                        shape: RoundedRectangleBorder(
                                           borderRadius: eink
                                               ? BorderRadius.zero
-                                              : BorderRadius.circular(4),
+                                              : BorderRadius.circular(8),
+                                          side: BorderSide(
+                                            color: selected
+                                                ? palette.accent
+                                                : palette.border,
+                                            width: selected ? 1.6 : 1,
+                                          ),
                                         ),
-                                        child: Text(
-                                          repo.branch,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w600,
-                                            color: palette.ink,
+                                        child: ListTile(
+                                          dense: true,
+                                          onTap: () => _loadRepoIntoForm(repo),
+                                          title: Row(
+                                            children: <Widget>[
+                                              Expanded(
+                                                child: Text(
+                                                  repo.name,
+                                                  style: TextStyle(
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: palette.ink,
+                                                  ),
+                                                ),
+                                              ),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 1.5,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  border: Border.all(
+                                                    color: palette.border,
+                                                  ),
+                                                  borderRadius: eink
+                                                      ? BorderRadius.zero
+                                                      : BorderRadius.circular(
+                                                          4,
+                                                        ),
+                                                ),
+                                                child: Text(
+                                                  repo.branch,
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: palette.ink,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          subtitle: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: <Widget>[
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                repo.url,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: palette.inkSecondary,
+                                                ),
+                                              ),
+                                              if (repo.lastSyncedAt != null)
+                                                Text(
+                                                  '上次同步：${_formatTime(repo.lastSyncedAt!)} · ${repo.lastBookCount} 本',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: palette.inkSecondary,
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                          trailing: IconButton(
+                                            key: Key('delete_repo_${repo.id}'),
+                                            tooltip: '删除书库源（不删除书籍）',
+                                            icon: Icon(
+                                              Icons.delete_outline,
+                                              size: 18,
+                                              color: palette.inkSecondary,
+                                            ),
+                                            onPressed: ctrl.isSyncing
+                                                ? null
+                                                : () =>
+                                                      _deleteSavedRepo(repo.id),
                                           ),
                                         ),
                                       ),
-                                    ],
+                                    );
+                                  }).toList(),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        _SectionCard(
+                          einkMode: eink,
+                          title: '来源设置',
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              TextField(
+                                controller: _nameController,
+                                decoration: const InputDecoration(
+                                  labelText: '书库名称',
+                                  hintText: '例如：我的社区书库',
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              TextField(
+                                key: const Key('git_repo_url_input'),
+                                controller: _urlController,
+                                onChanged: (_) => setState(() {}),
+                                decoration: const InputDecoration(
+                                  labelText: 'GitHub / Gitee / HTTPS 目录（或 ZIP）',
+                                  hintText: GitRepoSource.defaultRepoUrl,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    flex: 2,
+                                    child: TextField(
+                                      key: const Key('git_branch_input'),
+                                      controller: _branchController,
+                                      onChanged: (_) => setState(() {}),
+                                      decoration: const InputDecoration(
+                                        labelText: '分支',
+                                        hintText: 'main',
+                                      ),
+                                    ),
                                   ),
-                                  subtitle: Column(
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    flex: 3,
+                                    child: TextField(
+                                      controller: _tokenController,
+                                      obscureText: _obscureToken,
+                                      decoration: InputDecoration(
+                                        labelText: 'ZIP Token（可选）',
+                                        suffixIcon: IconButton(
+                                          icon: Icon(
+                                            _obscureToken
+                                                ? Icons.visibility_outlined
+                                                : Icons.visibility_off_outlined,
+                                            size: 18,
+                                          ),
+                                          onPressed: () => setState(
+                                            () =>
+                                                _obscureToken = !_obscureToken,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              if (_showArchiveSettings)
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(9),
+                                  decoration: BoxDecoration(
+                                    color: eink
+                                        ? Colors.white
+                                        : palette.surfaceMuted,
+                                    border: Border.all(color: palette.border),
+                                    borderRadius: eink
+                                        ? BorderRadius.zero
+                                        : BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    '归档解析：${_previewArchiveUrl()}',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      height: 1.4,
+                                      color: palette.inkSecondary,
+                                    ),
+                                  ),
+                                ),
+                              const SizedBox(height: 12),
+                              Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed: ctrl.isSyncing
+                                          ? null
+                                          : _saveCurrentRepo,
+                                      child: const Text('保存配置'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    flex: 2,
+                                    child: FilledButton.icon(
+                                      key: const Key('custom_browse_button'),
+                                      onPressed: ctrl.isSyncing || _catalogBusy
+                                          ? null
+                                          : () => _browse(
+                                              _buildSourceFromForm(),
+                                              save: true,
+                                            ),
+                                      icon: const Icon(Icons.sync, size: 18),
+                                      label: Text(
+                                        _catalogBusy ? '正在读取…' : '浏览自定义目录',
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (progress.stage != SyncStage.idle) ...<Widget>[
+                                const SizedBox(height: 12),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    border: Border.all(color: palette.border),
+                                    borderRadius: eink
+                                        ? BorderRadius.zero
+                                        : BorderRadius.circular(8),
+                                  ),
+                                  child: Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: <Widget>[
-                                      const SizedBox(height: 2),
                                       Text(
-                                        repo.url,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                                        progress.message,
                                         style: TextStyle(
-                                          fontSize: 12,
-                                          color: palette.inkSecondary,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: palette.ink,
                                         ),
                                       ),
-                                      if (repo.lastSyncedAt != null)
+                                      if (ctrl.isSyncing) ...<Widget>[
+                                        const SizedBox(height: 8),
+                                        LinearProgressIndicator(
+                                          value: progress.fraction,
+                                          color: palette.accent,
+                                          backgroundColor: palette.surfaceMuted,
+                                        ),
+                                      ],
+                                      if (lastResult != null &&
+                                          progress.stage ==
+                                              SyncStage.done) ...<Widget>[
+                                        const SizedBox(height: 6),
                                         Text(
-                                          '上次同步：${_formatTime(repo.lastSyncedAt!)} · ${repo.lastBookCount} 本',
+                                          '书库共 ${lastResult.totalBooksInArchive} 本有效书籍（保留已有阅读进度）',
                                           style: TextStyle(
-                                            fontSize: 11,
+                                            fontSize: 12,
                                             color: palette.inkSecondary,
                                           ),
                                         ),
+                                      ],
                                     ],
                                   ),
-                                  trailing: IconButton(
-                                    key: Key('delete_repo_${repo.id}'),
-                                    tooltip: '删除书库源（不删除书籍）',
-                                    icon: Icon(
-                                      Icons.delete_outline,
-                                      size: 18,
-                                      color: palette.inkSecondary,
-                                    ),
-                                    onPressed: ctrl.isSyncing
+                                ),
+                              ],
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton(
+                                  onPressed: ctrl.isSyncing || _catalogBusy
+                                      ? null
+                                      : () => setState(
+                                          () => _showArchiveSettings =
+                                              !_showArchiveSettings,
+                                        ),
+                                  child: Text(
+                                    _showArchiveSettings
+                                        ? '隐藏旧版 ZIP 选项'
+                                        : '旧版 ZIP 选项',
+                                  ),
+                                ),
+                              ),
+                              if (_showArchiveSettings)
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton(
+                                    onPressed: ctrl.isSyncing || _catalogBusy
                                         ? null
-                                        : () => _deleteSavedRepo(repo.id),
+                                        : _syncNow,
+                                    child: const Text('旧版书库：整仓 ZIP 同步'),
                                   ),
                                 ),
-                              ),
-                            );
-                          }).toList(),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                _SectionCard(
-                  einkMode: eink,
-                  title: '来源设置',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      TextField(
-                        controller: _nameController,
-                        decoration: const InputDecoration(
-                          labelText: '书库名称',
-                          hintText: '例如：我的社区书库',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        key: const Key('git_repo_url_input'),
-                        controller: _urlController,
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(
-                          labelText: 'GitHub / Gitee / HTTPS 目录（或 ZIP）',
-                          hintText: GitRepoSource.defaultRepoUrl,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: <Widget>[
-                          Expanded(
-                            flex: 2,
-                            child: TextField(
-                              key: const Key('git_branch_input'),
-                              controller: _branchController,
-                              onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
-                                labelText: '分支',
-                                hintText: 'main',
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            flex: 3,
-                            child: TextField(
-                              controller: _tokenController,
-                              obscureText: _obscureToken,
-                              decoration: InputDecoration(
-                                labelText: 'ZIP Token（可选）',
-                                suffixIcon: IconButton(
-                                  icon: Icon(
-                                    _obscureToken
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                    size: 18,
-                                  ),
-                                  onPressed: () => setState(
-                                    () => _obscureToken = !_obscureToken,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      if (_showArchiveSettings)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(9),
-                          decoration: BoxDecoration(
-                            color: eink ? Colors.white : palette.surfaceMuted,
-                            border: Border.all(color: palette.border),
-                            borderRadius: eink
-                                ? BorderRadius.zero
-                                : BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            '归档解析：${_previewArchiveUrl()}',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              height: 1.4,
-                              color: palette.inkSecondary,
-                            ),
+                            ],
                           ),
                         ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: OutlinedButton(
-                              onPressed: ctrl.isSyncing
-                                  ? null
-                                  : _saveCurrentRepo,
-                              child: const Text('保存配置'),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            flex: 2,
-                            child: FilledButton.icon(
-                              key: const Key('custom_browse_button'),
-                              onPressed: ctrl.isSyncing || _catalogBusy
-                                  ? null
-                                  : () => _browse(
-                                      _buildSourceFromForm(),
-                                      save: true,
-                                    ),
-                              icon: const Icon(Icons.sync, size: 18),
-                              label: Text(_catalogBusy ? '正在读取…' : '浏览自定义目录'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (progress.stage != SyncStage.idle) ...<Widget>[
-                        const SizedBox(height: 12),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            border: Border.all(color: palette.border),
-                            borderRadius: eink
-                                ? BorderRadius.zero
-                                : BorderRadius.circular(8),
-                          ),
+                        const SizedBox(height: 14),
+                        _SectionCard(
+                          einkMode: eink,
+                          title: '远程语义向量检索服务（可选）',
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
                               Text(
-                                progress.message,
+                                '本地离线精确搜索（书名 / 作者 / ISBN / 正文）默认零网络可用。如需跨书概念语义检索，可填入局域网或云端 OpenBook Rust 服务地址。',
                                 style: TextStyle(
                                   fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: palette.ink,
+                                  height: 1.45,
+                                  color: palette.inkSecondary,
                                 ),
                               ),
-                              if (ctrl.isSyncing) ...<Widget>[
-                                const SizedBox(height: 8),
-                                LinearProgressIndicator(
-                                  value: progress.fraction,
-                                  color: palette.accent,
-                                  backgroundColor: palette.surfaceMuted,
+                              const SizedBox(height: 10),
+                              TextField(
+                                key: const Key('semantic_server_input'),
+                                controller: _serverUrlController,
+                                decoration: const InputDecoration(
+                                  labelText: 'OpenBook 服务器地址',
+                                  hintText: '例如：http://192.168.1.10:8787',
                                 ),
-                              ],
-                              if (lastResult != null &&
-                                  progress.stage == SyncStage.done) ...<Widget>[
-                                const SizedBox(height: 6),
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      key: const Key(
+                                        'test_semantic_server_button',
+                                      ),
+                                      onPressed: _testingServer
+                                          ? null
+                                          : _testSemanticServer,
+                                      child: Text(
+                                        _testingServer ? '测试中…' : '测试连接',
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: FilledButton(
+                                      key: const Key(
+                                        'save_semantic_server_button',
+                                      ),
+                                      onPressed: _saveSemanticServer,
+                                      child: const Text('保存地址'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (_serverTestResult != null) ...<Widget>[
+                                const SizedBox(height: 8),
                                 Text(
-                                  '书库共 ${lastResult.totalBooksInArchive} 本有效书籍（保留已有阅读进度）',
+                                  _serverTestResult!,
                                   style: TextStyle(
                                     fontSize: 12,
-                                    color: palette.inkSecondary,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.ink,
                                   ),
                                 ),
                               ],
@@ -640,95 +1011,8 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                           ),
                         ),
                       ],
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton(
-                          onPressed: ctrl.isSyncing || _catalogBusy
-                              ? null
-                              : () => setState(
-                                  () => _showArchiveSettings =
-                                      !_showArchiveSettings,
-                                ),
-                          child: Text(
-                            _showArchiveSettings ? '隐藏旧版 ZIP 选项' : '旧版 ZIP 选项',
-                          ),
-                        ),
-                      ),
-                      if (_showArchiveSettings)
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton(
-                            onPressed: ctrl.isSyncing || _catalogBusy
-                                ? null
-                                : _syncNow,
-                            child: const Text('旧版书库：整仓 ZIP 同步'),
-                          ),
-                        ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 14),
-                _SectionCard(
-                  einkMode: eink,
-                  title: '远程语义向量检索服务（可选）',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        '本地离线精确搜索（书名 / 作者 / ISBN / 正文）默认零网络可用。如需跨书概念语义检索，可填入局域网或云端 OpenBook Rust 服务地址。',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.45,
-                          color: palette.inkSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        key: const Key('semantic_server_input'),
-                        controller: _serverUrlController,
-                        decoration: const InputDecoration(
-                          labelText: 'OpenBook 服务器地址',
-                          hintText: '例如：http://192.168.1.10:8787',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: OutlinedButton(
-                              key: const Key('test_semantic_server_button'),
-                              onPressed: _testingServer
-                                  ? null
-                                  : _testSemanticServer,
-                              child: Text(_testingServer ? '测试中…' : '测试连接'),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: FilledButton(
-                              key: const Key('save_semantic_server_button'),
-                              onPressed: _saveSemanticServer,
-                              child: const Text('保存地址'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (_serverTestResult != null) ...<Widget>[
-                        const SizedBox(height: 8),
-                        Text(
-                          _serverTestResult!,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: palette.ink,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ],
           ),
         );
       },
@@ -740,6 +1024,48 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     String pad(int n) => n.toString().padLeft(2, '0');
     return '${local.year}-${pad(local.month)}-${pad(local.day)} '
         '${pad(local.hour)}:${pad(local.minute)}';
+  }
+}
+
+class _CatalogPreview extends StatelessWidget {
+  const _CatalogPreview({
+    super.key,
+    required this.book,
+    required this.future,
+    required this.summary,
+  });
+  final CatalogBook book;
+  final Future<Uint8List?> future;
+  final BookSummary summary;
+  @override
+  Widget build(BuildContext context) {
+    Widget fallback() => BookCoverWidget(book: summary, einkMode: false);
+    return FutureBuilder<Uint8List?>(
+      future: future,
+      builder: (context, snapshot) {
+        final bytes = snapshot.data;
+        if (bytes == null) return fallback();
+        return AspectRatio(
+          aspectRatio: 8 / 11,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: book.coverUri!.path.toLowerCase().endsWith('.svg')
+                ? SvgPicture.memory(
+                    bytes,
+                    fit: BoxFit.cover,
+                    placeholderBuilder: (_) => fallback(),
+                    errorBuilder: (_, __, ___) => fallback(),
+                  )
+                : Image.memory(
+                    bytes,
+                    fit: BoxFit.cover,
+                    cacheWidth: 400,
+                    errorBuilder: (_, __, ___) => fallback(),
+                  ),
+          ),
+        );
+      },
+    );
   }
 }
 

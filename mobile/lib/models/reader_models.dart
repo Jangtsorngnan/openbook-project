@@ -82,6 +82,7 @@ class AppSettings {
     this.volumeKeysEnabled = false,
     this.einkFullRefreshEvery = 0,
     this.semanticServerUrl = '',
+    this.shelfListMode = false,
   });
 
   final double fontSize;
@@ -95,6 +96,7 @@ class AppSettings {
   final bool volumeKeysEnabled;
   final int einkFullRefreshEvery;
   final String semanticServerUrl;
+  final bool shelfListMode;
 
   bool get hasSemanticServer => semanticServerUrl.trim().isNotEmpty;
 
@@ -110,6 +112,7 @@ class AppSettings {
     bool? volumeKeysEnabled,
     int? einkFullRefreshEvery,
     String? semanticServerUrl,
+    bool? shelfListMode,
   }) {
     return AppSettings(
       fontSize: fontSize ?? this.fontSize,
@@ -123,6 +126,7 @@ class AppSettings {
       volumeKeysEnabled: volumeKeysEnabled ?? this.volumeKeysEnabled,
       einkFullRefreshEvery: einkFullRefreshEvery ?? this.einkFullRefreshEvery,
       semanticServerUrl: semanticServerUrl ?? this.semanticServerUrl,
+      shelfListMode: shelfListMode ?? this.shelfListMode,
     );
   }
 
@@ -138,6 +142,7 @@ class AppSettings {
     'volumeKeysEnabled': volumeKeysEnabled,
     'einkFullRefreshEvery': einkFullRefreshEvery,
     'semanticServerUrl': semanticServerUrl,
+    'shelfListMode': shelfListMode,
   };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -165,6 +170,7 @@ class AppSettings {
       einkFullRefreshEvery:
           (json['einkFullRefreshEvery'] as num?)?.toInt() ?? 0,
       semanticServerUrl: (json['semanticServerUrl'] ?? '').toString().trim(),
+      shelfListMode: json['shelfListMode'] == true,
     );
   }
 }

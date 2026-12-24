@@ -13,6 +13,8 @@
 <p align="center"><img src="docs/screenshots/bookshelf.png" width="80%" alt="真实公版书架，封面、书名、作者与原译语言"></p>
 <details>
 <summary>更多展示</summary>
+<p align="center"><img src="docs/screenshots/public-390.png" width="29%" alt="手机网页公共书架"><img src="docs/screenshots/private-390.png" width="29%" alt="手机网页私人书架"><img src="docs/screenshots/list-390.png" width="29%" alt="手机网页列表视图"></p>
+<p align="center">公共书架找书 · 私人书架续读 · 列表浏览</p>
 <p align="center"><img src="docs/screenshots/workbench.png" width="80%" alt="划选译文词句，右侧近似定位对应原文"></p>
 <p align="center">选中文字，定位原文。</p>
 <p align="center"><img src="docs/screenshots/mobile-reading.png" width="32%" alt="手机网页端纯读模式"><img src="docs/screenshots/word-cover.png" width="32%" alt="真实公版书《克苏鲁的呼唤》的 Word 扉页"></p>
@@ -22,7 +24,7 @@
 ## 开始使用
 
 1. **下载程序**：Windows 从 Actions 下载最新构建（需登录 GitHub），解压双击「启动.bat」。[安装说明](app/RELEASE.md)
-2. **找书（可选）**：程序内置示例书。桌面在「公共」书架、手机在「公共书库」浏览 GitHub 公版目录，也可添加其他书库；下载的书进入私人书架。[部署与书库选择](app/README.md)
+2. **找书（可选）**：程序内置示例书。桌面打开「公共」，App 打开「公共书库」。点「获取」保存到私人书架，之后可离线读。搜索旁的「更多」或「高级搜索」可切换封面与列表。[部署与书库选择](app/README.md)
 3. **制作译本（可选）**：让自己的 Agent 读取本项目 [Skill](Skill/SKILL.md)，即可按统一格式整理、翻译和校订书籍。
 
 ## 书库如何运作
@@ -31,7 +33,7 @@
 
 [公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [进度](TODO.md)
 
-当前开发版：0.2.1-dev.9 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
+当前开发版：0.2.1-dev.10 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
 
 项目许可：[MITNC-1.0](LICENSE)。
 
