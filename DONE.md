@@ -4,7 +4,7 @@
 
 - 本机 Web 公共书架默认打开 GitHub 公版目录，先取目录、按需下载单书；下载进入私人书架，自有书、来源隔离的下载副本、站内上架仍分开。保留已下载副本管理、来源缓存清理、收藏与进度；默认公版来源不再可移除，其他来源可手动添加或取消。GitHub/Gitee 主仓链接和独立 HTTPS 目录复用相同目录/清单协议。
 - App 私人书架与固定公共入口分离，其他书库与服务收进折叠区；按来源保存已验证目录，网络或校验失败可显示此前缓存，已有本地副本仍可读。已有私人配置和凭据仍独立保留，不自动上传或替换官方来源、私人书稿。程序与书库更新分开。
-- 集成 Node 17 项、Git 投稿回归 6 项通过；Dart 3.14.4 独立地址解析复验 11 项共享 URL fixture，通过 diff check 与两份 CI YAML 校验。Rust、完整 Flutter 分析/测试、Android/iOS 构建及真实 Chromium 三个书架/阅读 fixture 待 CI；云端完整 Flutter 依赖与浏览器二进制未就绪。真实设备、实际 Gitee 镜像及回退、原生本地导入另验，未修改真实书库。
+- 集成 Node 17 项、Git 投稿回归 6 项通过；Dart 3.14.4 独立地址解析复验 11 项共享 URL fixture，通过 diff check 与两份 CI YAML 校验。Rust 三平台、Flutter 分析/测试、Android APK、iOS 无签名归档六项 CI 全部通过；Linux x64 真实 Chromium 公共直读、公私/站内书架、搜索及收藏回归（320/390/1440）通过。[PR #18](https://github.com/Jangtsorngnan/openbook-project/pull/18) 已合入。真实设备、实际 Gitee 镜像及回退、原生本地导入另验，未修改真实书库。
 
 ## 0.2.1-dev.6 · 可选书目与译本说明
 
