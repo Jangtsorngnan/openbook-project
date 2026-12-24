@@ -116,7 +116,7 @@ class Fixture:
     def reply(self,path,query,method,payload):
         self.api_log.append((method,path))
         if path=="/api/books":
-            return 200,{"admin":False,"direct_view":True,"library_downloads":True,
+            return 200,{"admin":False,"direct_view":True,"library_downloads":True,"personal_local":True,
                         "books":[self.local,*self.downloaded.values()]}
         if path=="/api/public-sources":
             return 200,[{k:v for k,v in s.items() if k not in {"cached","removable"}} for s in REGISTRY]
@@ -282,6 +282,10 @@ def local_shelf(browser,width,screenshots):
         expect(public).to_have_attribute("aria-pressed","true")
         public_card=card(page,SHARED)
         ratio=cover_geometry(expect,public_card)
+        # An ordinary DOMContentLoaded event is not an explicit direct-source
+        # fallback. Healthy local deployments must use their native registry.
+        assert ("GET","/api/libraries") in fixture.api_log, fixture.api_log
+        assert not any(p=="/api/public-sources" for _,p in fixture.api_log), fixture.api_log
         expect(card(page,LOCAL_TITLE)).to_have_count(0)
         assert not any("/原文/" in p or "/V1/" in p or "/JA/" in p or p.endswith("manifest.json") for _,p in fixture.remote_log)
         assert not any(p.startswith("/api/book/") and not p.endswith("/cover") for _,p in fixture.api_log)

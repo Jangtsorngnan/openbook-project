@@ -359,13 +359,12 @@ function drawShelf(){
   $('#empty').hidden=catalogView||!!grid.childElementCount;
 }
 
-async function route(forceDirect=false){
+async function route(){
   const current=++ticket, requestedHash=location.hash;
   let redirecting=false;
   if(renderedHash!==null&&requestedHash!==renderedHash&&!$('#reader').hidden)Reader.setTransition(true);
   try{
     const state=await getState();
-    if(forceDirect&&state.library_downloads){browserMode=true;const reader=await readerApi();const direct=await reader.request('books');state.books.push(...direct.books.map(b=>({...b,browser:true})));}
     if(current!==ticket)return;
     admin=!!state.admin;library=state.books;
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}shelfOffline=state.offline===true;
@@ -422,7 +421,7 @@ async function route(forceDirect=false){
         $('#account').hidden=true;
         $('#shelfName').textContent='公共书架';
         $('#empty').hidden=false;$('#empty').textContent='目录暂不可用，请重试或切换来源。';
-        const retry=el('button','重试');retry.onclick=route;$('#empty').append(retry);
+        const retry=el('button','重试');retry.onclick=()=>route();$('#empty').append(retry);
       }
     }
   }
@@ -472,4 +471,4 @@ $('#einkScrollToggle')?.addEventListener('click',toggleEinkPagination);
 window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());route()};
 
 applyEinkMode();
-window.addEventListener('DOMContentLoaded',route,{once:true});
+window.addEventListener('DOMContentLoaded',()=>route(),{once:true});
