@@ -4,7 +4,7 @@
 
 - 复用现有标准书稿及单书清单，`pack_book.py` 将原文和全部实有译本、图片及必要书内资料打包为私人 ZIP；保持原始 JSON 字节、版本继承和独立快照，不打包应用账号、个人侧车草稿、阅读记录、工作批次或原始扫描件。不改原书、不上传，不将私人 ZIP 当作公共投稿。
 - `unpack_book.py` 校验 ZIP、文件白名单、路径、书目、大小和 SHA-256，再在已有私人书库新增副本，拒绝覆盖及 ID 冲突。App 已兼容旧普通 ZIP，有 manifest 时追加完整校验，拒绝损坏或重复 ID；不依赖官网或 Git 在线。公开单版发布依赖同语旧版时默认拒绝漏段，可显式 `--materialize` 生成独立公开快照，保护原稿与不同语言版次。
-- 本地 pack 8 项、unpack 7 项、Git 投稿 8 项、Skill smoke、Node 17 项均通过；独立监工已审原生清单与旧 ZIP 兼容。新增 Linux x64 的 pack/unpack gate，完整 Flutter、Rust 跨平台 CI、真实设备导入及公网部署验收仍待完成。未修改真实书库或部署设备。
+- Pack 8 项、unpack 7 项、Git 投稿 8 项、Node 17 项及 Skill smoke 全部通过；Flutter 66 项通过，含原生清单、重复 ID 拒绝与旧 ZIP 兼容。Windows、Linux x64/ARM64、Flutter 分析/测试、Android APK、iOS 无签名归档六项 CI 全绿。[PR #20](https://github.com/Jangtsorngnan/openbook-project/pull/20) 已合入。真实设备导入及公网部署尚待验收；未修改真实书库或部署设备。
 
 ## 0.2.1-dev.8 · 独立导入、校订及 Git 贡献
 
