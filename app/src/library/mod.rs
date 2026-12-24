@@ -234,7 +234,13 @@ impl Library {
         let official_id = official.id.clone();
         let mut sources = vec![official];
         let configured = self.configured()?;
-        if configured.len() + registry.custom.len() >= MAX_SOURCES {
+        // The same canonical source can be both registered and voluntarily
+        // subscribed. It counts once, not as two separate catalog identities.
+        let source_count = configured.iter().chain(&registry.custom)
+            .map(|source| source.id.as_str())
+            .filter(|id| *id != official_id.as_str())
+            .collect::<BTreeSet<_>>().len();
+        if source_count >= MAX_SOURCES {
             return Err(ApiError::too_large("书库来源数量超限"));
         }
         for source in configured {
@@ -825,10 +831,10 @@ pub async fn add_source(
         let mut registry = library.registry()?;
         let source = Source::new(&input.name, &input.url, SourceKind::Custom)?;
         registry.hidden.remove(&source.id);
-        if !library
-            .sources(&registry)?
-            .iter()
-            .any(|entry| entry.id == source.id)
+        // Persist the user's explicit subscription even while this source is
+        // offered by the public registry; a later official pause is independent.
+        if source.id != Source::builtin()?.id
+            && !registry.custom.iter().any(|entry| entry.id == source.id)
         {
             registry.custom.push(source.clone());
             library.sources(&registry)?;

@@ -488,6 +488,16 @@ async fn federated_registry_pause_keeps_private_copy_and_only_builtin_proxy() {
     let read_path = format!("/api/book/{local_id}/chapter/C001?edition=V1");
     assert!(api.get(&read_path).await.to_string().contains("艺术分仓"));
     remote.seen();
+
+    // Subscribe voluntarily while the same canonical source is still official.
+    let custom = api.post("/api/libraries", json!({"name":"个人订阅","url":"https://library.example/A/catalog.json"}), StatusCode::OK).await;
+    assert_eq!(custom["id"], a);
+    let public_before = api.get("/api/public-sources").await;
+    assert!(public_before.as_array().unwrap().iter().any(|s| s["id"]==a && s["kind"]=="official"));
+    let subscriptions = state.library.as_ref().unwrap().registry().unwrap().custom;
+    assert_eq!(subscriptions.len(), 1);
+    assert_eq!(subscriptions[0].id, a);
+    assert!(remote.seen().is_empty());
     api.request(reqwest::Method::GET, "/api/public-sources/manage", Value::Null, StatusCode::FORBIDDEN).await;
     api.request(reqwest::Method::PUT, "/api/public-sources/manage",
         json!({"id":a,"status":"disabled"}), StatusCode::FORBIDDEN).await;
@@ -508,21 +518,28 @@ async fn federated_registry_pause_keeps_private_copy_and_only_builtin_proxy() {
     let after = api.get("/api/public-sources").await;
     assert!(!after.as_array().unwrap().iter().any(|s| s["id"] == a));
     assert!(after.as_array().unwrap().iter().any(|s| s["id"] == b));
-    api.post(&format!("{prefix}/catalog"), Value::Null, StatusCode::NOT_FOUND).await;
     assert!(api.get(&read_path).await.to_string().contains("艺术分仓"));
-    assert!(remote.seen().is_empty(), "paused source must not refresh");
+    assert!(remote.seen().is_empty(), "pause itself must not refresh");
     let saved: Vec<Value> = read_default(&config).unwrap();
     assert_eq!(saved[0]["status"], "disabled");
     assert_eq!(saved[0]["extra"], "keep");
 
-    // An explicit personal subscription remains independent of official listing
-    // even when it has the same canonical URL and existing copy.
-    let custom = api.post("/api/libraries", json!({"name":"个人订阅","url":"https://library.example/A/catalog.json"}), StatusCode::OK).await;
-    assert_eq!(custom["id"], a);
+    // The pre-existing manual subscription survives and may fetch in the
+    // private client, but must not re-enter the public registry.
     let visible = api.get("/api/libraries").await;
     assert!(visible["sources"].as_array().unwrap().iter().any(|s| s["id"]==a && s["kind"]=="custom"));
     assert!(!api.get("/api/public-sources").await.as_array().unwrap().iter().any(|s| s["id"]==a));
+    api.post(&format!("{prefix}/catalog"), Value::Null, StatusCode::OK).await;
+    assert_eq!(remote.seen(), ["/A/catalog.json"]);
     assert_eq!(visible["copies"].as_array().unwrap().len(), 1);
+
+    // A paused registration that was never subscribed cannot be fetched.
+    let pause_b = api.client.put(api.base.join("/api/public-sources/manage").unwrap())
+        .header("cookie",&cookie).header("X-OBL","1")
+        .json(&json!({"id":b,"status":"disabled"})).send().await.unwrap();
+    assert_eq!(pause_b.status(), StatusCode::OK);
+    api.post(&format!("/api/libraries/{b}/catalog"), Value::Null, StatusCode::NOT_FOUND).await;
+    assert!(remote.seen().is_empty(), "unsubscribed paused source must not refresh");
     let restore = api.client.put(api.base.join("/api/public-sources/manage").unwrap())
         .header("cookie",&cookie).header("X-OBL","1")
         .json(&json!({"id":a,"status":"active"})).send().await.unwrap();

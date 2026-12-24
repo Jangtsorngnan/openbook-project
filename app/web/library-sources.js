@@ -236,7 +236,7 @@
   };
   // Reuse the existing login and advanced-search area. Registration stays a
   // maintainer Git/configuration workflow; this panel only pauses or restores.
-  const sourceAdmin=el('details');sourceAdmin.hidden=true;
+  const sourceAdmin=el('details');sourceAdmin.id='publicSourceAdmin';sourceAdmin.hidden=true;
   sourceAdmin.append(el('summary','管理公共来源'));
   const adminNotice=el('p');adminNotice.setAttribute('role','status');
   const adminRows=el('ul');sourceAdmin.append(adminNotice,adminRows);
@@ -265,10 +265,12 @@
     }catch(error){adminNotice.textContent=error.message}
   }
   sourceAdmin.ontoggle=()=>{if(sourceAdmin.open&&!sourceAdmin.hidden)loadPublicManagement()};
-  window.addEventListener('openbook:state',event=>{
-    sourceAdmin.hidden=!event.detail.admin||event.detail.shelf!=='catalog';
+  function syncPublicManagement(){
+    sourceAdmin.hidden=!OpenBookShelf.isAdmin()||OpenBookShelf.getShelf()!=='catalog';
     if(sourceAdmin.hidden){sourceAdmin.open=false;adminRows.replaceChildren();}
-  });
+  }
+  window.addEventListener('openbook:state',syncPublicManagement);
+  $('#shelves').addEventListener('click',()=>queueMicrotask(syncPublicManagement));
   $('#closeSources').onclick=()=>dialog.close();
   picker.onchange=()=>{
     $('#search').value='';$('#searchLanguage').value='';
