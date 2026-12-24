@@ -95,7 +95,7 @@ test('a noncanonical URL cannot impersonate the builtin source identity',async()
   assert.deepEqual(f.calls,['/api/public-sources',builtin]);
 });
 
-const rootOf=(sources,revision='rev-1')=>encode({schema:1,revision,sources:sources.map(s=>({status:'active',...s}))});
+const rootOf=(sources,revision='rev-1')=>encode({schema:1,revision,sources:sources.map(s=>({status:'active',category:'',description:'',...s}))});
 const site=(sources,kind='configured',at)=>({body:encode(sources),headers:{'X-OpenBook-Registry':kind,...(at?{'X-OpenBook-Registry-Time':String(at)}:{})}});
 test('configured website including empty configuration is authoritative, no Git root fetch',async()=>{
   const f=fixture(['A','B'],{canonical:true});
@@ -104,7 +104,7 @@ test('configured website including empty configuration is authoritative, no Git 
   const a=await f.open(0);
   assert.equal((await a.request('books')).books[0].title,'A');
   assert.deepEqual(f.calls,['/api/public-sources',f.sources[0].url]);
-  f.calls.length=0;f.routes.set('/api/public-sources',site(f.sources,'git'));
+  f.calls.length=0;f.routes.set('/api/public-sources',site(f.sources,'git',Date.now()));
   await f.open(0);assert.deepEqual(f.calls,['/api/public-sources',f.sources[0].url]);
   f.calls.length=0;f.routes.set('/api/public-sources',site([]));f.routes.set(BUILTIN,f.routes.get(f.sources[0].url));
   const builtin=await f.open(null);assert.equal(builtin.source.url,BUILTIN);
@@ -127,6 +127,8 @@ test('bad Git root never replaces validated cache; stale registration can browse
   const prior=f.cache.get('obl.publicRegistry.v1');
   const badRoots=[
     rootOf([{...f.sources[0],id:'a'.repeat(64)}]),
+    encode({schema:1,revision:'missing-category',sources:[{...f.sources[0],status:'active',description:''}]}),
+    encode({schema:1,revision:'missing-description',sources:[{...f.sources[0],status:'active',category:''}]}),
     rootOf(f.sources,'../invalid'),
     rootOf([f.sources[0],f.sources[0]]),
     rootOf(Array.from({length:32},(_,i)=>({...f.sources[0],name:String(i)}))),
@@ -165,6 +167,12 @@ test('valid root withdrawal removes an old registration, independent local copy 
   f.routes.delete(ROOT);f.calls.length=0;
   const stillRemoved=await f.open(0,local);assert.match(stillRemoved.error.message,/撤回/);
   assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+  // An older Git snapshot served by a backend may not roll back the browser's
+  // more recently verified withdrawal.
+  f.routes.set('/api/public-sources',site(f.sources,'git',Date.now()-60000));
+  f.calls.length=0;const old=await f.open(0,local);
+  assert.match(old.error.message,/撤回/);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
 });
 test('marked backend cache is used only if fresher and fixed Git is unreachable',async()=>{
   const f=fixture(['A'],{canonical:true});
@@ -173,4 +181,29 @@ test('marked backend cache is used only if fresher and fixed Git is unreachable'
   const stale=await f.open(0);
   assert.equal(stale.source.stale,true);assert.equal(stale.source.cacheAt,at);
   assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+});
+
+test('validated Git response preserves backend fetch timestamp and missing/future timestamps do not become fresh',async()=>{
+  const f=fixture(['A'],{canonical:true}),at=Date.now()-1000;
+  f.routes.set('/api/public-sources',site(f.sources,'git',at));
+  const a=await f.open(0);
+  assert.equal(a.source.stale,undefined);
+  assert.equal(JSON.parse(f.cache.get('obl.publicRegistry.v1')).at,at);
+  assert.deepEqual(f.calls,['/api/public-sources',f.sources[0].url]);
+  f.calls.length=0;await f.open(0);
+  assert.equal(JSON.parse(f.cache.get('obl.publicRegistry.v1')).at,at);
+  assert.deepEqual(f.calls,['/api/public-sources',f.sources[0].url]);
+  for(const time of [undefined,Date.now()+60000]){
+    f.cache.clear();f.calls.length=0;
+    f.routes.set('/api/public-sources',site(f.sources,'git',time));f.routes.delete(ROOT);
+    const stale=await f.open(0);
+    assert.equal(stale.source.stale,true);assert.equal(stale.source.cacheAt,null);
+    assert.ok(!f.cache.has('obl.publicRegistry.v1'));
+    assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+  }
+  f.calls.length=0;f.routes.set(ROOT,rootOf(f.sources));
+  const fresh=await f.open(0);
+  assert.equal(fresh.source.stale,undefined);
+  assert.ok(JSON.parse(f.cache.get('obl.publicRegistry.v1')).at>at);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT,f.sources[0].url]);
 });
