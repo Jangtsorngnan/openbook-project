@@ -170,16 +170,16 @@ function canonicalRegistryUrl(raw){
 async function verifiedRegistryRows(rows,{root=false,strictRootRows=false}={}){
   const builtin=await defaultSource();
   valid(Array.isArray(rows)&&rows.length<=(root?registryMax:registryMax+1),'登记来源数量无效');
-  const ids=new Set(),out=[];
+  const ids=new Set(),out=[],strict=root||strictRootRows;
   for(const s of rows){
     valid(plain(s)&&['official','community'].includes(s.kind)&&digestPattern.test(s.id)&&!ids.has(s.id)
       &&boundedText(s.name,120,true)&&enc.encode(s.name.trim()).length<=120&&typeof s.url==='string'&&s.url.length<=1024
-      &&(root?boundedText(s.category,40)&&(boundedText(s.description,160)):(s.category===undefined||boundedText(s.category,40))&&(s.description===undefined||boundedText(s.description,160)))
-      &&(root?(['active','disabled'].includes(s.status)&&canonicalRegistryUrl(s.url)):(s.status===undefined||['active','disabled'].includes(s.status))&&validSource({...s,status:'active'}))
+      &&(strict?boundedText(s.category,40)&&(boundedText(s.description,160)):(s.category===undefined||boundedText(s.category,40))&&(s.description===undefined||boundedText(s.description,160)))
+      &&(strict?(['active','disabled'].includes(s.status)&&canonicalRegistryUrl(s.url)):(s.status===undefined||['active','disabled'].includes(s.status))&&validSource({...s,status:'active'}))
       &&s.id===await sha(enc.encode(s.url)),'登记来源格式或身份无效');
     ids.add(s.id);
-    valid(!root||s.id!==builtin.id,'根索引不可覆盖内置公版书库');
-    if(root||strictRootRows)valid(!/[\u0080-\u009f]/u.test(s.name+s.category+s.description),'登记来源包含控制字符');
+    valid(s.id!==builtin.id||(!root&&(!strict||s.kind==='official')),'根索引不可覆盖内置公版书库');
+    if(strict)valid(!/[\u0080-\u009f]/u.test(s.name+s.category+s.description),'登记来源包含控制字符');
     if(s.status==='disabled')continue;
     const item={id:s.id,name:s.name,url:s.url,kind:s.kind,category:s.category||'',description:s.description||'',status:'active'};
     if(!root&&s.id===builtin.id&&s.transport_url==='/api/public-library/catalog.json')item.transport_url=s.transport_url;

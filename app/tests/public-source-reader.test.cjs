@@ -96,7 +96,7 @@ test('a noncanonical URL cannot impersonate the builtin source identity',async()
 });
 
 const rootOf=(sources,revision='rev-1')=>encode({schema:1,revision,sources:sources.map(s=>({status:'active',category:'',description:'',...s}))});
-const site=(sources,kind='configured',at)=>({body:encode(sources),headers:{'X-OpenBook-Registry':kind,...(at?{'X-OpenBook-Registry-Time':String(at)}:{})}});
+const site=(sources,kind='configured',at)=>({body:encode(['git','cache'].includes(kind)?sources.map(s=>({status:'active',category:'',description:'',...s})):sources),headers:{'X-OpenBook-Registry':kind,...(at?{'X-OpenBook-Registry-Time':String(at)}:{})}});
 test('configured website including empty configuration is authoritative, no Git root fetch',async()=>{
   const f=fixture(['A','B'],{canonical:true});
   f.routes.set('/api/public-sources',site(f.sources));
@@ -209,4 +209,23 @@ test('validated Git response preserves backend fetch timestamp and missing/futur
   assert.equal(fresh.source.stale,undefined);
   assert.ok(JSON.parse(f.cache.get('obl.publicRegistry.v1')).at>at);
   assert.deepEqual(f.calls,['/api/public-sources',ROOT,f.sources[0].url]);
+});
+
+test('marked Git and cache must satisfy required root fields and canonical URL before use',async()=>{
+  const f=fixture(['A'],{canonical:true}),s=f.sources[0],at=Date.now()-1000;
+  const raw='https://raw.githubusercontent.com/OWNER/books/main/catalog.json';
+  f.routes.set(ROOT,rootOf(f.sources));
+  for(const kind of ['git','cache'])for(const invalid of [
+    {...s,category:undefined},{...s,description:undefined},{...s,status:undefined},
+    {...s,url:raw,id:hash(raw)}
+  ]){
+    f.cache.clear();f.calls.length=0;f.routes.set(ROOT,rootOf(f.sources));
+    f.routes.set('/api/public-sources',site([invalid],kind,at));
+    const a=await f.open(0);
+    assert.equal(a.source.id,s.id);assert.equal(a.source.stale,undefined);
+    assert.deepEqual(f.calls,['/api/public-sources',ROOT,s.url]);
+    f.cache.clear();f.calls.length=0;f.routes.delete(ROOT);
+    const rejected=await f.open(0);assert.match(rejected.error.message,/撤回/);
+    assert.deepEqual(f.calls,['/api/public-sources',ROOT]);
+  }
 });

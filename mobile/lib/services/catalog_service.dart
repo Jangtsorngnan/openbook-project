@@ -382,19 +382,21 @@ class CatalogService {
       if (uri.toString() != url || id != _hash(utf8.encode(url)) || !seen.add(id)) {
         _invalid('书库登记地址或标识无效');
       }
-      if (id == officialId || url == official) {
+      final builtin = id == officialId || url == official;
+      if (builtin) {
         if (root || id != officialId || url != official || entry['kind'] != 'official') {
           _invalid('不得覆盖内置公版书库');
         }
-        continue;
+        if (!strict) continue;
       }
-      final status = root ? entry['status'] : (entry['status'] ?? 'active');
-      final category = root ? entry['category'] : (entry['category'] ?? '');
-      final description = root ? entry['description'] : (entry['description'] ?? '');
+      final status = strict ? entry['status'] : (entry['status'] ?? 'active');
+      final category = strict ? entry['category'] : (entry['category'] ?? '');
+      final description = strict ? entry['description'] : (entry['description'] ?? '');
       if (!{'active','disabled'}.contains(status) ||
           !shortText(category,40) || !shortText(description,160)) {
         _invalid('书库登记状态或描述无效');
       }
+      if (builtin) continue;
       if (status == 'active') {
         accepted.add({'id':id,'name':entry['name'],'url':url,'kind':entry['kind'],
           'status':'active','category':category,'description':description});

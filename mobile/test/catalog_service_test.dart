@@ -24,6 +24,10 @@ void main() {
     final older=now-30000,newer=now-10000;
     final calls=<Uri>[];
     var phase=0;
+    final invalidRows=<Map<String,String>>[
+      {...row}..remove('category'), {...row}..remove('description'), {...row}..remove('status'),
+      {...row,'url':'https://raw.githubusercontent.com/OWNER/books/main/catalog.json','id':sha256.convert(utf8.encode('https://raw.githubusercontent.com/OWNER/books/main/catalog.json')).toString()},
+    ];
     final client=MockClient((r) async {
       calls.add(r.url);
       if(r.url==site){
@@ -34,8 +38,9 @@ void main() {
         if(phase==4)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'${now+999999}'});
         if(phase==5)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git'});
         if(phase==7)return http.Response('[]',200,headers:{'x-openbook-registry':'configured'});
+        if(phase>=9&&phase<25)return http.Response(jsonEncode([invalidRows[(phase-9)%4]]),200,headers:{'x-openbook-registry':phase<13||phase>=17&&phase<21?'git':'cache','x-openbook-registry-time':'${DateTime.now().millisecondsSinceEpoch}'});
       }
-      if(r.url==git&&phase==6)return http.Response(jsonEncode({'schema':1,'revision':'direct','sources':[row]}),200);
+      if(r.url==git&&(phase==6||(phase>=9&&phase<17)))return http.Response(jsonEncode({'schema':1,'revision':'direct','sources':[row]}),200);
       return http.Response('unavailable',503);
     });
     final service=CatalogService(defaultClient:client);
@@ -54,6 +59,14 @@ void main() {
     phase=6;calls.clear();final before=DateTime.now().millisecondsSinceEpoch;
     final direct=await load();expect(calls,[site,git]);expect(direct.sources.length,1);expect(direct.stale,isFalse);
     expect(await stamp(),inInclusiveRange(before,DateTime.now().millisecondsSinceEpoch));
+    for(var stage=9;stage<17;stage++){
+      if(await cache.exists())await cache.delete();
+      phase=stage;calls.clear();final valid=await load();expect(calls,[site,git]);expect(valid.sources.single.id,row['id']);expect(valid.stale,isFalse);
+    }
+    for(var stage=17;stage<25;stage++){
+      if(await cache.exists())await cache.delete();
+      phase=stage;calls.clear();final rejected=await load();expect(calls,[site,git]);expect(rejected.sources,isEmpty);
+    }
     phase=7;calls.clear();final configured=await load();expect(configured.sources,isEmpty);expect(configured.stale,isFalse);expect(calls,[site]);
     // A legacy cache without a verification timestamp must not gain one by
     // being opened offline, or revive a community source as current.
