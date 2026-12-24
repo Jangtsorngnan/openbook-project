@@ -51,7 +51,7 @@ async function prepare(id,summary,input){
   const translation_languages=[...new Set([...editionPaths].filter(([,n])=>n).map(([e])=>languageMap[e]||project.target_language).filter(v=>typeof v==='string'&&v.length<=64))];
   const manifest={schema:1,id,edition,chapters,bytes:total,files:await Promise.all([...files].map(async([path,data])=>({path,bytes:data.byteLength,sha256:await sha(data)})))};
   const title=String(project.title||summary?.title||'未命名书籍').slice(0,480),author=String(project.author||summary?.author||'').slice(0,480);
-  const record={id,summary:{...summary,id,title,author,start:chapters.includes(project.start)?project.start:chapters[0],edition,editions,source_language:project.source_language||summary?.source_language||null,translation_languages,edition_languages:languageMap,description:project.description||summary?.description||'',local:true,cover:null,coverPath},manifest};
+  const record={id,summary:{...summary,id,title,author,start:chapters.includes(project.start)?project.start:chapters[0],edition,editions,source_language:project.source_language||summary?.source_language||null,translation_languages,edition_languages:languageMap,description:project.description||summary?.description||'',local:true,cover:!!coverPath,coverPath},manifest};
   return {record,files};
 }
 // Standard portable ZIP: no encryption, ZIP64, spanning, symlink, unsafe paths,
@@ -102,6 +102,26 @@ async function checkImportedManifest(raw,files){
   if(!raw)return;fail(raw.length<=MiB);const m=json(raw);fail(m?.schema===1&&Array.isArray(m.files)&&m.files.length===files.size);
   let total=0;const seen=new Set();for(const f of m.files){const b=files.get(f.path);fail(b&&!seen.has(f.path)&&b.length===f.bytes&&await sha(b)===f.sha256,'书包清单校验失败');seen.add(f.path);total+=b.length;}fail(total===m.bytes);
 }
+function canonicalSubscription(input){
+  fail(typeof input==='string'&&input.length<=1024&&!input.includes('\\'),'书库地址无效');
+  let u=new URL(input.trim());
+  fail(u.protocol==='https:'&&!u.username&&!u.password&&!u.search&&!u.hash,'订阅地址须为公开 HTTPS 目录');
+  const simple=x=>/^[a-zA-Z0-9_.-]{1,120}$/.test(x)&&!['.','..'].includes(x);
+  if(['github.com','gitee.com'].includes(u.hostname)){
+    const parts=u.pathname.split('/').filter(Boolean);
+    if(parts.length===2&&parts.every(simple)){
+      const [owner,rawRepo]=parts,repo=rawRepo.replace(/\.git$/,'');fail(simple(repo));
+      u=new URL(u.hostname==='github.com'
+        ?'https://raw.githubusercontent.com/'+owner.toLowerCase()+'/'+repo.toLowerCase()+'/main/catalog.json'
+        :'https://gitee.com/'+owner+'/'+repo+'/raw/main/catalog.json');
+    }
+  }
+  fail(u.pathname.endsWith('/catalog.json'),'请输入 Git 仓库地址或以 catalog.json 结尾的目录');
+  if(u.hostname==='raw.githubusercontent.com'){
+    const parts=u.pathname.split('/');if(parts.length>=5){parts[1]=parts[1].toLowerCase();parts[2]=parts[2].toLowerCase();u.pathname=parts.join('/');}
+  }
+  return u.href;
+}
 export async function openBrowserLibrary({database='openbook-private-library',indexedDB:factory=globalThis.indexedDB}={}){
   fail(factory,'当前浏览器不支持本地书库存储');const opening=factory.open(database,1);
   opening.onupgradeneeded=()=>{const db=opening.result;db.createObjectStore('books',{keyPath:'id'});db.createObjectStore('files');db.createObjectStore('subscriptions',{keyPath:'id'});};
@@ -126,6 +146,6 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     loadBook:async id=>{const x=await get('books',id);fail(x,'本地书籍不存在');const {summary,manifest:m}=x;return {b:{id,path:id,bytes:m.bytes},m,summary};},
     importFiles,saveBook,readBytes:async(id,path)=>{fail(pathOK(path));const b=await get('files',[id,path]);fail(b,'本地书稿文件不存在');return new Uint8Array(b);},
     removeBook:async id=>{const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);tx.objectStore('books').delete(id);tx.objectStore('files').delete(range(id));await completion;},
-    subscriptions:()=>list('subscriptions'),addSubscription:async(name,url)=>{const u=new URL(url);fail(u.protocol==='https:'&&!u.username&&!u.password&&!u.hash,'订阅地址须为 HTTPS');const normalized=u.href,id='custom-'+(await sha(enc.encode(normalized))).slice(0,32),row={id,name:String(name||u.hostname).slice(0,160),url:normalized,kind:'custom'};const tx=db.transaction('subscriptions','readwrite'),completion=done(tx);tx.objectStore('subscriptions').put(row);await completion;return row;},
+    subscriptions:()=>list('subscriptions'),addSubscription:async(name,url)=>{const normalized=canonicalSubscription(url),id=await sha(enc.encode(normalized)),row={id,name:String(name||new URL(normalized).hostname).slice(0,160),url:normalized,kind:'custom'};const tx=db.transaction('subscriptions','readwrite'),completion=done(tx);tx.objectStore('subscriptions').put(row);await completion;return row;},
     removeSubscription:async id=>{const tx=db.transaction('subscriptions','readwrite'),completion=done(tx);tx.objectStore('subscriptions').delete(id);await completion;},close:()=>db.close()};
 }

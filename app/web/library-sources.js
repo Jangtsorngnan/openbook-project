@@ -65,7 +65,7 @@
 
   function catalogCard(book,source) {
     const path=resource(source)+'/books/'+encodeURIComponent(book.book_id);
-    const local=book.downloaded&&library.find(b=>b.local&&b.id===book.id);
+    const local=library.find(b=>b.local&&b.id===book.id);
     const card=bookCard({...book,cover:local?local.cover:book.cover},{
       catalog:true,coverUrl:local?null:'/api/'+path+'/cover'
     });
@@ -126,6 +126,8 @@
       return;
     }
     if(current!==generation||!visible)return;
+    await import('/web/public-source-reader.js?v=4').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
+    try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
     syncLanguageFilter([],data.languages||[]);
     results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));
     if(!data.cached)results.append(el('li','请在「更多」中刷新目录'));
@@ -214,13 +216,13 @@
   async function browserImport(input){
     const local=await browserApi();
     if(!local)return;
-    try{const ids=await local.importFiles([...input.files]);await OpenBookOffline.send('shell').catch(()=>{});await route();await browserSources();$('#copiesStatus').textContent='已导入 '+ids.length+' 本'}
+    try{const ids=await local.importFiles([...input.files]);await OpenBookOffline.send('shell').catch(()=>{});localReader=null;await route();if(browserMode)await browserSources();else{await loadSources();drawCopies()}$('#copiesStatus').textContent='已导入 '+ids.length+' 本'}
     catch(e){$('#copiesStatus').textContent=e.message}finally{input.value=''}
   }
   $('#importLocalBooks').onchange=e=>browserImport(e.target);
   $('#importLocalFiles').onchange=e=>browserImport(e.target);
   $('#sourcesButton').onclick=()=>{
-    dialog.showModal();$('#browserImport').hidden=!browserMode;$('#clearCatalog').hidden=browserMode;
+    dialog.showModal();$('#browserImport').hidden=false;$('#clearCatalog').hidden=browserMode;
     if(browserMode)browserSources().catch(e=>$('#copiesStatus').textContent=e.message);
     else mutate('正在读取…',async()=>{await loadSources();drawCopies()});
   };

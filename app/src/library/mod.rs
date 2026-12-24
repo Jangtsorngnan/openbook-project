@@ -631,6 +631,7 @@ pub(crate) fn public_directory(data_dir: &Path) -> Result<Vec<Value>, ApiError> 
 /// Fixed official origin only. Public file transport cannot access the workspace or custom hosts.
 pub async fn public_file(AxumPath(path): AxumPath<String>) -> Response {
     let result = async {
+        SourceHttp::public_resource_limit(&path)?;
         let source = Source::builtin()?;
         let http = SourceHttp::new(&source.url).await?;
         let bytes = http.public_resource(&path).await?;

@@ -117,21 +117,21 @@ const officialUrl='https://raw.githubusercontent.com/jangtsorngnan/openbook-publ
 async function defaultSource(){
   return {id:await sha(enc.encode(officialUrl)),name:'公版书库',url:officialUrl,kind:'official'};
 }
-async function sourceRead(source,path,limit,expected){
+async function sourceRead(source,path,limit,expected,validateBytes){
   const direct=path==='catalog.json'?source.url:here(source.url,path);
   if(source.kind==='official'&&source.transport_url){
     const proxy=new URL(source.transport_url,location.origin);
     if(proxy.origin===location.origin&&proxy.pathname==='/api/public-library/catalog.json'){
-      try{return await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected)}
+      try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected);validateBytes?.(bytes);return bytes}
       catch{/* A failed optional transport must never change canonical source identity. */}
     }
   }
-  return read(direct,limit,expected);
+  const bytes=await read(direct,limit,expected);validateBytes?.(bytes);return bytes;
 }
 async function catalog(source){
   const key='obl.catalog.v1.'+source.id;
   try {
-    const bytes=await sourceRead(source,'catalog.json',4*MiB),data=json(bytes);
+    const bytes=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>entries(json(bytes))),data=json(bytes);
     const list=entries(data);
     try{localStorage.setItem(key,JSON.stringify(data))}catch{}
     return list;
@@ -139,18 +139,75 @@ async function catalog(source){
     try{return entries(JSON.parse(localStorage.getItem(key)))}catch{throw error}
   }
 }
+function validSource(s){
+  try{const u=new URL(s.url);return digestPattern.test(s.id)&&['community','official','custom'].includes(s.kind)&&u.protocol==='https:'&&!u.username&&!u.password&&!u.search&&!u.hash&&u.pathname.endsWith('/catalog.json')}
+  catch{return false}
+}
 async function sourceRegistry(local){
   const fallback=await defaultSource();let results=[];
-  try{results=json(await read('/api/public-sources',64*1024));valid(Array.isArray(results));}
+  try{results=json(await read('/api/public-sources',64*1024));valid(Array.isArray(results));results=results.filter(validSource);}
   catch{results=[];}
   if(!results.some(s=>s.kind==='official'))results.unshift(fallback);
-  if(local)for(const s of await local.subscriptions())if(!results.some(x=>x.id===s.id))results.push(s);
+  if(local)for(const s of await local.subscriptions())if(validSource(s)&&!results.some(x=>x.id===s.id))results.push(s);
   return results;
 }
-export async function openPublicShelf(local){
-  const sources=await sourceRegistry(local);
+const rewriteKey=(key,aliases)=>{
+  return key.replace(/p[a-f0-9]{64}-[A-Za-z0-9_.-]{1,120}/g,old=>aliases.get(old)||old);
+};
+// Keep old persisted values intact as recovery history, and move active keys to
+// the same source-derived identity Rust uses. Never overwrite an existing edit.
+async function migrateIdentities(aliases){
+  if(!aliases.size)return;
+  try{
+    const keys=Array.from({length:localStorage.length},(_,i)=>localStorage.key(i));
+    for(const key of keys){
+      if(!key||!(/^(obl\.|reader\.)/.test(key)))continue;
+      const next=rewriteKey(key,aliases);if(next===key)continue;
+      const value=localStorage.getItem(key), current=localStorage.getItem(next);
+      if(current==null)localStorage.setItem(next,value);
+      else if(next.startsWith('obl.edits.1.')){
+        const previous=JSON.parse(value), recent=JSON.parse(current);
+        if(Array.isArray(previous)&&Array.isArray(recent)){
+          const ids=new Set(recent.map(row=>JSON.stringify([row.chapter,row.id])));
+          localStorage.setItem(next,JSON.stringify([...recent,...previous.filter(row=>!ids.has(JSON.stringify([row.chapter,row.id])))]));
+        }
+      }
+    }
+    const favorites=JSON.parse(localStorage.getItem('obl.favorites')||'{}');let changed=false;
+    for(const [old,id] of aliases)if(Object.hasOwn(favorites,old)){
+      if(!Object.hasOwn(favorites,id))favorites[id]={...favorites[old],id};
+      delete favorites[old];changed=true;
+    }
+    if(changed)localStorage.setItem('obl.favorites',JSON.stringify(favorites));
+  }catch{}
+  // Figure drafts use the same series key in an IndexedDB compound key.
+  if(typeof indexedDB==='undefined')return;
+  try{await new Promise((resolve,reject)=>{
+    const req=indexedDB.open('obl.figures',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('drafts');
+    req.onerror=reject;req.onsuccess=()=>{
+      const db=req.result,tx=db.transaction('drafts','readwrite'),store=tx.objectStore('drafts');
+      const cursor=store.openCursor();cursor.onsuccess=()=>{
+        const row=cursor.result;if(!row)return;
+        if(Array.isArray(row.key)&&typeof row.key[0]==='string'){
+          const key=rewriteKey(row.key[0],aliases);
+          if(key!==row.key[0]){const next=[key,...row.key.slice(1)],value=row.value;
+            const check=store.get(next);check.onsuccess=()=>{if(check.result===undefined)store.put(value,next)};
+          }
+        }
+        row.continue();
+      };
+      tx.oncomplete=()=>{db.close();resolve()};tx.onabort=()=>{db.close();reject(tx.error)};
+    };
+  })}catch{/* The original drafts survive any storage quota or access error. */}
+}
+export async function migrateCatalogIdentity(sourceId,books){
+  return migrateIdentities(new Map(books.filter(b=>b.book_id&&b.id).map(b=>['p'+sourceId+'-'+b.book_id,b.id])));
+}
+export async function openPublicShelf(local,{onlyLocal=false}={}){
+  const sources=onlyLocal?[]:await sourceRegistry(local);
   const params=new URLSearchParams(location.search), chosen=params.get('source'), select=document.querySelector('#publicSourcePicker');
-  select.replaceChildren();let source,sourceCount=0;
+  if(!onlyLocal)select.replaceChildren();let source,sourceCount=0;
   for(const s of sources){
     try{
       const u=new URL(s.url);
@@ -159,19 +216,21 @@ export async function openPublicShelf(local){
       if(s.id===chosen||(!chosen&&(!source||s.kind==='official')))source=s;
     }catch{/* Invalid entries do not hide the reader. */}
   }
-  select.hidden=sourceCount<2;
-  select.onchange=()=>{const u=new URL(location.href);u.searchParams.set('source',select.value);u.hash='';location.assign(u)};
+  if(!onlyLocal){select.hidden=sourceCount<2;select.onchange=()=>{const u=new URL(location.href);u.searchParams.set('source',select.value);u.hash='';location.assign(u)};}
   const details=new Map();let error=null,books=[];
   if(!source)error=Error('来源已撤回，请选择其他来源');
   else {
     select.value=source.id;
     try{books=await catalog(source)}catch(e){error=e;}
   }
-  const summaries=books.map((b,i)=>{
-    const id='p'+source.id+'-'+b.id,langs=languageMap(b.edition_languages);
-    const s={id,title:b.title,author:typeof b.author==='string'?b.author:'',color:i%4,local:false,public:true,cover:!!previewType(b.cover),start:'first',edition:safePart(b.edition)?b.edition:'V1',editions:Object.keys(langs),source_language:languageTag(b.source_language),translation_languages:languageList(b.translation_languages),edition_languages:langs,public_tags:Array.isArray(b.tags)?b.tags.filter(v=>typeof v==='string'):[],public_source:source.name};
+  const aliases=new Map();
+  const summaries=await Promise.all(books.map(async(b,i)=>{
+    const legacyId='p'+source.id+'-'+b.id,id='r'+await sha(enc.encode(source.id+':'+b.id)),langs=languageMap(b.edition_languages);
+    aliases.set(legacyId,id);
+    const s={id,legacyId,title:b.title,author:typeof b.author==='string'?b.author:'',color:i%4,local:false,public:true,cover:!!previewType(b.cover),start:'first',edition:safePart(b.edition)?b.edition:'V1',editions:Object.keys(langs),source_language:languageTag(b.source_language),translation_languages:languageList(b.translation_languages),edition_languages:langs,public_tags:Array.isArray(b.tags)?b.tags.filter(v=>typeof v==='string'):[],public_source:source.name};
     details.set(id,{b,s});return s;
-  });
+  }));
+  await migrateIdentities(aliases);
   let active;
   return {error,source,async preview(id){
     const stored=local&&await local.loadBook(id).catch(()=>null);
@@ -195,7 +254,7 @@ export async function openPublicShelf(local){
     return local.saveBook({id,summary:{...s,start:m.chapters[0],edition:m.edition,editions:[]},files:bytes});
   },async request(path){
     if(path==='books')return {books:[...(local?await local.books():[]),...summaries],admin:false,direct_view:true,library_downloads:false};
-    const u=new URL(path,'https://openbook.invalid/'),[,kind,id,section,c]=u.pathname.split('/');
+    const u=new URL(path,'https://openbook.invalid/'),[,kind,key,section,c]=u.pathname.split('/'),id=aliases.get(key)||key;
     const stored=local&&await local.loadBook(id).catch(()=>null);
     valid(kind==='book'&&(stored||details.has(id))&&(!section||section==='chapter'),'只读模式不支持此操作');
     let slot=active;

@@ -25,7 +25,7 @@ server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
 Thread(target=server.serve_forever,daemon=True).start()
 url=f'http://127.0.0.1:{server.server_port}'
 with sync_playwright() as pw:
-    browser=pw.chromium.launch(executable_path=os.environ.get('OPENBOOK_CHROMIUM','/usr/bin/chromium'),args=['--no-sandbox'])
+    browser=pw.chromium.launch(executable_path=os.environ.get('OPENBOOK_TEST_CHROMIUM') or os.environ.get('OPENBOOK_CHROMIUM','/usr/bin/chromium'),args=['--no-sandbox'])
     context=browser.new_context();page=context.new_page();requests=[]
     page.on('request',lambda r:requests.append((r.method,r.url)));page.goto(url+'/icon.svg')
     # Use actual web origin and IndexedDB, without loading app or route globals.
@@ -37,7 +37,9 @@ with sync_playwright() as pw:
       const [id]=await lib.importFiles([zip(good)]);check((await lib.books()).length===1);check((await lib.book(id)).summary.title==='私人示例');
       let failed=false;try{await lib.importFiles([zip(bad)])}catch{failed=true}check(failed);check((await lib.books()).length===1);
       check((await lib.importFiles([zip(good)]))[0]===id);
-      const source=await lib.addSubscription('test','https://books.example/catalog.json');check((await lib.addSubscription('test','https://books.example/catalog.json')).id===source.id);check((await lib.subscriptions()).length===1);
+      const source=await lib.addSubscription('test','https://books.example/catalog.json');check((await lib.addSubscription('test','https://books.example/catalog.json')).id===source.id);check((await lib.subscriptions()).length===1);check(/^[a-f0-9]{64}$/.test(source.id));
+      const git=await lib.addSubscription('Git','https://github.com/OWNER/Project.git');check(git.url==='https://raw.githubusercontent.com/owner/project/main/catalog.json');check((await lib.addSubscription('Git','https://raw.githubusercontent.com/Owner/Project/main/catalog.json')).id===git.id);await lib.removeSubscription(git.id);
+      let badSource=false;try{await lib.addSubscription('bad','https://example.test/catalog.json?private=key')}catch{badSource=true}check(badSource);
       const raw=await lib.readBytes(id,'数据/原文/C001.json');check(JSON.parse(new TextDecoder().decode(raw))[0].text==='Hello');
       const book=await lib.loadBook(id);check(book.b.id===book.m.id&&book.m.chapters[0]==='C001');
       const map=new Map();for(const f of book.m.files)map.set(f.path,await lib.readBytes(id,f.path));await lib.saveBook({id:'pofficial-book',summary:{title:'source'},files:map});

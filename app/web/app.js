@@ -56,15 +56,17 @@ function message(text){
 // Only this explicit route reads registered external sources. The normal
 // authenticated reader keeps its original API and CSP.
 const publicRead = location.pathname === '/public-read';
-let remoteReader, browserLocal, browserMode=false, serverState={books:[]};
+let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
 let remoteError=null,directCatalogFallback=false;
 const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=1').then(m=>m.openBrowserLibrary()).catch(()=>null);
 const readerApi=()=>remoteReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=4')).openPublicShelf(local)).catch(e=>{remoteReader=null;throw e});
+const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=4')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
+const readerFor=id=>library.some(b=>b.id===id&&b.browser&&b.local)?localReaderApi():readerApi();
 const previewObserver=new IntersectionObserver(entries=>{
   for(const {target:img,isIntersecting} of entries){
     if(!isIntersecting)continue;
     previewObserver.unobserve(img);
-    readerApi().then(reader=>reader.preview(img.dataset.book)).then(blob=>{
+    readerFor(img.dataset.book).then(reader=>reader.preview(img.dataset.book)).then(blob=>{
       if(!img.isConnected)return;
       const src=URL.createObjectURL(blob),release=()=>URL.revokeObjectURL(src);
       img.addEventListener('load',release,{once:true});img.addEventListener('error',release,{once:true});img.src=src;
@@ -80,7 +82,7 @@ async function serverApi(path,method='GET',data){
 async function api(path,method='GET',data){
   if(method==='GET'&&path.startsWith('book/')){
     const id=path.split('/')[1].split('?')[0];
-    if(library.some(b=>b.id===id&&b.browser))return (await readerApi()).request(path);
+    if(library.some(b=>b.id===id&&b.browser))return (await readerFor(id)).request(path);
   }
   if(publicRead&&method!=='GET')throw Error('公开书库只读');
   return serverApi(path,method,data);
@@ -88,14 +90,17 @@ async function api(path,method='GET',data){
 async function getState(){
   try{serverState=publicRead?{books:[],personal_local:false}:await serverApi('books')}
   catch{serverState={books:[],personal_local:false,offline:true}}
-  const local=serverState.personal_local??(serverState.library_downloads===true||serverState.direct_view===true);
+  const local=serverState.personal_local===true||(serverState.personal_local===undefined&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)&&(serverState.library_downloads===true||serverState.direct_view===true));
   browserMode=publicRead||!serverState.library_downloads||directCatalogFallback;
   let personal=serverState.books.filter(b=>local?b.local:!b.local&&(b.public||serverState.admin));
   // Direct local mode is private. Previously saved public service worker snapshots
   // are personal only when the worker reports an offline response.
   if(serverState.offline)personal=serverState.books.filter(b=>!b.local);
   const siteBooks=serverState.books.filter(b=>!b.local&&(b.public||serverState.admin));
-  if(!browserMode)return {...serverState,books:[...personal,...siteBooks.filter(b=>!personal.includes(b))]};
+  if(!browserMode){
+    const localBooks=await (await browserApi())?.books().catch(()=>[])||[];
+    return {...serverState,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...localBooks.map(b=>({...b,browser:true}))]};
+  }
   try{
     const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
     const fromBrowser=state.books.map(b=>({...b,browser:true}));
@@ -279,10 +284,14 @@ function drawShelf(){
   $('.search-semantic').hidden=publicRead||!serverState.books?.some(b=>!b.local)||shelf!=='catalog'||shelfOffline;
   $('#grid').hidden=catalogView;$('#publicCatalog').hidden=!catalogView;
   previewObserver.disconnect();
-  if(catalogView){$('#empty').hidden=true;$('#grid').replaceChildren();window.showLibraryCatalog();return;}
-  window.hideLibraryCatalog();
+  if(catalogView){
+    $('#empty').hidden=true;$('#grid').replaceChildren();window.showLibraryCatalog();
+    // Existing server publications and administrator review stay in the same public shelf.
+    if(!library.some(b=>!b.local)){return;}
+    $('#grid').hidden=false;
+  }else window.hideLibraryCatalog();
   const available=shelf==='local'?personal:library.filter(book=>!book.local);
-  const language=syncLanguageFilter(available);
+  const language=catalogView?($('#advancedSearch').open?$('#searchLanguage').value:''):syncLanguageFilter(available);
   const books=available.filter(book=>BookLanguages.matches(book,language));
   const query=normalizeTerm($('#search').value),grid=$('#grid');
   grid.replaceChildren();
@@ -313,7 +322,7 @@ function drawShelf(){
       const btn=el('button',existing?'阅读':'获取','offline-book');btn.type='button';btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
       btn.onclick=async()=>{if(existing){shelf='local';location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}btn.disabled=true;try{await (await readerApi()).save(b.id);await OpenBookOffline.send('shell').catch(()=>{});await route();message('已保存到私人书架')}catch(e){message(e.message)}finally{btn.disabled=false}};card.append(btn);
     }else if(b.browser&&b.local&&shelf==='local'){
-      const btn=el('button','移除副本');btn.onclick=async()=>{if(confirm('移除此书的本地副本？')){await (await browserApi()).removeBook(b.id);await route()}};card.append(btn);
+      const btn=el('button','移除副本');btn.onclick=async()=>{if(confirm('移除此书的本地副本？')){await (await browserApi()).removeBook(b.id);localReader=null;await route()}};card.append(btn);
     }else if(!b.browser&&!directView&&!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
       const controls=el('div',null,'offline-controls');
       const saved=savedBooks.has(b.id), pending=offlinePending.has(b.id);
@@ -334,7 +343,7 @@ function drawShelf(){
       if(saved)controls.append(el('small','已离线保存'));
       card.append(controls);
     }
-    if(admin&&!directView&&!b.local&&!b.unavailable&&shelf==='catalog'){
+    if(admin&&!b.browser&&!serverState.direct_view&&!b.local&&!b.unavailable&&shelf==='catalog'){
       const btn=el('button',b.public?'下架':'上架','publish'+(b.public?'':' draft'));
       btn.onclick=async()=>{
         if(!confirm((b.public?'下架':'向所有访客开放')+'《'+b.title+'》的原文和 '+b.edition+' 译文？'))return;
@@ -344,10 +353,10 @@ function drawShelf(){
     }
     grid.append(card);
   }
-  $('#amount').textContent=grid.childElementCount+' 本';
+  if(!catalogView)$('#amount').textContent=grid.childElementCount+' 本';
   $('#empty').textContent=(query.trim()||language)?'没有符合条件的图书':
     shelf==='local'?'还没有书，可以导入或订阅。':remoteError?'公共目录暂不可用，可继续使用私人书架。':'暂无图书';
-  $('#empty').hidden=!!grid.childElementCount;
+  $('#empty').hidden=catalogView||!!grid.childElementCount;
 }
 
 async function route(forceDirect=false){
@@ -358,7 +367,8 @@ async function route(forceDirect=false){
     const state=await getState();
     if(forceDirect&&state.library_downloads){browserMode=true;const reader=await readerApi();const direct=await reader.request('books');state.books.push(...direct.books.map(b=>({...b,browser:true})));}
     if(current!==ticket)return;
-    admin=!!state.admin;library=state.books;shelfOffline=state.offline===true;
+    admin=!!state.admin;library=state.books;
+    try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}shelfOffline=state.offline===true;
     directView=state.direct_view===true;
     libraryDownloadEnabled=state.library_downloads===true;
     if(!shelfInitialized){
@@ -367,9 +377,9 @@ async function route(forceDirect=false){
     }
     $('#account').hidden=shelfOffline||publicRead;
     if(publicRead){$('#semanticSearch').disabled=true;$('#semanticSearch').closest('label').hidden=true;}
-    if(!publicRead&&OpenBookOffline.available&&(!directView||navigator.serviceWorker.controller)){
+    if(!publicRead&&OpenBookOffline.available&&(!serverState.direct_view||navigator.serviceWorker.controller)){
       // A changed deployment must not offer a previous site’s cached shelf as direct books.
-      const ids=directView?[]:library.filter(book=>!book.local&&book.public===true).map(book=>book.id);
+      const ids=serverState.direct_view?[]:serverState.books.filter(book=>!book.local&&book.public===true).map(book=>book.id);
       OpenBookOffline.send(shelfOffline?'list':'reconcile',{ids}).then(found=>{
         if(current!==ticket)return;
         savedBooks=new Set(found);
@@ -378,6 +388,7 @@ async function route(forceDirect=false){
     }
     $('#account').textContent=admin?'退出管理':'登录';
     const [,kind,id,cid,jump]=requestedHash.split('/');
+    if(kind==='read'){const alias=library.find(b=>b.legacyId===id);if(alias){history.replaceState(null,'',url(alias.id,cid)+(jump?'/'+jump:''));return route();}}
     const active=kind==='read' && library.find(b=>b.id===id);
     if(!active||active.unavailable){
       if(!await Reader.hide())return;
