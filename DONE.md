@@ -1,5 +1,10 @@
 # Done
 
+## 0.2.1-dev.15 · 书架长标题省略
+
+- 公共与私人书架的封面、列表均使用单行省略号；卡片保留完整书名及悬停提示，不改封面题字、原始书目、检索与阅读详情。原生端已有单行规则，仅补四项实际溢出及点击测试。
+- [PR #27](https://github.com/Jangtsorngnan/openbook-project/pull/27) 精确 `a4756aa` 的 [Rust 三平台、Node 27 项、Git 11 项及 Chromium 320/390/1440](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51651645699)、[Flutter 83 项、Android APK 与 iOS 无签名归档](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51651645707) 均通过。README 四张书架图换成本轮真实 Chromium 公版书目演示；无实机或真实公网部署验收。
+
 ## 0.2.1-dev.14 · 官方 Git 根索引与单章校订投稿
 
 - Rust、Web、App 统一固定 Git 根索引；有官网时优先可信有效登记（包括明确空配置），无官网或失败时直接获取 Git 根，再回退最后有效登记缓存或内置公版目录。校验 canonical 来源 ID、必需字段、Unicode 长度和时间戳，损坏登记不覆盖有效缓存、旧后端快照不复活已撤回分仓；过时登记只能读缓存目录及已有私人副本，不自动获取新内容。独立私人订阅、已下载书、收藏和进度保留。Web 显示缓存时间，App 显示缓存状态。
