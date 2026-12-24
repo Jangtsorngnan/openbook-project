@@ -259,6 +259,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/libraries/{source}", axum::routing::delete(library::remove_source))
         .route("/api/libraries/{source}/catalog",
             get(library::catalog).post(library::refresh).delete(library::clear_catalog))
+        .route("/api/libraries/{source}/books/{book}/cover", get(library::cover))
         .route("/api/libraries/{source}/books/{book}", post(library::download))
         .route("/api/book/{key}", get(routes::get_book).put(routes::put_visibility))
         .route(
