@@ -148,6 +148,10 @@ void main() {
         'id': 'A',
         'title': 'Official',
         'path': 'A',
+        'source_language': 'en',
+        'translation_languages': ['de', 'es', 'fr', 'ja', 'ru', 'zh'],
+        'edition': 'JA',
+        'edition_languages': {'JA': 'ja'},
         'locator': {
           'kind': 'repo-relative',
           'manifest': 'A/manifest.json',
@@ -183,6 +187,8 @@ void main() {
     final fromSite = (await load()).single;
     expect(calls, [site]);
     expect(fromSite.catalog, official);
+    expect(fromSite.shelfSummary().languageSummary(maxTranslations: 2), '原 英 · 译 中 日');
+    expect(fromSite.shelfSummary().languageSummary(), '原 英 · 译 中 日 德 西 法 俄');
     expect(fromSite.manifest, site.resolve('A/manifest.json'));
     expect(fromSite.fallbackManifest, official.resolve('A/manifest.json'));
     final storage = LocalStorage(rootDir: Directory(p.join(root.path, 'private')));
