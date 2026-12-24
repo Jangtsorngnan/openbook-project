@@ -2,7 +2,7 @@
 
 Run cargo build --release --locked; then from repository root:
   python app/tests/perf_search_http.py --rust-bin app/target/release/openbook-server
-  python app/tests/perf_search_http.py --rust-bin ... --books 10,100,500 --samples 31
+  python app/tests/perf_search_http.py --rust-bin ... --books 10,100,500 --samples 31 --concurrency 1,5
   # Optional: real configured official HTTPS origin and proxy, not a fixture substitute:
   python app/tests/perf_search_http.py --rust-bin ... --books 10 --proxy-samples 5
 
@@ -11,6 +11,7 @@ RSS and HWM are the server process Linux /proc values, null on other OSes.
 No absolute timing assertions: hardware, filesystem and network affect these numbers.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import json
@@ -58,6 +59,25 @@ def req(port,path,timeout=120):
     finally: conn.close()
 
 
+def checked_request(port,path,expected):
+    status,body,elapsed=req(port,path)
+    assert status==200,(status,body[:300]); result=json.loads(body)
+    assert result['total_books']==expected,(path,expected,result['total_books'])
+    return elapsed,len(body)
+
+
+def measure_batch(port,path,expected,samples,concurrency):
+    # Closed-loop independent requests. One HTTP connection per request, same query
+    # for comparability; wall-clock throughput includes client scheduling/validation.
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        start=time.perf_counter()
+        results=list(pool.map(lambda _:checked_request(port,path,expected),range(samples)))
+        wall=time.perf_counter()-start
+    times,sizes=zip(*results)
+    return {'concurrency':concurrency,'warm':stats(times),'batch_wall_ms':wall*1000,
+            'requests_per_second':samples/wall,'response_bytes':max(sizes)}
+
+
 def proc_mem(pid):
     try:
         info=Path(f'/proc/{pid}/status').read_text(); result={}
@@ -98,13 +118,11 @@ def run(args,count):
                 cases=[('title',f'volume {count-1:06}',1),('author','作者07',(count-1-7)//10+1 if count>7 else 0),('tag','哲学',(count-1-7)//10+1 if count>7 else 0),('content','uniquephraseonlylast',1),('content','nevermatchedtokenzero',0)]
                 for field,q,expected in cases:
                     path='/api/search?'+urlencode({'mode':'exact','field':field,'q':q,'limit':30})
-                    times=[]; first=None; sizes=[]; before=proc_mem(proc.pid)
-                    for repeat in range(args.samples+1):
-                        status,body,elapsed=req(port,path); assert status==200,(status,body[:300]); result=json.loads(body)
-                        assert result['total_books']==expected,(field,q,expected,result['total_books'])
-                        if repeat==0:first=elapsed
-                        else:times.append(elapsed);sizes.append(len(body))
-                    emit(layer='http-search',books=count,field=field,query=q,expected_matches=expected,first_ms=first,warm=stats(times),response_bytes=max(sizes),rss_before=before,rss_after=proc_mem(proc.pid))
+                    first,_=checked_request(port,path,expected)
+                    for concurrency in args.concurrency:
+                        before=proc_mem(proc.pid)
+                        metrics=measure_batch(port,path,expected,args.samples,concurrency)
+                        emit(layer='http-search',books=count,field=field,query=q,expected_matches=expected,first_ms=first,rss_before=before,rss_after=proc_mem(proc.pid),**metrics)
                 if args.proxy_samples:
                     st,body,_=req(port,'/api/public-sources'); assert st==200
                     source=next(s for s in json.loads(body) if s['kind']=='official')
@@ -127,7 +145,10 @@ def run(args,count):
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--rust-bin',required=True,type=Path);p.add_argument('--books',default='10,100,500');p.add_argument('--chapters',type=int,default=8);p.add_argument('--blocks',type=int,default=24);p.add_argument('--samples',type=int,default=31);p.add_argument('--proxy-samples',type=int,default=0);args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--rust-bin',required=True,type=Path);p.add_argument('--books',default='10,100,500');p.add_argument('--chapters',type=int,default=8);p.add_argument('--blocks',type=int,default=24);p.add_argument('--samples',type=int,default=31);p.add_argument('--concurrency',default='1',help='Comma-separated worker counts, e.g. 1,5');p.add_argument('--proxy-samples',type=int,default=0);args=p.parse_args()
     counts=[int(x) for x in args.books.split(',')]; assert counts and 1<=min(counts)<=max(counts)<=1000 and 1<=args.chapters<=30 and 1<=args.blocks<=100 and 1<=args.samples<=100 and 0<=args.proxy_samples<=10
+    try:args.concurrency=list(dict.fromkeys(int(x) for x in args.concurrency.split(',')))
+    except ValueError:p.error('concurrency must be comma-separated integers')
+    if not args.concurrency or any(not 1<=n<=min(10,args.samples) for n in args.concurrency):p.error('concurrency must be 1–10 and no greater than samples')
     if not args.rust_bin.is_file():p.error('release Rust server binary missing; build first')
     for n in counts:run(args,n)
