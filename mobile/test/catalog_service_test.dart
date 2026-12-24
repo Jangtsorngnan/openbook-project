@@ -12,6 +12,62 @@ import 'package:openbook_mobile/services/git_sync_service.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('official site is preferred, then GitHub, then the same offline cache', () async {
+    final root = await Directory.systemTemp.createTemp('official-site-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final official = CatalogService.catalogUri(GitRepoSource.defaultPreset());
+    final site = Uri.parse('https://official.example/catalog.json');
+    final calls = <Uri>[];
+    final body = jsonEncode({
+      'schema': 1,
+      'books': [{
+        'id': 'A',
+        'title': 'Official',
+        'path': 'A',
+        'locator': {
+          'kind': 'repo-relative',
+          'manifest': 'A/manifest.json',
+          'sha256': '0' * 64,
+        },
+      }],
+    });
+    var stage = 0;
+    final client = MockClient((request) async {
+      calls.add(request.url);
+      if (request.url == site && stage == 0 ||
+          request.url == official && stage == 1) {
+        return http.Response(body, 200);
+      }
+      return http.Response('unavailable', 503);
+    });
+    final service = CatalogService(defaultClient: client);
+    var cached = false;
+    Future<List<CatalogBook>> load() => service.loadOfficial(
+      siteCatalogUrl: site.toString(), cacheDir: root, onCached: () => cached = true,
+    );
+    final fromSite = (await load()).single;
+    expect(calls, [site]);
+    expect(fromSite.catalog, official);
+    expect(fromSite.manifest, site.resolve('A/manifest.json'));
+    expect(fromSite.fallbackManifest, official.resolve('A/manifest.json'));
+    stage = 1;
+    calls.clear();
+    final fromGit = (await load()).single;
+    expect(calls, [site, official]);
+    expect(fromGit.localId, fromSite.localId);
+    expect(cached, isFalse);
+    stage = 2;
+    calls.clear();
+    final offline = (await load()).single;
+    expect(calls, [site, official]);
+    expect(offline.localId, fromSite.localId);
+    expect(cached, isTrue);
+    expect(root.listSync().length, 1);
+    final settings = const AppSettings().copyWith(officialCatalogUrl: site.toString());
+    expect(AppSettings.fromJson(settings.toJson()).officialCatalogUrl, site.toString());
+    expect(() => CatalogService.officialTransportUri('https://a:b@official.example/catalog.json'), throwsA(isA<Exception>()));
+  });
+
   test('Only safe lightweight same-origin cover previews are fetched, never chapter or manifest', () async {
     final seen = <Uri>[];
     const source = GitRepoSource(
