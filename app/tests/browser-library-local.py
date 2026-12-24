@@ -93,6 +93,25 @@ with sync_playwright() as pw:
         lib.close();
         const reopened=await openBrowserLibrary({database:'openbook-v1-upgrade-test'});
         assert((await reopened.directoryStatus()).configured,'saved directory handle persisted');
+        // Capture destination at the start of an acquisition, hold it behind a
+        // controlled network barrier, then change the folder during the wait.
+        const alternate=await root.getDirectoryHandle('alternate-library',{create:true});
+        let release;const barrier=new Promise(resolve=>release=resolve);
+        const inFlight=(async()=>{const destination=reopened.captureDestination();await barrier;return reopened.saveBook({id:'r'+'c'.repeat(64),summary:{},files:map,destination});})();
+        await reopened.setDirectory(alternate);release();const changed=await inFlight;
+        assert(changed.directoryWarning&&await reopened.book('r'+'c'.repeat(64)),'changed directory retains verified browser copy with warning');
+        const otherNames=[];for await(const [n] of alternate.entries())otherNames.push(n);
+        assert(otherNames.length===0,'in-flight acquisition never writes to newly selected folder');
+        const originalNames=[];for await(const [n] of folder.entries())originalNames.push(n);
+        assert(JSON.stringify(originalNames.sort())===JSON.stringify(names.sort()),'changed destination did not write old folder either');
+        await reopened.setDirectory(folder);
+        let releaseUnlink;const unlinkBarrier=new Promise(resolve=>releaseUnlink=resolve);
+        const unlinkInFlight=(async()=>{const destination=reopened.captureDestination();await unlinkBarrier;return reopened.saveBook({id:'r'+'d'.repeat(64),summary:{},files:map,destination});})();
+        await reopened.forgetDirectory();releaseUnlink();const unlinked=await unlinkInFlight;
+        assert(unlinked.directoryWarning&&await reopened.book('r'+'d'.repeat(64)),'unlink during download retains browser copy with warning');
+        const unlinkNames=[];for await(const [n] of folder.entries())unlinkNames.push(n);
+        assert(JSON.stringify(unlinkNames.sort())===JSON.stringify(names.sort()),'unlink during acquisition did not write old folder');
+        await reopened.setDirectory(folder);
         access='denied';assert((await reopened.directoryStatus()).permission==='denied','revocation visible');
         let rejected=false;try{await reopened.syncDirectory()}catch{rejected=true}assert(rejected,'revoked access blocks scan');
         const fallback=await reopened.saveBook({id:'r'+'b'.repeat(64),summary:{},files:map});
