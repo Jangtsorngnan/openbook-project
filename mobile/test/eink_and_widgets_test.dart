@@ -244,7 +244,7 @@ void main() {
       expect(find.byKey(const Key('book_more_languages_多语测试')), findsOneWidget);
       await tester.tap(find.byKey(const Key('book_more_languages_多语测试')));
       await tester.pumpAndSettle();
-      expect(find.text('原 英 · 译 法 日 中'), findsOneWidget);
+      expect(find.text('原 英 · 译 中 法 日'), findsOneWidget);
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
 
@@ -256,6 +256,9 @@ void main() {
       await tester.tap(find.text('日').last);
       await tester.pumpAndSettle();
       expect(controller.selectedLanguage, 'ja');
+      expect(find.byKey(const Key('book_languages_多语测试')), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('book_languages_多语测试'))).data,
+          '原 英 · 译 日 中');
       expect(find.byKey(const Key('book_card_山谷来信')), findsNothing);
       expect(find.byKey(const Key('book_card_多语测试')), findsOneWidget);
       await tester.enterText(find.byKey(const Key('search_input')), '山谷');
