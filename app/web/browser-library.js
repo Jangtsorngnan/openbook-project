@@ -191,7 +191,8 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     return pairs(m)===pairs(old.manifest)?m.id:null;
   }
   async function syncDirectory(){
-    fail(directory&&await permission(directory,'read')==='granted','文件夹权限已失效；请重新授权');
+    const selected=directory;
+    fail(selected&&await permission(selected,'read')==='granted','文件夹权限已失效；请重新授权');
     const results=[],skipped=[];let visited=0;
     async function ingest(book,data){
       try{
@@ -205,9 +206,9 @@ export async function openBrowserLibrary({database='openbook-private-library',in
         results.push(prepared.record.id);
       }catch(error){skipped.push(String(book.name||'书稿')+': '+error.message);}
     }
-    const direct=await getChild(directory,'数据');
-    if(direct)await ingest(directory,direct);
-    for await(const [name,handle] of directory.entries()){
+    const direct=await getChild(selected,'数据');
+    if(direct)await ingest(selected,direct);
+    for await(const [name,handle] of selected.entries()){
       fail(++visited<=1000,'文件夹项目太多；请选择更具体的书库目录');
       if(handle.kind!=='directory'||name==='数据'||!part(name))continue;
       const data=await getChild(handle,'数据');if(data)await ingest(handle,data);
@@ -215,15 +216,15 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     return {ids:[...new Set(results)],skipped};
   }
   async function writeDirectory(result){
-    if(!directory)return;
+    const selected=directory;if(!selected)return;
     // A chosen destination is authoritative. Never silently switch destinations
     // if the browser revokes access; the existing IndexedDB copy is untouched.
-    fail(await permission(directory)==='granted','文件夹写入权限已失效，请在私人书架重新授权，或取消关联后使用浏览器存储');
+    fail(await permission(selected)==='granted','文件夹写入权限已失效，请在私人书架重新授权，或取消关联后使用浏览器存储');
     // A random, fresh child avoids any collision with a user-owned book folder.
     // The manifest is published last; an incomplete directory is not imported.
     const folderName='openbook-'+result.record.id.slice(0,48)+'-'+crypto.randomUUID();
-    fail(!await getChild(directory,folderName)&&!await getFile(directory,folderName),'新目录名称意外冲突，请重试');
-    const root=await directory.getDirectoryHandle(folderName,{create:true});
+    fail(!await getChild(selected,folderName)&&!await getFile(selected,folderName),'新目录名称意外冲突，请重试');
+    const root=await selected.getDirectoryHandle(folderName,{create:true});
     async function writeFile(path,bytes){
       const segments=path.split('/');let parent=root;
       for(const segment of segments.slice(0,-1))parent=await parent.getDirectoryHandle(segment,{create:true});
