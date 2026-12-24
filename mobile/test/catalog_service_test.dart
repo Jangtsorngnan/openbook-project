@@ -51,7 +51,11 @@ void main() {
           request.url == official && stage == 1) {
         return http.Response(body, 200);
       }
-      if (stage == 0 && request.url.host == official.host) {
+      if (stage == 0 && request.url.host == site.host &&
+          request.url != site) {
+        return http.Response('bad mirror payload', 200);
+      }
+      if (stage <= 1 && request.url.host == official.host) {
         final relative = request.url.pathSegments.skip(official.pathSegments.length - 1).join('/');
         if (relative == 'A/manifest.json') return http.Response.bytes(manifest, 200);
         if (relative.startsWith('A/') && files.containsKey(relative.substring(2))) {
@@ -74,6 +78,7 @@ void main() {
     await service.install(fromSite, booksDir: storage.booksDir);
     final installed = (await storage.listBooks()).single;
     expect(installed.id, fromSite.localId);
+    expect(CatalogService.receipt(Directory(installed.dirPath))?['catalog'], official.toString());
     expect(calls.contains(site.resolve('A/manifest.json')), isTrue);
     expect(calls.contains(official.resolve('A/manifest.json')), isTrue);
     stage = 1;
@@ -81,6 +86,8 @@ void main() {
     final fromGit = (await load()).single;
     expect(calls, [site, official]);
     expect(fromGit.localId, fromSite.localId);
+    await service.install(fromGit, booksDir: storage.booksDir);
+    expect((await storage.listBooks()).single.id, installed.id);
     expect(cached, isFalse);
     stage = 2;
     calls.clear();
@@ -88,6 +95,8 @@ void main() {
     expect(calls, [site, official]);
     expect(offline.localId, fromSite.localId);
     expect(cached, isTrue);
+    await expectLater(service.install(offline, booksDir: storage.booksDir), throwsA(isA<Exception>()));
+    expect((await storage.listBooks()).single.id, installed.id);
     expect(root.listSync().whereType<File>().length, 1);
     final settings = const AppSettings().copyWith(officialCatalogUrl: site.toString());
     expect(AppSettings.fromJson(settings.toJson()).officialCatalogUrl, site.toString());
