@@ -1,0 +1,60 @@
+name: OpenBook search performance baseline (Linux release)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/tests/perf_search.rs'
+      - 'app/tests/perf_search_http.py'
+      - '.github/workflows/search-performance.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openbook-search-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare release toolchain and environment record
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          mkdir -p "$RUNNER_TEMP/openbook-search-performance"
+          {
+            git rev-parse HEAD
+            rustc +stable --version
+            uname -a
+            lscpu
+            free -h
+            df -T .
+          } > "$RUNNER_TEMP/openbook-search-performance/environment.txt"
+      - name: Metadata scales 100 to 100,000 (no external service)
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          cargo +stable test --manifest-path app/Cargo.toml --release --locked --no-default-features --test perf_search -- --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/openbook-search-performance/metadata.log"
+      - name: Real Rust reader over loopback, 10/100/500 synthetic books
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          cargo +stable build --manifest-path app/Cargo.toml --release --locked --no-default-features
+          python app/tests/perf_search_http.py --rust-bin app/target/release/openbook-server --books 10,100,500 --chapters 8 --blocks 24 --samples 31 --concurrency 1,5 | tee "$RUNNER_TEMP/openbook-search-performance/http.jsonl"
+      - name: Upload measurements, including partial output on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openbook-search-performance
+          path: ${{ runner.temp }}/openbook-search-performance/
+          if-no-files-found: warn
+          retention-days: 14

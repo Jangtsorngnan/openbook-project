@@ -12,10 +12,18 @@ import 'openbook_parser.dart';
 
 /// 管理 OpenBook 本地文档目录：内置示例书展开、书目扫描、元数据原子写回、设置与阅读进度持久化。
 class LocalStorage {
-  LocalStorage({required this.rootDir, this.parser = const OpenBookParser()});
+  LocalStorage({
+    required this.rootDir,
+    this.parser = const OpenBookParser(),
+    this.replaceFileForTesting,
+  });
 
   final Directory rootDir;
   final OpenBookParser parser;
+  // Fault injection is used only by storage tests; recovery always uses the
+  // real filesystem rename, even when replacement fails.
+  final void Function(File temporary, File target)? replaceFileForTesting;
+  final Set<String> _recoveredPaths = <String>{};
 
   bool _restoredCatalogCopies = false;
 
@@ -31,6 +39,7 @@ class LocalStorage {
       File(p.join(stateDir.path, 'download-metadata', '$bookId.json'));
 
   Map<String, String> loadFavorites() {
+    _recoverAtomicFile(_favoritesFile);
     try {
       if (!_favoritesFile.existsSync()) return {};
       final data = jsonDecode(_favoritesFile.readAsStringSync()) as Map;
@@ -47,6 +56,7 @@ class LocalStorage {
 
   BookSummary _withDownloadMetadata(BookSummary book) {
     final file = _downloadMetadata(book.id);
+    _recoverAtomicFile(file);
     try {
       if (!file.existsSync()) return book;
       final info = jsonDecode(file.readAsStringSync()) as Map;
@@ -86,6 +96,7 @@ class LocalStorage {
   /// 首次启动自动展开内置示例书《山谷来信》到本地文档目录，实现零网络开箱即读。
   Future<bool> seedDemoBookIfNeeded({AssetBundle? bundle}) async {
     await ensureDirectories();
+    _recoverAtomicFile(_demoSeededMarker);
     if (_demoSeededMarker.existsSync()) {
       return false;
     }
@@ -128,17 +139,22 @@ class LocalStorage {
   Future<List<BookSummary>> listBooks() async {
     await ensureDirectories();
     final books = <BookSummary>[];
-    final managed = CatalogService.copies(booksDir);
+    // Keep the same directory instances for the scan. booksDir is a getter
+    // that constructs a new Directory, not a value-equal filesystem handle.
+    final localRoot = booksDir;
+    final managed = CatalogService.copies(localRoot);
     if (!_restoredCatalogCopies) {
-      await CatalogService.recover(booksDir);
+      await CatalogService.recover(localRoot);
       _restoredCatalogCopies = true;
     }
-    for (final root in [booksDir, managed]) {
+    for (final root in [localRoot, managed]) {
       if (!root.existsSync()) continue;
       for (final entity in root.listSync(followLinks: false)) {
         if (entity is! Directory || p.basename(entity.path).startsWith('.')) {
           continue;
         }
+        // A killed metadata save may have left the previous project file.
+        if (root == localRoot) _recoverAtomicFile(_projectFile(entity));
         final source = root == managed
             ? CatalogService.sourceLabel(entity)
             : null;
@@ -162,6 +178,10 @@ class LocalStorage {
     BookSummary? downloadedBook,
   }) async {
     final bookDir = Directory(bookDirPath);
+    final projectFile = _projectFile(bookDir);
+    if (downloadedBook == null || downloadedBook.catalogSource == null) {
+      _recoverAtomicFile(projectFile);
+    }
     final current = parser.readProjectMeta(bookDir);
     final cleanTags = <String>[];
     for (final tag in tags) {
@@ -191,7 +211,6 @@ class LocalStorage {
       tags: cleanTags,
     );
 
-    final projectFile = File(p.join(bookDir.path, '数据', '项目.json'));
     if (!projectFile.parent.existsSync()) {
       await projectFile.parent.create(recursive: true);
     }
@@ -213,6 +232,7 @@ class LocalStorage {
 
   Future<AppSettings> loadSettings() async {
     await ensureDirectories();
+    _recoverAtomicFile(settingsFile);
     if (!settingsFile.existsSync()) {
       return const AppSettings();
     }
@@ -243,6 +263,7 @@ class LocalStorage {
 
   Future<Map<String, ReadingProgress>> loadAllProgress() async {
     await ensureDirectories();
+    _recoverAtomicFile(progressFile);
     if (!progressFile.existsSync()) {
       return <String, ReadingProgress>{};
     }
@@ -275,6 +296,7 @@ class LocalStorage {
   }
 
   Map<String, ReadingProgress> _readAllProgressSync() {
+    _recoverAtomicFile(progressFile);
     if (!progressFile.existsSync()) {
       return <String, ReadingProgress>{};
     }
@@ -300,6 +322,8 @@ class LocalStorage {
 
   Future<List<GitRepoSource>> loadRepos() async {
     await ensureDirectories();
+    _recoverAtomicFile(_repoPresetMigrationMarker);
+    _recoverAtomicFile(reposFile);
     final migratedBefore = _repoPresetMigrationMarker.existsSync();
     if (!reposFile.existsSync()) {
       if (migratedBefore) return <GitRepoSource>[];
@@ -365,6 +389,7 @@ class LocalStorage {
   }
 
   Future<void> _markRepoPresetMigrated() async {
+    _recoverAtomicFile(_repoPresetMigrationMarker);
     if (!_repoPresetMigrationMarker.existsSync()) {
       await _atomicWriteString(_repoPresetMigrationMarker, '1\n');
     }
@@ -375,24 +400,170 @@ class LocalStorage {
     await _atomicWriteString(reposFile, '${encoder.convert(repos)}\n');
   }
 
-  Future<void> _atomicWriteString(File target, String content) async {
-    if (!target.parent.existsSync()) {
-      target.parent.createSync(recursive: true);
-    }
-    final tmp = File(
-      '${target.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
+  static File _projectFile(Directory bookDir) =>
+      File(p.join(bookDir.path, '数据', '项目.json'));
+
+  // In a user's book directory even reserved-looking names can be user files.
+  // Never remove a directory merely because its name resembles our staging.
+  static Directory _previous(File target) => Directory(
+    p.join(target.parent.path, '.${p.basename(target.path)}.openbook-previous'),
+  );
+  static String _stagingPrefix(File target) =>
+      '.${p.basename(target.path)}.openbook-write-';
+  static const _ownerName = 'openbook-owner';
+  static String _ownerMarker(File target) =>
+      'OpenBook atomic storage v1\n${p.normalize(target.absolute.path)}\n';
+
+  Directory _createOwnedStage(File target) {
+    final stage = target.parent.createTempSync(_stagingPrefix(target));
+    File(p.join(stage.path, _ownerName)).writeAsStringSync(
+      _ownerMarker(target), flush: true,
     );
-    tmp.writeAsStringSync(content, encoding: utf8, flush: true);
+    return stage;
+  }
+
+  List<File>? _ownedFiles(Directory dir, File target, {bool backup = false}) {
     try {
+      if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        return null;
+      }
+      final marker = File(p.join(dir.path, _ownerName));
+      final expected = utf8.encode(_ownerMarker(target));
+      if (FileSystemEntity.typeSync(marker.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          marker.lengthSync() != expected.length ||
+          marker.readAsStringSync() != _ownerMarker(target)) {
+        return null;
+      }
+      final files = <File>[];
+      final allowed = {_ownerName, 'previous', if (!backup) 'payload'};
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File ||
+            !allowed.contains(p.basename(entity.path)) ||
+            FileSystemEntity.typeSync(entity.path, followLinks: false) !=
+                FileSystemEntityType.file) {
+          return null;
+        }
+        files.add(entity);
+      }
+      return files;
+    } on FileSystemException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  void _cleanOwned(Directory dir, File target) {
+    final files = _ownedFiles(dir, target);
+    if (files == null) return;
+    try {
+      // No recursive deletion, no traversal of symlinks, and never remove
+      // unidentified entries. Keep the ownership marker until the end.
+      for (final file in files.where((f) => p.basename(f.path) != _ownerName)) {
+        if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+                FileSystemEntityType.directory ||
+            FileSystemEntity.typeSync(file.path, followLinks: false) !=
+                FileSystemEntityType.file) return;
+        file.deleteSync();
+      }
+      if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+              FileSystemEntityType.directory ||
+          dir.listSync(followLinks: false).length != 1) return;
+      final marker = File(p.join(dir.path, _ownerName));
+      if (FileSystemEntity.typeSync(marker.path, followLinks: false) !=
+          FileSystemEntityType.file) return;
+      marker.deleteSync();
+      dir.deleteSync();
+    } on FileSystemException {
+      // Retry only identified app-owned files on the next app launch.
+    }
+  }
+
+  void _retireBackup(Directory backup, File target) {
+    if (_ownedFiles(backup, target, backup: true) == null) return;
+    try {
+      // Release the reserved backup path before removing its owner marker.
+      // An app kill during cleanup can only leave a uniquely named staging
+      // directory, not a marker-less fixed directory blocking future saves.
+      final retired = target.parent.createTempSync(_stagingPrefix(target));
+      retired.deleteSync();
+      final moved = backup.renameSync(retired.path);
+      _cleanOwned(moved, target);
+    } on FileSystemException {
+      // Complete live data remains readable; retry on the next access.
+    }
+  }
+
+  void _recoverAtomicFile(File target) {
+    final backup = _previous(target);
+    if (_ownedFiles(backup, target, backup: true) != null) {
+      final previous = File(p.join(backup.path, 'previous'));
+      // A present target is the committed (or unchanged) complete file.
+      // If replacement interrupted after losing the target, restore old bytes.
+      if (!target.existsSync() && previous.existsSync()) {
+        previous.renameSync(target.path);
+      }
+      _retireBackup(backup, target);
+    }
+    // On first access, inspect only candidate sibling directories, and delete
+    // exclusively stages containing our exact ownership marker and known files.
+    if (_recoveredPaths.add(p.normalize(target.absolute.path)) &&
+        target.parent.existsSync()) {
+      for (final entity in target.parent.listSync(followLinks: false)) {
+        if (entity is Directory &&
+            p.basename(entity.path).startsWith(_stagingPrefix(target))) {
+          _cleanOwned(entity, target);
+        }
+      }
+    }
+  }
+
+  Future<void> _atomicWriteString(File target, String content) async {
+    // No await between staging, replacement, and cleanup: this also keeps
+    // saveProgress's read/modify/write serialized within the app isolate.
+    _recoverAtomicFile(target);
+    target.parent.createSync(recursive: true);
+    final staging = _createOwnedStage(target);
+    final payload = File(p.join(staging.path, 'payload'));
+    final backup = _previous(target);
+    Directory? stagedBackup;
+    try {
+      payload.writeAsStringSync(content, encoding: utf8, flush: true);
       if (target.existsSync()) {
-        target.deleteSync();
+        // An existing non-transaction entry is never silently overwritten.
+        if (FileSystemEntity.typeSync(backup.path, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+          throw FileSystemException('Reserved backup path already exists', backup.path);
+        }
+        stagedBackup = _createOwnedStage(target);
+        final saved = File(p.join(stagedBackup.path, 'previous'));
+        saved.writeAsBytesSync(target.readAsBytesSync(), flush: true);
+        stagedBackup.renameSync(backup.path);
+        stagedBackup = null;
       }
-      tmp.renameSync(target.path);
-    } catch (_) {
-      tmp.copySync(target.path);
-      if (tmp.existsSync()) {
-        tmp.deleteSync();
+      try {
+        final replace = replaceFileForTesting;
+        if (replace == null) {
+          payload.renameSync(target.path);
+        } else {
+          replace(payload, target);
+        }
+      } catch (_) {
+        // A failed rename should not remove the destination on a normal local
+        // filesystem; restore its original bytes even on abnormal failure.
+        final previous = File(p.join(backup.path, 'previous'));
+        if (_ownedFiles(backup, target, backup: true) != null &&
+            previous.existsSync() && !target.existsSync()) {
+          previous.renameSync(target.path);
+        }
+        rethrow;
       }
+      _retireBackup(backup, target);
+    } finally {
+      if (stagedBackup != null) _cleanOwned(stagedBackup, target);
+      _cleanOwned(staging, target);
     }
   }
 }
