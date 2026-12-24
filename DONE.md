@@ -1,5 +1,12 @@
 # Done
 
+## 0.2.1-dev.12 · 本地目录、恢复与搜索基准
+
+- 浏览器支持用户主动授权的私人目录和下载位置；按书获取并校验后写入，避免与现存书冲突、静默覆盖或上传。读取、扫描、下载失败及授权不可用时保留浏览器本地数据，兼容目录/标准 ZIP 导入及 ZIP 下载降级。真实 Chromium 使用隔离的浏览器文件系统（OPFS）模拟获准目录、撤销/拒绝权限与冲突回退，未操作真实私人文件夹。
+- 原生设置、阅读位置与改稿数据写入增加原子替换和中断恢复，测试核验损坏主文件、遗留临时/备份文件及恢复路径；正常数据和旧版读取保持兼容。真实手机掉电及存储故障另验。
+- 同口径 [Linux release 搜索基准](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51618407017) 实测：1 万与 10 万条纯内存书目标题搜索 P95 分别为 **1.51、17.30 ms**；10 万条作者/标签 P95 分别为 10.78、8.79 ms，最高观测 RSS 约 115 MiB。500 本合成书（每本 8 章、每章 24 段，共 96,000 段、书稿约 52.4 MiB）真实 Rust HTTP 单并发标题/正文最后位置命中 P95 为 **248.45、472.77 ms**，并发 5 时为 664.87、1,682.73 ms；进程启动至 HTTP 就绪 21.44 ms，最高观测 RSS 约 20.6 MiB。以上为 GitHub Linux runner、31 样本每档，纯书目规模与全文规模不同；第一次查询非 OS 冷磁盘，未测公网代理、跨仓索引或低配实机。详见 [可重复基准](app/tests/PERFORMANCE.md)。
+- [PR #24](https://github.com/Jangtsorngnan/openbook-project/pull/24) 精确 `92deb3d` 的 [Rust Windows/Linux x64/ARM64、真实 Chromium 320/390/1440、目录/ZIP 与小规模基准 smoke](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51618407031)、[Flutter 分析及 76 项测试（含恢复用例）、Android APK、iOS 无签名归档](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51618407033) 六项及完整独立基准均通过，已合入主仓。公网/CORS、真实物理目录及手机系统权限、真机部署仍另验；未更改真实书库及 README 截图。
+
 ## 0.2.1-dev.11 · 公共统一、官网回退与私人订阅
 
 - Web、App 仅保留公共与私人入口；站内公开阅读归公共，保留站内发布及管理员管理。公共默认官方公版目录，官网固定官方传输失败或目录损坏时直接读取 canonical GitHub，双失联保留有效目录缓存及私人入口；切换运输地址不改变书籍 ID，旧收藏、阅读进度和个人改稿保留。
