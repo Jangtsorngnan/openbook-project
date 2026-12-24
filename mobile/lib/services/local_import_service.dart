@@ -14,7 +14,6 @@ import 'git_sync_service.dart';
 class LocalImportService {
   const LocalImportService({this.zipService = const GitSyncService()});
   final GitSyncService zipService;
-  static final _busy = <String>{};
 
   Future<Uint8List?> pickArchive() async {
     final selected = await FilePicker.pickFile(
@@ -43,8 +42,7 @@ class LocalImportService {
     Uint8List bytes, {
     required Directory booksDir,
   }) async {
-    final key = p.canonicalize(booksDir.path);
-    if (!_busy.add(key)) throw const GitSyncException('正在导入，请稍候');
+    final release = GitSyncService.lockLibrary(booksDir);
     Directory? staging;
     final installed = <Directory>[];
     try {
@@ -93,7 +91,8 @@ class LocalImportService {
             ? meta.title
             : p.basename(folder.path);
         final name = GitSyncService.sanitizeFolderName(rawName);
-        if (!names.add(name.toLowerCase()) ||
+        if (RegExp(r'^r[a-f0-9]{64}$', caseSensitive: false).hasMatch(name) ||
+            !names.add(name.toLowerCase()) ||
             !localIdentities.add(_identity(folder, name))) {
           throw GitSyncException('书稿已存在或身份重复：$name；未覆盖原书');
         }
@@ -139,7 +138,7 @@ class LocalImportService {
           await staging.delete(recursive: true);
         }
       } finally {
-        _busy.remove(key);
+        release();
       }
     }
   }

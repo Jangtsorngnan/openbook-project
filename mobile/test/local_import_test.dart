@@ -144,6 +144,12 @@ void main() {
       }
     }
     cases.add(forged);
+    final forgedLocal = zip(valid);
+    final localHeader = ByteData.sublistView(forgedLocal);
+    localHeader.setUint32(22, 1, Endian.little);
+    cases.add(forgedLocal);
+    cases.add(zip({...valid, 'broken/数据/项目.json': '{}'}));
+
     for (final bytes in cases) {
       await expectLater(
         service.importArchive(bytes, booksDir: storage.booksDir),
@@ -159,6 +165,38 @@ void main() {
     await service.importArchive(zip(valid), booksDir: storage.booksDir);
     expect((await storage.listBooks()).single.title, '甲');
   });
+
+  test(
+    'legacy apply and local import share a book-directory write lock',
+    () async {
+      final release = GitSyncService.lockLibrary(storage.booksDir);
+      try {
+        await expectLater(
+          service.importArchive(
+            zip(fixture('本机书')),
+            booksDir: storage.booksDir,
+          ),
+          throwsA(isA<GitSyncException>()),
+        );
+        await expectLater(
+          const GitSyncService().extractAndApplyArchiveBytes(
+            zip(fixture('网络书')),
+            booksDir: storage.booksDir,
+            source: GitRepoSource.defaultPreset(),
+          ),
+          throwsA(isA<GitSyncException>()),
+        );
+        expect(await storage.listBooks(), isEmpty);
+      } finally {
+        release();
+      }
+      await service.importArchive(
+        zip(fixture('本机书')),
+        booksDir: storage.booksDir,
+      );
+      expect((await storage.listBooks()).single.title, '本机书');
+    },
+  );
 
   testWidgets(
     'private shelf Settings opens offline import; cancellation writes nothing',

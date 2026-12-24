@@ -271,7 +271,9 @@ class GitSyncService {
       ),
     );
     await stagingRoot.create(recursive: true);
+    void Function()? release;
     try {
+      release = lockLibrary(booksDir);
       await extractArchiveTo(zipBytes, stagingRoot, onProgress: onProgress);
 
       final discoveredBooks = discoverBookDirectories(stagingRoot);
@@ -355,6 +357,7 @@ class GitSyncService {
 
       return result;
     } finally {
+      release?.call();
       if (stagingRoot.existsSync()) {
         try {
           await stagingRoot.delete(recursive: true);
@@ -363,6 +366,17 @@ class GitSyncService {
         }
       }
     }
+  }
+
+  static final _libraryWrites = <String>{};
+
+  /// One writer for legacy whole ZIP and explicit private imports.
+  static void Function() lockLibrary(Directory booksDir) {
+    final key = p.canonicalize(booksDir.path);
+    if (!_libraryWrites.add(key)) {
+      throw const GitSyncException('书库正在写入，请稍候重试');
+    }
+    return () => _libraryWrites.remove(key);
   }
 
   static const localImportMarker = '.openbook-local-import';
@@ -501,6 +515,14 @@ class GitSyncService {
           plain > maxLocalFileBytes ||
           u16(cursor + 34) != 0)
         bad();
+      final descriptor = (flags & 8) != 0;
+      bool consistent(int localValue, int centralValue) =>
+          localValue == centralValue || (descriptor && localValue == 0);
+      if (!consistent(u32(local + 14), u32(cursor + 16)) ||
+          !consistent(u32(local + 18), compressed) ||
+          !consistent(u32(local + 22), plain)) {
+        bad();
+      }
       total += plain;
       if (total > maxLocalExpandedBytes) bad();
       final start = local + 30 + nameLength + u16(local + 28);
