@@ -1,0 +1,204 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:openbook_mobile/data/local_storage.dart';
+import 'package:openbook_mobile/data/openbook_parser.dart';
+import 'package:openbook_mobile/data/text_drafts.dart';
+import 'package:openbook_mobile/screens/reader_screen.dart';
+import 'package:openbook_mobile/services/catalog_service.dart';
+import 'package:openbook_mobile/state/app_controller.dart';
+import 'package:path/path.dart' as p;
+
+const chapterId = 'C001';
+const blockId = 'C001-B0002';
+const original = 'We reached the inn well after dark.';
+const translation = '我们到旅店时天已经黑了。';
+
+void writeJson(Directory dir, String rel, Object data) {
+  final file = File(p.join(dir.path, rel));
+  file.parent.createSync(recursive: true);
+  file.writeAsStringSync(jsonEncode(data), flush: true);
+}
+
+void seed(Directory dir) {
+  writeJson(dir, '数据/项目.json', {
+    'title': '测试',
+    'edition': 'V1',
+    'source_language': 'en',
+    'target_language': 'zh',
+  });
+  writeJson(dir, '数据/原文/C001.json', [
+    {'id': blockId, 'kind': 'paragraph', 'text': original},
+  ]);
+  writeJson(dir, '数据/V1/C001.json', {blockId: translation});
+  writeJson(dir, '数据/V2/C001.json', {'unused': '其他译文'});
+}
+
+void main() {
+  test('Personal drafts preserve downloaded hashes, isolate editions and same names, and export only a confirmed site ID', () {
+    final root = Directory.systemTemp.createTempSync('draft-test-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    const parser = OpenBookParser();
+    final idA = CatalogService.localId(
+      Uri.parse('https://a.example/catalog.json'),
+      'same',
+    );
+    final idB = CatalogService.localId(
+      Uri.parse('https://b.example/catalog.json'),
+      'same',
+    );
+    final a = Directory(p.join(root.path, 'catalog-copies', idA));
+    final b = Directory(p.join(root.path, 'catalog-copies', idB));
+    final private = Directory(p.join(root.path, 'books', idA));
+    for (final dir in [a, b, private]) {
+      seed(dir);
+    }
+    Map<String, String> hashes() => {
+      for (final file in a.listSync(recursive: true).whereType<File>())
+        file.path: sha256.convert(file.readAsBytesSync()).toString(),
+    };
+    final before = hashes();
+    final book = parser.parseBookSummary(a, catalogSource: '源A')!;
+    final other = parser.parseBookSummary(b, catalogSource: '源B')!;
+    final self = parser.parseBookSummary(private)!;
+    final state = Directory(p.join(root.path, 'state'));
+    final store = TextDraftStore(state, book, 'V1');
+    final base = parser.loadChapter(book, chapterId, edition: 'V1');
+    final block = base.blocks.single;
+    store.save(chapterId, block, '新译文');
+    expect(store.list().single.previous, translation);
+    expect(
+      store.overlay(base, store.list()).blocks.single.translatedText,
+      '新译文',
+    );
+    expect(hashes(), before);
+    expect(TextDraftStore(state, other, 'V1').list(), isEmpty);
+    expect(TextDraftStore(state, self, 'V1').list(), isEmpty);
+    expect(TextDraftStore(state, book, 'V2').list(), isEmpty);
+    expect(
+      TextDraftStore(state, book, 'V2').eligible(chapterId, block),
+      isFalse,
+    );
+    expect(
+      () => store.exportBundle(stationId: idA, confirmed: true),
+      throwsFormatException,
+    );
+    expect(
+      () => store.exportBundle(stationId: 'review-book-v1', confirmed: false),
+      throwsFormatException,
+    );
+    final bundle = jsonDecode(
+      store.exportBundle(stationId: 'review-book-v1', confirmed: true),
+    ) as Map;
+    expect(bundle['format'], 'open-book-library/revisions/2');
+    expect(bundle['book'], {
+      'id': 'review-book-v1',
+      'title': '测试',
+      'edition': 'V1',
+    });
+    expect(bundle['target'], 'V1');
+    expect(bundle['changes'], [
+      {
+        'chapter': chapterId,
+        'id': blockId,
+        'previous': translation,
+        'text': '新译文',
+      },
+    ]);
+    expect(bundle['images'], isEmpty);
+    expect(hashes(), before);
+    final stale = store.list().single;
+    store.save(chapterId, block, '再修订', existing: stale);
+    expect(
+      () => store.restore(chapterId, blockId, expected: stale),
+      throwsStateError,
+    );
+    writeJson(a, '数据/V1/C001.json', {blockId: '底本更新'});
+    final newBase = parser.loadChapter(book, chapterId, edition: 'V1');
+    final pending = store.list().single;
+    expect(store.conflict(pending, newBase.blocks.single), isTrue);
+    expect(
+      store.overlay(newBase, [pending]).blocks.single.translatedText,
+      '底本更新',
+    );
+    expect(
+      () => store.exportBundle(stationId: 'review-book-v1', confirmed: true),
+      throwsStateError,
+    );
+    expect(
+      () => store.save(chapterId, block, '陈旧修改', existing: pending),
+      throwsStateError,
+    );
+    final updated = hashes();
+    store.restore(chapterId, blockId, expected: pending);
+    expect(store.list(), isEmpty);
+    expect(hashes(), updated);
+  });
+
+  testWidgets(
+    'Reader starts locked; unlock, long press, save, reopen and restore',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = Directory.systemTemp.createTempSync('draft-widget-');
+      final storage = LocalStorage(rootDir: root);
+      final controller = AppController(storage: storage);
+      addTearDown(() async {
+        controller.dispose();
+        await root.delete(recursive: true);
+      });
+      await tester.runAsync(controller.initialize);
+      final book = controller.books.first;
+      final file = File(p.join(book.dirPath, '数据/V1/C001.json'));
+      final hash = sha256.convert(file.readAsBytesSync()).toString();
+      final old = const OpenBookParser()
+          .loadChapter(book, 'C001', edition: 'V1')
+          .blocks[1]
+          .translatedText!;
+      Widget reader() => MaterialApp(
+        home: ReaderScreen(controller: controller, book: book),
+      );
+      await tester.pumpWidget(reader());
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('解锁校订'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('reader_draft_lock')));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('锁定校订'), findsOneWidget);
+      await tester.longPress(find.text(old));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('block_edit_draft_action')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('draft_text_input')),
+        '本地校订文本',
+      );
+      await tester.tap(find.byKey(const Key('save_text_draft')));
+      await tester.pumpAndSettle();
+      expect(find.text('本地校订文本'), findsOneWidget);
+      expect(sha256.convert(file.readAsBytesSync()).toString(), hash);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(reader());
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('解锁校订'), findsOneWidget);
+      expect(find.text('本地校订文本'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('reader_draft_lock')));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('本地校订文本'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('block_edit_draft_action')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('restore_text_draft')));
+      await tester.pumpAndSettle();
+      expect(find.text(old), findsOneWidget);
+      expect(TextDraftStore(storage.stateDir, book, 'V1').list(), isEmpty);
+      expect(sha256.convert(file.readAsBytesSync()).toString(), hash);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+}
