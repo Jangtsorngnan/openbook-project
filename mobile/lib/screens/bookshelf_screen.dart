@@ -833,6 +833,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           book: book,
           einkMode: eink,
           listMode: ctrl.settings.shelfListMode,
+          preferredLanguage: ctrl.selectedLanguage,
           onOpen: () => _openBook(book),
           onLongPress: () => _showBookActions(book),
         );
