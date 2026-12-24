@@ -11,6 +11,9 @@ import 'package:openbook_mobile/services/catalog_service.dart';
 import 'package:openbook_mobile/services/git_sync_service.dart';
 import 'package:path/path.dart' as p;
 
+http.Response _registryResponse(String body,int status,{Map<String,String> headers=const {}})=>
+    http.Response.bytes(utf8.encode(body),status,headers:{'content-type':'application/json; charset=utf-8',...headers});
+
 void main() {
   test('registry verification timestamp preserves newer withdrawal and does not renew reads', () async {
     final root=await Directory.systemTemp.createTemp('registered-timestamps-');
@@ -31,17 +34,17 @@ void main() {
     final client=MockClient((r) async {
       calls.add(r.url);
       if(r.url==site){
-        if(phase==0)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'$older'});
-        if(phase==1)return http.Response('[]',200,headers:{'x-openbook-registry':'cache','x-openbook-registry-time':'$newer'});
-        if(phase==2)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'$older'});
-        if(phase==3)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'cache','x-openbook-registry-time':'$older'});
-        if(phase==4)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'${now+999999}'});
-        if(phase==5)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git'});
-        if(phase==7)return http.Response('[]',200,headers:{'x-openbook-registry':'configured'});
-        if(phase>=9&&phase<25)return http.Response(jsonEncode([invalidRows[(phase-9)%4]]),200,headers:{'x-openbook-registry':phase<13||phase>=17&&phase<21?'git':'cache','x-openbook-registry-time':'${DateTime.now().millisecondsSinceEpoch}'});
+        if(phase==0)return _registryResponse(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'$older'});
+        if(phase==1)return _registryResponse('[]',200,headers:{'x-openbook-registry':'cache','x-openbook-registry-time':'$newer'});
+        if(phase==2)return _registryResponse(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'$older'});
+        if(phase==3)return _registryResponse(jsonEncode([row]),200,headers:{'x-openbook-registry':'cache','x-openbook-registry-time':'$older'});
+        if(phase==4)return _registryResponse(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'${now+999999}'});
+        if(phase==5)return _registryResponse(jsonEncode([row]),200,headers:{'x-openbook-registry':'git'});
+        if(phase==7)return _registryResponse('[]',200,headers:{'x-openbook-registry':'configured'});
+        if(phase>=9&&phase<25)return _registryResponse(jsonEncode([invalidRows[(phase-9)%4]]),200,headers:{'x-openbook-registry':phase<13||phase>=17&&phase<21?'git':'cache','x-openbook-registry-time':'${DateTime.now().millisecondsSinceEpoch}'});
       }
-      if(r.url==git&&(phase==6||(phase>=9&&phase<17)))return http.Response(jsonEncode({'schema':1,'revision':'direct','sources':[row]}),200);
-      return http.Response('unavailable',503);
+      if(r.url==git&&(phase==6||(phase>=9&&phase<17)))return _registryResponse(jsonEncode({'schema':1,'revision':'direct','sources':[row]}),200);
+      return _registryResponse('unavailable',503);
     });
     final service=CatalogService(defaultClient:client);
     Future<RegisteredCatalogs> load()=>service.loadRegistered(siteCatalogUrl:'https://site.example/catalog.json',cacheDir:root);
@@ -91,15 +94,15 @@ void main() {
     String envelope(List<Map<String,String>> rows)=>jsonEncode({'schema':1,'revision':'r1','sources':rows});
     final client=MockClient((r) async {
       calls.add(r.url);
-      if(r.url==site && phase==0)return http.Response('[]',200,headers:{'x-openbook-registry':'configured'});
-      if(r.url==site && phase==5)return http.Response(jsonEncode([{'id':id,'url':url,'kind':'community','name':'Community'}]),200);
-      if(r.url==git && phase==1)return http.Response(envelope([{...row,'name':List.filled(40,'书').join(),'category':List.filled(40,'📚').join()},disabled]),200);
-      if(r.url==git && phase==6)return http.Response(envelope([{...row,'name':List.filled(41,'书').join()}]),200);
-      if(r.url==git && phase==7)return http.Response(envelope([{...row,'description':'bad\u0085'}]),200);
-      if(r.url==git && phase==2)return http.Response(envelope([row,{...row,'name':'Duplicate'}]),200);
-      if(r.url==git && phase==3)return http.Response(envelope([{...row,'id':sha256.convert(utf8.encode(official)).toString(),'url':official,'kind':'official'}]),200);
-      if(r.url==uri && phase==1)return http.Response(jsonEncode({'schema':1,'books':[{'id':'one','path':'Book','title':'Fixture','locator':{'kind':'repo-relative','manifest':'Book/manifest.json','sha256':'a'*64}}]}),200);
-      return http.Response('unavailable',503);
+      if(r.url==site && phase==0)return _registryResponse('[]',200,headers:{'x-openbook-registry':'configured'});
+      if(r.url==site && phase==5)return _registryResponse(jsonEncode([{'id':id,'url':url,'kind':'community','name':'Community'}]),200);
+      if(r.url==git && phase==1)return _registryResponse(envelope([{...row,'name':List.filled(40,'书').join(),'category':List.filled(40,'📚').join()},disabled]),200);
+      if(r.url==git && phase==6)return _registryResponse(envelope([{...row,'name':List.filled(41,'书').join()}]),200);
+      if(r.url==git && phase==7)return _registryResponse(envelope([{...row,'description':'bad\u0085'}]),200);
+      if(r.url==git && phase==2)return _registryResponse(envelope([row,{...row,'name':'Duplicate'}]),200);
+      if(r.url==git && phase==3)return _registryResponse(envelope([{...row,'id':sha256.convert(utf8.encode(official)).toString(),'url':official,'kind':'official'}]),200);
+      if(r.url==uri && phase==1)return _registryResponse(jsonEncode({'schema':1,'books':[{'id':'one','path':'Book','title':'Fixture','locator':{'kind':'repo-relative','manifest':'Book/manifest.json','sha256':'a'*64}}]}),200);
+      return _registryResponse('unavailable',503);
     });
     final service=CatalogService(defaultClient:client);
     Future<RegisteredCatalogs> registered({String configured='https://site.example/api/public-library/catalog.json'})=>service.loadRegistered(siteCatalogUrl:configured,cacheDir:root);
