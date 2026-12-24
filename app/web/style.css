@@ -57,7 +57,7 @@ output{min-width:50px;text-align:center;font-size:15px}
 .card .meta>span:first-child:not(:empty){margin-right:auto}
 .card .meta>span:empty{display:none}
 .card{container-type:inline-size}
-.card h3{overflow-wrap:anywhere}
+.card h3{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card .cover strong{font-size:clamp(15px,11.5cqw,28px);line-height:1.38;max-height:5.52em;overflow:hidden}
 .card .cover strong.medium{font-size:9.2cqw}
 .card .cover strong.long{font-size:7cqw}
