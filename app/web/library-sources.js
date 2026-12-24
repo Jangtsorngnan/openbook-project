@@ -66,7 +66,7 @@
     $('#sourceSearch').disabled = !selected;
     $('#refreshCatalog').disabled = !selected;
 
-    $('#removeSource').disabled = !selected;
+    $('#removeSource').disabled = !selected || selected.removable===false;
   }
 
   function read(id) {
@@ -200,7 +200,7 @@
   window.openLibrarySources=open;
   window.showLibraryCatalog=()=>{if(!inline||!dialog.open)open(false,true)};
   window.hideLibraryCatalog=()=>{if(inline){if(dialog.open)dialog.close();inline=false;dialog.classList.remove('inline-catalog');originalParent.append(dialog)}};
-  $('#sourcesButton').onclick=()=>{if(libraryDownloadEnabled){shelf='catalog';searchShelf();}};
+  $('#sourcesButton').onclick=()=>{if(libraryDownloadEnabled)open(true)};
   $('#closeSources').onclick=()=>dialog.close();
   $('#browseSources').onclick=()=>{setTab(false);readCatalog()};
   $('#manageCopies').onclick=()=>{setTab(true);status.textContent='';drawCopies()};

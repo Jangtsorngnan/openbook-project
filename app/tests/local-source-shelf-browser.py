@@ -13,7 +13,7 @@ def item(id,title,local=True,**fields):
                 editions=['V1'],source_language='en',translation_languages=['zh'],start='C001',**fields)
 
 def exercise(browser, url, width):
-    state = {'copies':[], 'cached':set(), 'offline':False}
+    state = {'copies':[], 'cached':set(), 'offline':False, 'damaged':True}
     requests = []
     page = browser.new_page(viewport={'width':width, 'height':844},service_workers='block')
     def api(route):
@@ -26,8 +26,10 @@ def exercise(browser, url, width):
                  item('site','站内发布',False)]+[item(ids[s],'同名书',library_source='源'+s[0]) for s in state['copies']])
         elif path=='libraries':
             data=dict(sources=[dict(id=s,name='源'+s[0],kind='official' if s==A else 'community',
-                  url='https://example.test/'+s+'/catalog.json',cached=s in state['cached']) for s in (A,B)],
-                  copies=[dict(id=ids[s],title='同名书',source_name='源'+s[0],bytes=100,available=True) for s in state['copies']])
+                  url='https://example.test/'+s+'/catalog.json',cached=s in state['cached'],removable=s!=A) for s in (A,B)],
+                  copies=[dict(id=ids[s],title='同名书',source_name='源'+s[0],bytes=100,available=True) for s in state['copies']]+([dict(id='r'+'0'*64,title='损坏副本',source_name='源a',bytes=100,available=False)] if state['damaged'] else []))
+        elif path=='libraries/copies/r'+'0'*64:
+            assert method=='DELETE';state['damaged']=False;data=dict(ok=True)
         elif path.startswith('libraries/') and path.endswith('/catalog'):
             s=path.split('/')[1]
             if method=='POST':
@@ -55,6 +57,18 @@ def exercise(browser, url, width):
     assert not any('/books/' in path for method,path in requests)
     expect(page.locator('#sourcePicker')).to_have_value(A)
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.locator('#sourceOptions summary').click()
+    expect(page.locator('#removeSource')).to_be_disabled()
+    page.locator('#sourceOptions summary').click()
+    page.locator('#shelves [data-shelf="local"]').click()
+    expect(page.locator('#grid .card')).to_have_count(1)
+    page.locator('#sourcesButton').click()
+    expect(page.locator('#sourceCopies')).to_be_visible()
+    expect(page.locator('#downloadedBooks')).to_contain_text('损坏副本')
+    page.get_by_role('button',name='损坏副本 · 移除副本',exact=True).click()
+    expect(page.locator('#downloadedBooks')).not_to_contain_text('损坏副本')
+    page.locator('#closeSources').click()
+    page.locator('#shelves [data-shelf="catalog"]').click()
     page.get_by_role('button',name='同名书 · 下载',exact=True).click()
     expect(page.get_by_role('button',name='同名书 · 阅读',exact=True)).to_be_visible()
     expect(catalog).to_contain_text('未选书')
