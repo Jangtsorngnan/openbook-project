@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from book_records import read_chapters, read_json, unique_object
 from publish_book import export
+from book_metadata import catalog_description
 
 MIB = 1024 * 1024
 
@@ -70,6 +71,8 @@ def entry(folder, key, edition):
                   locator=dict(kind="repo-relative", manifest=f"{key}/manifest.json",
                                sha256=hashlib.sha256(manifest).hexdigest()))
     result.update({k: meta[k] for k in ("source_language", "target_language", "edition_languages") if k in meta})
+    if summary := catalog_description(meta):
+        result["description"] = summary
     return result
 
 

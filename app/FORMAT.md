@@ -39,9 +39,20 @@
 `/api/books` 每项及 `/api/book/{key}` 都提供 `source_language`（字符串或 null）、`translation_languages`（实际可读译文语言去重数组）、`edition_languages`（现存译本的已知语言映射）。空稿可保留版次和语言映射，但不计入可读语言数组；只有原文时合成的兼容版次 V1 不算译本。旧版客户端可忽略新字段。
 
 
+### 可选书目说明
+
+仍写在 `数据/项目.json`，不新增目录、不升级 schema；旧书缺字段时照常读取。
+
+- `description`（字符串）：作品简介。
+- `source_edition`（对象）：实际原文底本，允许 `title`、`editor`、`publisher`、`year`、`pages`、`source_url`、`isbn`、`description`。
+- `edition_metadata`（对象）：以实际译本目录名为键，各版允许 `title`、`translator`、`description`、`coverage`、`year`、`isbn`。不继承其他版的元数据，单版导入和发布只保留所选版的信息。
+- `reference_editions`（数组）：参考出版版本，独立于实际底本和译本，允许 `title`、`author`、`editor`、`translator`、`publisher`、`year`、`pages`、`isbn`、`source_url`、`description`、`language`（语言码）。最多 20 条。
+
+`year` 为 1—9999 整数，其他字段为字符串。简介、收录范围最多 2000 字，其他文本最多 300 字（`source_url` 最多 2048 字，仅无查询参数、鉴权信息及私有主机的 HTTP(S) 书源链接）。ISBN-10/13 需通过校验，发布时去除空格和连字符，未知或未正式分配则省略；不能将底本或参考本 ISBN 当作作品或新译本的号码。所有字段均可选，无效类型、空值和未定义字段不参与公开导出。书目说明应为可公开的文字。书架仍使用已有 ID 定位，不使用 ISBN 作为 ID。
+
 ## 公开书库目录和清单
 
-发布书库时，使用 UTF-8 JSON。目录 `catalog.json` 声明 `schema: 1` 与 `books` 数组。每本书包含稳定且在当前目录唯一的 `id`、目录相对路径 `path`、`title`、清单文件总字节数 `bytes`，以及 `locator` 对象。定位信息的 `kind` 为 `repo-relative`，`manifest` 为 `<path>/manifest.json`，`sha256` 为清单原始文件内容的 SHA-256（小写十六进制）。目录可同时提供 `title_original`、`author`、`tags`、`source_language`、`target_language` 及 `translation_languages` 供浏览。
+发布书库时，使用 UTF-8 JSON。目录 `catalog.json` 声明 `schema: 1` 与 `books` 数组。每本书包含稳定且在当前目录唯一的 `id`、目录相对路径 `path`、`title`、清单文件总字节数 `bytes`，以及 `locator` 对象。定位信息的 `kind` 为 `repo-relative`，`manifest` 为 `<path>/manifest.json`，`sha256` 为清单原始文件内容的 SHA-256（小写十六进制）。目录可同时提供 `title_original`、`author`、`tags`、`source_language`、`target_language` 及 `translation_languages` 供浏览。可选 `description` 为作品简介折叠空白后最多 280 字的短摘要；具体底本、参考版本及 ISBN 只保存在单书元数据中。
 
 每书清单同样声明 `schema: 1`，提供与目录一致的 `id`、`bytes`，以及默认 `edition`、`chapters`（原文章节 ID 数组）和 `files`。每个文件条目包含相对本书目录的 `path`、精确 `bytes` 和原始内容的 `sha256`。文件从 `数据/` 开始，包含阅读所需的项目元数据、原文章节、各译本和图片。路径使用 `/`，同一书内路径需唯一，避免大小写冲突。每次改动书稿时，先更新各文件的字节数和校验值，再更新目录内对应的清单校验值。可参考[公版总目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json)与[单书清单](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/星之彩/manifest.json)。
 
