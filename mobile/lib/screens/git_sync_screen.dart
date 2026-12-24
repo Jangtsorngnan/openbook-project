@@ -57,6 +57,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   String? _installing;
   String _catalogQuery = '';
   int _catalogGeneration = 0;
+  int _registryGeneration = 0;
   GitRepoSource _catalogSource = GitRepoSource.defaultPreset();
   List<CatalogBook> _catalogBooks = const [];
   final Map<String, Future<Uint8List?>> _coverFutures = {};
@@ -209,7 +210,11 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
 
   Future<void> _refreshRegistered() async {
     if (_registryBusy) return;
-    setState(() => _registryBusy = true);
+    setState(() {
+      _registryBusy=true;
+      _registryGeneration++;
+      if(_catalogRegistered)_coverFutures.clear();
+    });
     try {
       final result = await widget.catalogService.loadRegistered(
         siteCatalogUrl:widget.controller.settings.officialCatalogUrl,
@@ -306,16 +311,19 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   }
 
   Future<Uint8List?> _previewFor(CatalogBook book) {
-    if (book.coverUri == null || _catalogCached) return Future.value(null);
+    if (book.coverUri == null || _catalogCached || (_catalogRegistered&&(_registryBusy||_registryStale))) return Future.value(null);
     final key = '${book.localId}:${book.digest}:${book.coverUri}';
     final existing = _coverFutures[key];
     if (existing != null) return existing;
     if (_coverFutures.length >= 40)
       _coverFutures.remove(_coverFutures.keys.first);
-    final generation = _catalogGeneration;
+    final generation = _catalogGeneration, registryGeneration=_registryGeneration;
+    final selectedUrl=_catalogSource.url,registered=_catalogRegistered;
     final future = _coverQueue.then<Uint8List?>((_) async {
       if (!mounted ||
           generation != _catalogGeneration ||
+          selectedUrl!=_catalogSource.url || registered!=_catalogRegistered ||
+          _catalogCached || (registered&&(registryGeneration!=_registryGeneration||_registryBusy||_registryStale)) ||
           !_coverFutures.containsKey(key))
         return null;
       return widget.catalogService.loadCover(book);
