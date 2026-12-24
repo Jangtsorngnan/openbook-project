@@ -19,9 +19,7 @@ class GitSyncException implements Exception {
 
 /// 纯 Dart 实现的跨平台 Git 书库拉取服务（Android 与 iOS 沙盒均无需外部 git 二进制）。
 class GitSyncService {
-  const GitSyncService({
-    this.parser = const OpenBookParser(),
-  });
+  const GitSyncService({this.parser = const OpenBookParser()});
 
   final OpenBookParser parser;
 
@@ -36,7 +34,8 @@ class GitSyncService {
     final sshMatch = RegExp(r'^git@([^:]+):(.+)$').firstMatch(trimmed);
     if (sshMatch != null) {
       trimmed = 'https://${sshMatch.group(1)}/${sshMatch.group(2)}';
-    } else if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+    } else if (!trimmed.startsWith('http://') &&
+        !trimmed.startsWith('https://')) {
       trimmed = 'https://$trimmed';
     }
 
@@ -101,8 +100,9 @@ class GitSyncService {
     // GitLab: https://gitlab.com/<group...>/<repo> [/-/tree/<branch>]
     if (host == 'gitlab.com' || host.contains('gitlab')) {
       final dashIndex = segments.indexOf('-');
-      final repoSegments =
-          dashIndex > 0 ? segments.sublist(0, dashIndex) : segments;
+      final repoSegments = dashIndex > 0
+          ? segments.sublist(0, dashIndex)
+          : segments;
       if (dashIndex > 0 &&
           segments.length > dashIndex + 2 &&
           segments[dashIndex + 1] == 'tree') {
@@ -264,13 +264,6 @@ class GitSyncService {
       ),
     );
 
-    Archive archive;
-    try {
-      archive = ZipDecoder().decodeBytes(zipBytes);
-    } catch (e) {
-      throw GitSyncException('归档解压失败（非有效 ZIP 文件）：$e');
-    }
-
     final stagingRoot = Directory(
       p.join(
         booksDir.parent.path,
@@ -278,49 +271,10 @@ class GitSyncService {
       ),
     );
     await stagingRoot.create(recursive: true);
-    final canonicalStaging = p.canonicalize(stagingRoot.path);
-
     try {
-      final totalFiles = archive.files.length;
-      var processed = 0;
+      await extractArchiveTo(zipBytes, stagingRoot, onProgress: onProgress);
 
-      for (final entry in archive.files) {
-        processed++;
-        final safeRel = validateZipEntryPath(entry.name);
-        if (entry.isSymbolicLink) {
-          throw GitSyncException('归档不允许包含符号链接条目：${entry.name}');
-        }
-
-        final targetPath = p.canonicalize(p.join(canonicalStaging, safeRel));
-        if (!p.isWithin(canonicalStaging, targetPath)) {
-          throw GitSyncException('检测到路径穿越条目：${entry.name}');
-        }
-
-        if (entry.isFile) {
-          final outFile = File(targetPath);
-          if (!outFile.parent.existsSync()) {
-            await outFile.parent.create(recursive: true);
-          }
-          await outFile.writeAsBytes(entry.content as List<int>, flush: false);
-        } else {
-          final outDir = Directory(targetPath);
-          if (!outDir.existsSync()) {
-            await outDir.create(recursive: true);
-          }
-        }
-
-        if (processed == totalFiles || processed % 25 == 0) {
-          onProgress?.call(
-            SyncProgress(
-              stage: SyncStage.extracting,
-              message: '正在解压文件（$processed / $totalFiles）…',
-              fraction: totalFiles > 0 ? processed / totalFiles : 1.0,
-            ),
-          );
-        }
-      }
-
-      final discoveredBooks = _discoverBookDirectories(stagingRoot);
+      final discoveredBooks = discoverBookDirectories(stagingRoot);
       if (discoveredBooks.isEmpty) {
         throw const GitSyncException(
           '归档中未发现有效的 OpenBook 书籍目录（需包含 数据/原文/*.json）',
@@ -335,6 +289,19 @@ class GitSyncService {
         ),
       );
 
+      // Local imports are private handbooks, never a target of the legacy
+      // whole-archive replacement operation. Preflight before any writes.
+      for (final stagedBookDir in discoveredBooks) {
+        final meta = parser.readProjectMeta(stagedBookDir);
+        final name = stagedBookDir.path == stagingRoot.path
+            ? meta.title
+            : p.basename(stagedBookDir.path);
+        if (File(
+          p.join(booksDir.path, sanitizeFolderName(name), localImportMarker),
+        ).existsSync()) {
+          throw GitSyncException('本机导入书稿受保护：$name');
+        }
+      }
       final addedBooks = <String>[];
       final updatedBooks = <String>[];
 
@@ -344,7 +311,7 @@ class GitSyncService {
         final rawDirName = stagedBookDir.path == stagingRoot.path
             ? meta.title
             : p.basename(stagedBookDir.path);
-        final folderName = _sanitizeFolderName(
+        final folderName = sanitizeFolderName(
           rawDirName.isEmpty ? meta.title : rawDirName,
         );
 
@@ -361,7 +328,8 @@ class GitSyncService {
         onProgress?.call(
           SyncProgress(
             stage: SyncStage.applying,
-            message: '正在更新书目（${i + 1} / ${discoveredBooks.length}）：${meta.title}',
+            message:
+                '正在更新书目（${i + 1} / ${discoveredBooks.length}）：${meta.title}',
             fraction: (i + 1) / discoveredBooks.length,
           ),
         );
@@ -380,8 +348,7 @@ class GitSyncService {
       onProgress?.call(
         SyncProgress(
           stage: SyncStage.done,
-          message:
-              '同步完成：新增 ${addedBooks.length} 本，更新 ${updatedBooks.length} 本',
+          message: '同步完成：新增 ${addedBooks.length} 本，更新 ${updatedBooks.length} 本',
           fraction: 1.0,
         ),
       );
@@ -398,7 +365,175 @@ class GitSyncService {
     }
   }
 
-  List<Directory> _discoverBookDirectories(Directory root) {
+  static const localImportMarker = '.openbook-local-import';
+  static const maxLocalZipBytes = 32 << 20;
+  static const maxLocalFileBytes = 32 << 20;
+  static const maxLocalExpandedBytes = 160 << 20;
+  static const maxLocalEntries = 2500;
+
+  /// Shared extraction; the local picker enables bounded archive validation.
+  static Future<void> extractArchiveTo(
+    Uint8List zipBytes,
+    Directory stagingRoot, {
+    bool localBounds = false,
+    void Function(SyncProgress progress)? onProgress,
+  }) async {
+    if (zipBytes.isEmpty ||
+        (localBounds && zipBytes.length > maxLocalZipBytes)) {
+      throw const GitSyncException('ZIP 为空或超过 32 MiB');
+    }
+    final expectedEntries = localBounds
+        ? _validateLocalZipBounds(zipBytes)
+        : null;
+    Archive archive;
+    try {
+      archive = ZipDecoder().decodeBytes(zipBytes, verify: localBounds);
+    } catch (e) {
+      throw const GitSyncException('归档解压失败（非有效 ZIP 文件）');
+    }
+    final canonicalStaging = p.canonicalize(stagingRoot.path);
+    final totalFiles = archive.files.length;
+    if (localBounds &&
+        (totalFiles > maxLocalEntries || totalFiles != expectedEntries)) {
+      throw const GitSyncException('ZIP 包含太多条目');
+    }
+    var expanded = 0;
+    var processed = 0;
+    final names = <String>{};
+    // Validate declared sizes before accessing lazy decompressed contents.
+    for (final entry in archive.files) {
+      final safeRel = validateZipEntryPath(entry.name);
+      if (entry.isSymbolicLink) {
+        throw const GitSyncException('归档不允许包含符号链接');
+      }
+      if (localBounds) {
+        if (!names.add(safeRel.toLowerCase())) {
+          throw const GitSyncException('ZIP 含重复路径');
+        }
+        if (entry.isFile) {
+          expanded += entry.size;
+          if (entry.size < 0 ||
+              entry.size > maxLocalFileBytes ||
+              expanded > maxLocalExpandedBytes) {
+            throw const GitSyncException('ZIP 解压体积超限');
+          }
+        }
+      }
+    }
+    expanded = 0;
+    for (final entry in archive.files) {
+      processed++;
+      final safeRel = validateZipEntryPath(entry.name);
+      final targetPath = p.canonicalize(p.join(canonicalStaging, safeRel));
+      if (!p.isWithin(canonicalStaging, targetPath)) {
+        throw const GitSyncException('检测到路径穿越条目');
+      }
+      if (entry.isFile) {
+        final content = entry.content as List<int>;
+        if (localBounds) {
+          expanded += content.length;
+          if (content.length != entry.size ||
+              content.length > maxLocalFileBytes ||
+              expanded > maxLocalExpandedBytes) {
+            throw const GitSyncException('ZIP 解压体积或声明不符');
+          }
+        }
+        final outFile = File(targetPath);
+        await outFile.parent.create(recursive: true);
+        await outFile.writeAsBytes(content, flush: false);
+      } else {
+        await Directory(targetPath).create(recursive: true);
+      }
+      if (processed == totalFiles || processed % 25 == 0) {
+        onProgress?.call(
+          SyncProgress(
+            stage: SyncStage.extracting,
+            message: '正在解压文件（$processed / $totalFiles）…',
+            fraction: totalFiles > 0 ? processed / totalFiles : 1.0,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Scan ordinary ZIP central/local headers and verify actual compressed
+  /// output in bounded chunks before the archive library materializes it.
+  /// ZIP64, encrypted, split, and unusual compression are not needed for
+  /// the small private import path.
+  static int _validateLocalZipBounds(Uint8List bytes) {
+    final data = ByteData.sublistView(bytes);
+    int u16(int offset) => data.getUint16(offset, Endian.little);
+    int u32(int offset) => data.getUint32(offset, Endian.little);
+    Never bad() => throw const GitSyncException('ZIP 归档不完整、不支持或解压体积超限');
+    var eocd = -1;
+    for (var i = bytes.length - 22; i >= 0 && i >= bytes.length - 65557; i--) {
+      if (u32(i) == 0x06054b50 && i + 22 + u16(i + 20) == bytes.length) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0 || u16(eocd + 4) != 0 || u16(eocd + 6) != 0) bad();
+    final entries = u16(eocd + 10);
+    if (entries == 0 || entries > maxLocalEntries || entries != u16(eocd + 8))
+      bad();
+    final central = u32(eocd + 16);
+    if (central + u32(eocd + 12) != eocd) bad();
+    var cursor = central;
+    var total = 0;
+    final rawNames = <String>{};
+    for (var i = 0; i < entries; i++) {
+      if (cursor < 0 || cursor + 46 > eocd || u32(cursor) != 0x02014b50) bad();
+      final flags = u16(cursor + 8), method = u16(cursor + 10);
+      final compressed = u32(cursor + 20), plain = u32(cursor + 24);
+      final nameLength = u16(cursor + 28);
+      final next =
+          cursor + 46 + nameLength + u16(cursor + 30) + u16(cursor + 32);
+      final local = u32(cursor + 42);
+      if (nameLength == 0 ||
+          next > eocd ||
+          local + 30 > central ||
+          u32(local) != 0x04034b50 ||
+          u16(local + 6) != flags ||
+          u16(local + 8) != method ||
+          u16(local + 26) != nameLength ||
+          flags & 1 != 0 ||
+          (method != 0 && method != 8) ||
+          plain > maxLocalFileBytes ||
+          u16(cursor + 34) != 0)
+        bad();
+      total += plain;
+      if (total > maxLocalExpandedBytes) bad();
+      final start = local + 30 + nameLength + u16(local + 28);
+      if (start > central || start + compressed > central) bad();
+      final rawName = bytes.sublist(cursor + 46, cursor + 46 + nameLength);
+      if (!rawNames.add(String.fromCharCodes(rawName).toLowerCase())) bad();
+      for (var j = 0; j < nameLength; j++) {
+        if (bytes[local + 30 + j] != rawName[j]) bad();
+      }
+      if (method == 0) {
+        if (compressed != plain) bad();
+      } else {
+        try {
+          final counter = _ZipCountSink(plain);
+          final decoder = ZLibDecoder(raw: true)
+              .startChunkedConversion(counter);
+          for (var j = 0; j < compressed; j += 4096) {
+            final end = j + 4096 < compressed ? j + 4096 : compressed;
+            decoder.add(Uint8List.sublistView(bytes, start + j, start + end));
+          }
+          decoder.close();
+          if (counter.count != plain) bad();
+        } catch (_) {
+          bad();
+        }
+      }
+      cursor = next;
+    }
+    if (cursor != eocd) bad();
+    return entries;
+  }
+
+  List<Directory> discoverBookDirectories(Directory root) {
     final results = <Directory>[];
     void walk(Directory current, int depth) {
       if (depth > 4) return;
@@ -424,10 +559,16 @@ class GitSyncService {
   ) async {
     final stamp = DateTime.now().microsecondsSinceEpoch;
     final tmpTarget = Directory(
-      p.join(targetDir.parent.path, '.tmp_${p.basename(targetDir.path)}_$stamp'),
+      p.join(
+        targetDir.parent.path,
+        '.tmp_${p.basename(targetDir.path)}_$stamp',
+      ),
     );
     final backupTarget = Directory(
-      p.join(targetDir.parent.path, '.bak_${p.basename(targetDir.path)}_$stamp'),
+      p.join(
+        targetDir.parent.path,
+        '.bak_${p.basename(targetDir.path)}_$stamp',
+      ),
     );
 
     await _copyDirectory(sourceDir, tmpTarget);
@@ -468,7 +609,7 @@ class GitSyncService {
     }
   }
 
-  static String _sanitizeFolderName(String raw) {
+  static String sanitizeFolderName(String raw) {
     final cleaned = raw
         .trim()
         .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_')
@@ -483,4 +624,19 @@ class GitSyncService {
     }
     return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
   }
+}
+
+class _ZipCountSink implements Sink<List<int>> {
+  _ZipCountSink(this.limit);
+  final int limit;
+  int count = 0;
+  @override
+  void add(List<int> data) {
+    count += data.length;
+    if (count > limit)
+      throw const FormatException('ZIP output exceeds declared size');
+  }
+
+  @override
+  void close() {}
 }

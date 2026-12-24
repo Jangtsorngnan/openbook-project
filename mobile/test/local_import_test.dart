@@ -1,0 +1,216 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:openbook_mobile/data/local_storage.dart';
+import 'package:openbook_mobile/models/reader_models.dart';
+import 'package:openbook_mobile/screens/bookshelf_screen.dart';
+import 'package:openbook_mobile/services/git_sync_service.dart';
+import 'package:openbook_mobile/services/local_import_service.dart';
+import 'package:openbook_mobile/state/app_controller.dart';
+
+Map<String, String> fixture(
+  String folder, {
+  String? readerId,
+  String translation = '译文',
+}) {
+  final prefix = folder.isEmpty ? '' : '$folder/';
+  return {
+    '${prefix}数据/项目.json': jsonEncode({
+      'title': folder.isEmpty ? '根目录书' : folder.split('/').last,
+      'edition': 'V1',
+      'source_language': 'en',
+      'target_language': 'zh',
+      if (readerId != null) 'reader_id': readerId,
+    }),
+    '${prefix}数据/原文/C001.json': jsonEncode([
+      {'id': 'C001-B0001', 'kind': 'paragraph', 'text': 'Readable source.'},
+    ]),
+    '${prefix}数据/V1/C001.json': jsonEncode({'C001-B0001': translation}),
+  };
+}
+
+Uint8List zip(Map<String, String> entries) {
+  final archive = Archive();
+  for (final entry in entries.entries) {
+    final data = utf8.encode(entry.value);
+    archive.addFile(ArchiveFile(entry.key, data.length, data));
+  }
+  return Uint8List.fromList(ZipEncoder().encode(archive));
+}
+
+class _TestController extends AppController {
+  _TestController(LocalStorage storage) : super(storage: storage);
+  @override
+  bool get isLoading => false;
+}
+
+class _Picker extends LocalImportService {
+  _Picker(this.bytes);
+  final Uint8List? bytes;
+  @override
+  Future<Uint8List?> pickArchive() async => bytes;
+}
+
+void main() {
+  const service = LocalImportService();
+  late Directory root;
+  late LocalStorage storage;
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('openbook_import_test');
+    storage = LocalStorage(rootDir: root);
+    await storage.ensureDirectories();
+  });
+  tearDown(() async {
+    await root.delete(recursive: true);
+  });
+
+  test('root and nested books are private, readable and persist', () async {
+    expect(
+      await service.importArchive(zip(fixture('')), booksDir: storage.booksDir),
+      ['根目录书'],
+    );
+    expect(
+      await service.importArchive(
+        zip({...fixture('outer/甲'), ...fixture('outer/乙')}),
+        booksDir: storage.booksDir,
+      ),
+      unorderedEquals(['甲', '乙']),
+    );
+    final books = await LocalStorage(rootDir: root).listBooks();
+    expect(
+      books.map((book) => book.title),
+      unorderedEquals(['根目录书', '甲', '乙']),
+    );
+    expect(books.every((book) => book.catalogSource == null), isTrue);
+    for (final book in books) {
+      final chapter = storage.parser.loadChapter(book, 'C001');
+      expect(chapter.blocks.single.sourceText, 'Readable source.');
+      expect(chapter.blocks.single.translatedText, '译文');
+    }
+    expect(storage.reposFile.existsSync(), isFalse);
+  });
+
+  test(
+    'duplicate ID/name and legacy overwrite are rejected; old content intact',
+    () async {
+      final first = zip(fixture('书', readerId: 'b0123456789ab'));
+      await service.importArchive(first, booksDir: storage.booksDir);
+      for (final entries in [
+        fixture('书', translation: 'bad overwrite'),
+        fixture('不同目录', readerId: 'b0123456789ab'),
+      ]) {
+        await expectLater(
+          service.importArchive(zip(entries), booksDir: storage.booksDir),
+          throwsA(isA<GitSyncException>()),
+        );
+      }
+      await expectLater(
+        const GitSyncService().extractAndApplyArchiveBytes(
+          zip(fixture('书', translation: 'legacy overwrite')),
+          booksDir: storage.booksDir,
+          source: GitRepoSource.defaultPreset(),
+        ),
+        throwsA(isA<GitSyncException>()),
+      );
+      final book = (await storage.listBooks()).single;
+      expect(
+        storage.parser.loadChapter(book, 'C001').blocks.single.translatedText,
+        '译文',
+      );
+    },
+  );
+
+  test('bad books, duplicates, traversal, malformed ZIP, size forgery leave no partial batch', () async {
+    final valid = fixture('甲');
+    final broken = fixture('乙')..['乙/数据/原文/C001.json'] = '{}';
+    final cases = <Uint8List>[
+      zip({...valid, ...broken}),
+      zip({...valid, ...fixture('folder/甲')}),
+      zip({...valid, '../traversal.txt': 'no'}),
+      zip({...valid, 'C:/bad': 'no'}),
+      zip({...valid, 'foo': 'first', 'FOO': 'second'}),
+      Uint8List.fromList([1, 2, 3]),
+    ];
+    final forged = zip(valid);
+    final data = ByteData.sublistView(forged);
+    for (var i = 0; i + 46 <= forged.length; i++) {
+      if (data.getUint32(i, Endian.little) == 0x02014b50) {
+        data.setUint32(i + 24, 1, Endian.little);
+        break;
+      }
+    }
+    cases.add(forged);
+    for (final bytes in cases) {
+      await expectLater(
+        service.importArchive(bytes, booksDir: storage.booksDir),
+        throwsA(anything),
+      );
+      expect(await storage.listBooks(), isEmpty);
+      expect(
+        root.listSync().where((e) => e.path.contains('.local_import_')),
+        isEmpty,
+      );
+    }
+    expect(File('${root.parent.path}/traversal.txt').existsSync(), isFalse);
+    await service.importArchive(zip(valid), booksDir: storage.booksDir);
+    expect((await storage.listBooks()).single.title, '甲');
+  });
+
+  testWidgets(
+    'private shelf Settings opens offline import; cancellation writes nothing',
+    (tester) async {
+      final ctrl = _TestController(storage);
+      addTearDown(ctrl.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BookshelfScreen(controller: ctrl, localImport: _Picker(null)),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('shelf_reading_settings_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('shelf_import_local')));
+      await tester.pumpAndSettle();
+      expect(await storage.listBooks(), isEmpty);
+      expect(find.text('私人书架 · 0 本'), findsOneWidget);
+    },
+  );
+
+  testWidgets('actual Settings entry imports readable ZIP to private shelf', (
+    tester,
+  ) async {
+    final ctrl = _TestController(storage);
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: BookshelfScreen(
+          controller: ctrl,
+          localImport: _Picker(zip(fixture('本机书'))),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('shelf_reading_settings_button')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const Key('shelf_import_local')));
+      for (var i = 0; i < 200 && ctrl.books.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(ctrl.books.single.title, '本机书');
+    expect(ctrl.books.single.catalogSource, isNull);
+    expect(find.text('私人书架 · 1 本'), findsOneWidget);
+    expect(
+      storage.parser
+          .loadChapter(ctrl.books.single, 'C001')
+          .blocks
+          .single
+          .translatedText,
+      '译文',
+    );
+  });
+}
