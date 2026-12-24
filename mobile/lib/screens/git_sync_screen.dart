@@ -37,6 +37,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
   late final TextEditingController _branchController;
   late final TextEditingController _tokenController;
   late final TextEditingController _serverUrlController;
+  late final TextEditingController _officialCatalogController;
   late final TextEditingController _catalogSearchController;
 
   String _editingRepoId = '';
@@ -83,6 +84,9 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     _serverUrlController = TextEditingController(
       text: widget.controller.settings.semanticServerUrl,
     );
+    _officialCatalogController = TextEditingController(
+      text: widget.controller.settings.officialCatalogUrl,
+    );
     // The public library opens on the official catalog, not the last form
     // source. Opening settings alone should not issue any network request.
     if (!_showSourceSettings)
@@ -99,6 +103,7 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     _tokenController.dispose();
     _serverUrlController.dispose();
     _catalogSearchController.dispose();
+    _officialCatalogController.dispose();
     super.dispose();
   }
 
@@ -234,11 +239,18 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
     });
     try {
       var cached = false;
-      final books = await widget.catalogService.load(
-        source,
-        cacheDir: controller.storage.catalogCacheDir,
-        onCached: () => cached = true,
-      );
+      final books = _isFixedOfficial(source) &&
+              controller.settings.officialCatalogUrl.isNotEmpty
+          ? await widget.catalogService.loadOfficial(
+              siteCatalogUrl: controller.settings.officialCatalogUrl,
+              cacheDir: controller.storage.catalogCacheDir,
+              onCached: () => cached = true,
+            )
+          : await widget.catalogService.load(
+              source,
+              cacheDir: controller.storage.catalogCacheDir,
+              onCached: () => cached = true,
+            );
       if (!mounted || generation != _catalogGeneration) return;
       setState(() {
         _catalogBooks = books;
@@ -553,6 +565,25 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
       _showToast(
         '同步成功：新增 ${result.addedBooks.length} 本，更新 ${result.updatedBooks.length} 本',
       );
+    }
+  }
+
+  Future<void> _saveOfficialCatalog() async {
+    try {
+      final uri = CatalogService.officialTransportUri(
+        _officialCatalogController.text,
+      );
+      await widget.controller.updateSettings(
+        widget.controller.settings.copyWith(officialCatalogUrl: uri?.toString() ?? ''),
+      );
+      if (!mounted) return;
+      _showToast(uri == null ? '已恢复官方 GitHub 直连' : '官网优先，失败自动回退 GitHub');
+      if (_isFixedOfficial(_catalogSource)) {
+        // Refresh only the official directory, never download any book.
+        await _browse(_catalogSource);
+      }
+    } catch (error) {
+      if (mounted) _showToast(error.toString());
     }
   }
 
@@ -945,6 +976,32 @@ class _GitSyncScreenState extends State<GitSyncScreen> {
                           ),
                         ),
                         const SizedBox(height: 14),
+                        _SectionCard(
+                          einkMode: eink,
+                          title: '官方书库连接',
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              TextField(
+                                key: const Key('official_catalog_url'),
+                                controller: _officialCatalogController,
+                                decoration: const InputDecoration(
+                                  labelText: '官网目录 HTTPS 地址（可选）',
+                                  hintText: 'https://example.org/catalog.json',
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              OutlinedButton(
+                                key: const Key('save_official_catalog'),
+                                onPressed: _catalogBusy || ctrl.isSyncing
+                                    ? null
+                                    : _saveOfficialCatalog,
+                                child: const Text('保存，失败自动回退 GitHub'),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
                         _SectionCard(
                           einkMode: eink,
                           title: '远程语义向量检索服务（可选）',
