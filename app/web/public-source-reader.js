@@ -174,7 +174,7 @@ async function verifiedRegistryRows(rows,{root=false}={}){
   for(const s of rows){
     valid(plain(s)&&['official','community'].includes(s.kind)&&digestPattern.test(s.id)&&!ids.has(s.id)
       &&boundedText(s.name,120,true)&&enc.encode(s.name.trim()).length<=120&&typeof s.url==='string'&&s.url.length<=1024
-      &&(s.category===undefined||boundedText(s.category,40))&&(s.description===undefined||boundedText(s.description,160))
+      &&(root?boundedText(s.category,40)&&(boundedText(s.description,160)):(s.category===undefined||boundedText(s.category,40))&&(s.description===undefined||boundedText(s.description,160)))
       &&(root?(['active','disabled'].includes(s.status)&&canonicalRegistryUrl(s.url)):(s.status===undefined||['active','disabled'].includes(s.status))&&validSource({...s,status:'active'}))
       &&s.id===await sha(enc.encode(s.url)),'登记来源格式或身份无效');
     ids.add(s.id);
@@ -218,11 +218,19 @@ async function sourceRegistry(local){
       entries=[];const seen=new Set();
       for(const row of rows)try{for(const s of await verifiedRegistryRows([row]))if(!seen.has(s.id)){entries.push(s);seen.add(s.id)}}catch{}
     }else entries=await verifiedRegistryRows(rows);
-    if(origin==='configured'||origin==='git'||(!origin&&entries.length)){
+    if(origin==='configured'||(!origin&&entries.length)){
       results=entries;keepRegistry(entries);
-    }else if(origin==='cache'){
-      const at=Number(cacheTime);
-      if(Number.isSafeInteger(at)&&at>0&&at<=Date.now())serverCache={entries,at};
+    }else if(origin==='git'||origin==='cache'){
+      const stamp=/^\d+$/.test(cacheTime)?Number(cacheTime):0;
+      const at=Number.isSafeInteger(stamp)&&stamp>0&&stamp<=Date.now()?stamp:null;
+      serverCache={entries,at};
+      // A Git result may be served from the backend's recent validated
+      // snapshot. Preserve its actual fetch time, and never override a newer
+      // local verification using an older snapshot.
+      const saved=await cachedRegistry();
+      if(origin==='git'&&at!==null&&(!saved||at>=saved.at)){
+        results=entries;keepRegistry(entries,at);
+      }
     }
     // 'builtin' means there is no authoritative configured/Git registration.
     // Unknown headers and empty/unparseable legacy responses are not authority.
@@ -231,8 +239,8 @@ async function sourceRegistry(local){
     try{results=await gitRegistry();keepRegistry(results)}
     catch{
       const saved=await cachedRegistry();
-      const cache=serverCache&&(!saved||serverCache.at>=saved.at)?serverCache:saved;
-      if(cache===serverCache&&cache)keepRegistry(cache.entries,cache.at);
+      const cache=serverCache&&(!saved||(serverCache.at!==null&&serverCache.at>=saved.at))?serverCache:saved;
+      if(cache===serverCache&&cache&&cache.at!==null)keepRegistry(cache.entries,cache.at);
       results=cache?cache.entries.map(s=>({...s,stale:true,cacheAt:cache.at})):[];
     }
   }
@@ -316,7 +324,7 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
       let group=groups.get(groupName);
       if(!group){group=document.createElement('optgroup');group.label=groupName;groups.set(groupName,group);select.append(group);}
       const o=document.createElement('option');o.value=s.id;o.textContent=s.name+(s.stale?'（缓存）':'');
-      const cacheLabel=s.stale?' · 登记缓存 '+new Date(s.cacheAt).toLocaleDateString():'';
+      const cacheLabel=s.stale?' · 登记缓存 '+(s.cacheAt===null?'时间未知':new Date(s.cacheAt).toLocaleDateString()):'';
       o.title=(typeof s.description==='string'?s.description.slice(0,160):'')+cacheLabel;
       group.append(o);sourceCount++;
       if(s.id===chosen||(!chosen&&(!source||s.id===fallback.id)))source=s;
@@ -327,7 +335,7 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
   if(!source)error=Error('来源已撤回，请选择其他来源');
   else {
     select.value=source.id;
-    select.title=(typeof source.description==='string'?source.description.slice(0,160):'')+(source.stale?' · 登记缓存 '+new Date(source.cacheAt).toLocaleDateString():'');
+    select.title=(typeof source.description==='string'?source.description.slice(0,160):'')+(source.stale?' · 登记缓存 '+(source.cacheAt===null?'时间未知':new Date(source.cacheAt).toLocaleDateString()):'');
     try{books=await catalog(source)}catch(e){error=e;}
   }
   const aliases=new Map();
