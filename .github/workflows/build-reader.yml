@@ -66,11 +66,23 @@ jobs:
         if: matrix.platform == 'linux-x64'
         run: |
           python -m pip install playwright
+          if [ -z "$(fc-list :lang=zh)" ]; then sudo apt-get update && sudo apt-get install -y fonts-noto-cjk; fi
           export OPENBOOK_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -x "$OPENBOOK_TEST_CHROMIUM"
           python app/tests/public-source-browser.py
-          python app/tests/local-source-shelf-browser.py
+          OPENBOOK_SHELF_SCREENSHOT_DIR="$RUNNER_TEMP/openbook-shelf-preview" python app/tests/local-source-shelf-browser.py
           OPENBOOK_CHROMIUM="$OPENBOOK_TEST_CHROMIUM" python app/tests/shelf-search-browser.py
+      - name: Validate public library mirror (offline fixtures)
+        if: matrix.platform == 'linux-x64'
+        run: python3 -m unittest discover -s tools -p test_mirror_public_library.py
+      - name: Upload fixture bookshelf screenshots
+        if: matrix.platform == 'linux-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openbook-shelf-ui-fixture
+          path: ${{ runner.temp }}/openbook-shelf-preview/*.png
+          if-no-files-found: error
+          retention-days: 3
       - name: Build reader without optional AI models
         run: cargo +stable build --manifest-path app/Cargo.toml --locked --release --no-default-features
       - name: Exercise Rust-only HTTP and startup contracts

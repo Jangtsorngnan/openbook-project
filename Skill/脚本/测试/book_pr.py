@@ -53,9 +53,9 @@ class BookPR(unittest.TestCase):
     def git(self,*args):
         return run("git",*args,cwd=self.repo).stdout
 
-    def cli(self,key="test-book",expect=True):
-        r = run(sys.executable,"-B",str(CLI),str(self.book),"--edition","V1","--id",key,
-                "--repo",str(self.repo),"--rights",str(self.rights),"--patch",str(self.patch),check=False)
+    def cli(self,key="test-book",expect=True,edition="V1",append=False):
+        r = run(sys.executable,"-B",str(CLI),str(self.book),"--edition",edition,"--id",key,
+                "--repo",str(self.repo),"--rights",str(self.rights),"--patch",str(self.patch),*(["--append-edition"] if append else []),check=False)
         self.assertEqual(r.returncode == 0,expect,r.stderr.decode(errors="replace"))
         return r
 
@@ -196,6 +196,124 @@ class BookPR(unittest.TestCase):
         self.cli(expect=False)
         self.assertFalse(self.patch.exists())
         self.assertEqual(self.git("status","--porcelain"),b"")
+
+    def publish_base(self):
+        self.cli()
+        self.git("-c","core.autocrlf=false","apply","--index",str(self.patch))
+        self.git("commit","-qm","approved base book")
+        self.patch.unlink()
+        # In a real public library the stable ID is not necessarily the Chinese directory name.
+        self.git("mv","test-book","同名作品")
+        catalog = json.loads((self.repo/"catalog.json").read_bytes())
+        entry = catalog["books"][0]
+        entry["path"] = "同名作品"
+        entry["locator"]["manifest"] = "同名作品/manifest.json"
+        entry["source"] = "Keep existing catalog metadata"
+        write(self.repo/"catalog.json",catalog)
+        self.git("add","catalog.json")
+        self.git("commit","-qm","published book uses its own path")
+        return self.repo/"同名作品"
+
+    def draft_edition(self, name, lang, translation):
+        info = json.loads((self.data/"项目.json").read_bytes())
+        info["edition_languages"] = {name:lang}
+        info["edition_metadata"] = {name:{"translator":"New translator","description":"AI draft","private":"PRIVATE-NEW"},
+                                    "other":{"translator":"PRIVATE-OTHER"}}
+        info["description"] = "不覆盖原书"
+        write(self.data/"项目.json",info)
+        write(self.data/name/"C001.json",{"p1":translation})
+
+    def test_append_same_and_cross_language_keeps_published_book(self):
+        folder = self.publish_base()
+        initial = {f.relative_to(folder).as_posix(): f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+        old_head = self.git("rev-parse","HEAD")
+        self.draft_edition("V2","zh","新版译文。")
+        prepared = self.cli(edition="V2",append=True)
+        self.assertIn(old_head.strip(),prepared.stdout)
+        self.assertNotIn(b"PRIVATE",self.patch.read_bytes())
+        self.assertEqual(self.git("rev-parse","HEAD"),old_head)
+        self.assertEqual(self.git("status","--porcelain"),b"")
+        self.git("apply","--check",str(self.patch))
+        self.git("-c","core.autocrlf=false","apply","--index",str(self.patch))
+        self.git("commit","-qm","approved second Chinese edition")
+        self.patch.unlink()
+        self.draft_edition("JA","ja","新しい物語。")
+        self.cli(edition="JA",append=True)
+        self.git("-c","core.autocrlf=false","apply","--index",str(self.patch))
+        self.git("commit","-qm","approved Japanese edition")
+        self.patch.unlink()
+        self.assertEqual(self.git("status","--porcelain"),b"")
+        for path, body in initial.items():
+            if path not in {"manifest.json","数据/项目.json"}:
+                self.assertEqual((folder/path).read_bytes(),body,path)
+        catalog = json.loads((self.repo/"catalog.json").read_bytes())
+        [entry] = catalog["books"]
+        self.assertEqual(entry["id"],"test-book")
+        self.assertEqual(entry["path"],"同名作品")
+        self.assertEqual(entry["source"],"Keep existing catalog metadata")
+        self.assertEqual(entry["edition"],"V1")
+        self.assertEqual(entry["target_language"],"zh")
+        self.assertEqual(entry["translation_languages"],["zh","ja"])
+        meta = json.loads((folder/"数据/项目.json").read_bytes())
+        self.assertEqual(meta["edition_languages"],{"V1":"zh","V2":"zh","JA":"ja"})
+        self.assertEqual(meta["edition"],"V1")
+        self.assertEqual(set(meta["edition_metadata"]),{"V2","JA"})
+        self.assertNotIn("description",meta)
+        self.assertTrue((folder/"RIGHTS/V2.md").is_file())
+        self.assertTrue((folder/"RIGHTS/JA.md").is_file())
+        for version in ("V2","JA"):
+            self.assertEqual(json.loads((folder/f"数据/参考/版本继承/{version}.json").read_bytes()),
+                             {"base":"source","pending":{}})
+        clone = self.tmp/"other-reader"
+        run("git","clone","--quiet","--no-local",self.repo,clone)
+        clone_book = clone / entry["path"]
+        blob = (clone/entry["locator"]["manifest"]).read_bytes()
+        self.assertEqual(hashlib.sha256(blob).hexdigest(),entry["locator"]["sha256"])
+        manifest = json.loads(blob)
+        self.assertEqual(manifest["edition"],"V1")
+        self.assertEqual(manifest["chapters"],["C001"])
+        self.assertEqual(entry["bytes"],sum(f["bytes"] for f in manifest["files"]))
+        for item in manifest["files"]:
+            body = (clone_book/item["path"]).read_bytes()
+            self.assertEqual(len(body),item["bytes"])
+            self.assertEqual(hashlib.sha256(body).hexdigest(),item["sha256"])
+        self.assertEqual(json.loads((clone_book/"数据/V2/C001.json").read_bytes()),{"p1":"新版译文。"})
+        self.assertEqual(json.loads((clone_book/"数据/JA/C001.json").read_bytes()),{"p1":"新しい物語。"})
+        if os.environ.get("OPENBOOK_RUST_BIN"):
+            sys.path.insert(0,str(CLI.parents[2]/"app"/"tests"))
+            from contract import request, server
+            with server(self.tmp,self.tmp/"multi-data",Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True),direct=clone) as port:
+                status,_,body=request(port,"/api/books")
+                self.assertEqual(status,200)
+                book=next(b for b in json.loads(body)["books"] if b["title"]=="同名作品")
+                for edition, expected in (("V1","一部新作。"),("V2","新版译文。"),("JA","新しい物語。")):
+                    status,_,body=request(port,f"/api/book/{book['id']}/chapter/C001?edition={edition}")
+                    self.assertEqual(status,200)
+                    self.assertEqual(json.loads(body)[0]["translated"],expected)
+        self.cli(edition="JA",append=True,expect=False)
+        self.cli(edition="ja",append=True,expect=False)
+        self.draft_edition("V0","zh","旧版不能插入。")
+        self.cli(edition="V0",append=True,expect=False)
+        self.assertFalse(self.patch.exists())
+
+    def test_append_refuses_invalid_draft_or_tampered_public_book(self):
+        folder = self.publish_base()
+        self.draft_edition("V2","zh","")
+        self.cli(edition="V2",append=True,expect=False)
+        self.assertFalse(self.patch.exists())
+        self.draft_edition("V2","zh","完整译文。")
+        write(self.data/"原文/C001.json",[dict(id="p1",kind="paragraph",text="Wrong source.")])
+        self.cli(edition="V2",append=True,expect=False)
+        self.assertFalse(self.patch.exists())
+        write(self.data/"原文/C001.json",[dict(id="p1",kind="paragraph",text="A new story.")])
+        # Current checkout edits are not read; committed tampering must fail.
+        write(folder/"数据/V1/C001.json",{"p1":"changed"})
+        self.cli(edition="V2",append=True)
+        self.patch.unlink()
+        self.git("add","同名作品/数据/V1/C001.json")
+        self.git("commit","-qm","tampered published file")
+        self.cli(edition="V2",append=True,expect=False)
+        self.assertFalse(self.patch.exists())
 
     def test_existing_patch_is_untouched(self):
         self.patch.write_bytes(b"mine")

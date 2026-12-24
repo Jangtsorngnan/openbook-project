@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../services/catalog_service.dart';
+import '../services/local_import_service.dart';
 
 import '../models/ai_config.dart';
 import '../models/book_models.dart';
@@ -16,9 +17,14 @@ import 'git_sync_screen.dart';
 import 'reader_screen.dart';
 
 class BookshelfScreen extends StatefulWidget {
-  const BookshelfScreen({super.key, required this.controller});
+  const BookshelfScreen({
+    super.key,
+    required this.controller,
+    this.localImport = const LocalImportService(),
+  });
 
   final AppController controller;
+  final LocalImportService localImport;
 
   @override
   State<BookshelfScreen> createState() => _BookshelfScreenState();
@@ -28,6 +34,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
   late final TextEditingController _searchController;
   bool _advancedSearch = false;
   bool _favoritesOnly = false;
+  bool _importBusy = false;
 
   @override
   void initState() {
@@ -213,6 +220,34 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     );
   }
 
+  Future<void> _importPrivateBook() async {
+    if (_importBusy) return;
+    setState(() => _importBusy = true);
+    try {
+      final archive = await widget.localImport.pickArchive();
+      if (archive == null || !mounted) return;
+      final names = await widget.localImport.importArchive(
+        archive,
+        booksDir: widget.controller.storage.booksDir,
+      );
+      await widget.controller.reloadBooks();
+      if (!mounted) return;
+      setState(() {
+        _favoritesOnly = false;
+        _searchController.clear();
+        widget.controller.clearSearch();
+      });
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已添加 ${names.length} 本私人书籍')));
+    } catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('导入失败：$error')));
+    } finally {
+      if (mounted) setState(() => _importBusy = false);
+    }
+  }
+
   Future<void> _showReadingSettings() => showDialog<void>(
     context: context,
     builder: (context) => ListenableBuilder(
@@ -245,6 +280,18 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 subtitle: const Text('自备 API'),
                 value: ctrl.aiConfig.enabled,
                 onChanged: ctrl.setAiEnabled,
+              ),
+              ListTile(
+                key: const Key('shelf_import_local'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('导入本地书稿'),
+                subtitle: const Text('OpenBook ZIP · 仅私人书架'),
+                trailing: const Icon(Icons.chevron_right),
+                enabled: !_importBusy,
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _importPrivateBook();
+                },
               ),
               if (ctrl.aiConfig.enabled)
                 ListTile(

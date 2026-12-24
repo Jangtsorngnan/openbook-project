@@ -102,6 +102,61 @@ def exercise(browser, url, width):
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.close()
 
+def capture_preview(browser, url, width, output):
+    """Real Web UI and public catalog metadata; simulated local API, no private data."""
+    public = [
+        dict(id='the-call-of-cthulhu',title='克苏鲁的呼唤',author='H. P. 洛夫克拉夫特',
+             source_language='en',translation_languages=['zh','ja'],bytes=251364),
+        dict(id='the-colour-out-of-space',title='星之彩',author='H. P. 洛夫克拉夫特',
+             source_language='en',translation_languages=['zh'],bytes=147193),
+        dict(id='the-german-ideology-feuerbach-1926',title='德意志意识形态（费尔巴哈篇·1926刊本）',
+             author='卡尔·马克思、弗里德里希·恩格斯',
+             source_language='de',translation_languages=['zh','en'],bytes=494026),
+    ]
+    downloaded = set()
+    local_ids = {b['id']:'r'+str(index+1)*64 for index,b in enumerate(public)}
+    page = browser.new_page(viewport={'width':width,'height':900 if width==1440 else 844},service_workers='block')
+    def api(route):
+        req=route.request
+        path=urlsplit(req.url).path.removeprefix('/api/')
+        if path=='books':
+            data=dict(admin=False,library_downloads=True,books=[
+                dict(**{k:v for k,v in b.items() if k!='id'},id=local_ids[b['id']],
+                     local=True,public=False,color=i+1,edition='V1',editions=['V1'],start='C001',
+                     library_source='公版书库') for i,b in enumerate(public) if b['id'] in downloaded])
+        elif path=='libraries':
+            data=dict(sources=[dict(id=A,name='公版书库',kind='official',
+                      url='https://github.com/Jangtsorngnan/openbook-public-library',cached=True,removable=False)],
+                      copies=[dict(id=local_ids[b['id']],title=b['title'],source_name='公版书库',
+                                   bytes=b['bytes'],available=True) for b in public if b['id'] in downloaded])
+        elif path==f'libraries/{A}/catalog':
+            data=dict(cached=True,total=len(public),page_size=40,books=[
+                dict(**{k:v for k,v in b.items() if k!='id'},id=local_ids[b['id']],book_id=b['id'],
+                     available=True,downloaded=b['id'] in downloaded,revision='c'*64) for b in public])
+        elif path.startswith(f'libraries/{A}/books/') and req.method=='POST':
+            downloaded.add(path.rsplit('/',1)[1]);data=dict(ok=True)
+        else:data={}
+        route.fulfill(json=data)
+    page.route('**/api/**',api)
+    page.goto(url)
+    expect(page.locator('#shelfName')).to_have_text('公共书架')
+    for book in public:
+        expect(page.locator('#publicCatalog')).to_contain_text(book['title'])
+    expect(page.locator('#catalogBooks li')).to_have_count(3)
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.evaluate('document.fonts.ready')
+    page.screenshot(path=str(output/f'fixture-{width}-public.png'))
+    for book in public[:2]:
+        page.get_by_role('button',name=book['title']+' · 下载',exact=True).click()
+        expect(page.get_by_role('button',name=book['title']+' · 阅读',exact=True)).to_be_visible()
+    page.locator('#shelves [data-shelf="local"]').click()
+    expect(page.locator('#shelfName')).to_have_text('私人书架')
+    expect(page.locator('#grid .card')).to_have_count(2)
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.evaluate('document.fonts.ready')
+    page.screenshot(path=str(output/f'fixture-{width}-private.png'))
+    page.close()
+
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self,*args):pass
     def translate_path(self,path):
@@ -113,6 +168,9 @@ if __name__=='__main__':
         with sync_playwright() as p:
             browser=p.chromium.launch(executable_path=os.environ.get('OPENBOOK_TEST_CHROMIUM') or shutil.which('chromium'),args=['--no-sandbox'])
             for width in (320,390,1440):exercise(browser,'http://127.0.0.1:'+str(server.server_port),width)
+            if os.environ.get('OPENBOOK_SHELF_SCREENSHOT_DIR'):
+                output=Path(os.environ['OPENBOOK_SHELF_SCREENSHOT_DIR']);output.mkdir(parents=True,exist_ok=True)
+                for width in (390,1440):capture_preview(browser,'http://127.0.0.1:'+str(server.server_port),width,output)
             browser.close()
         print('PASS public catalog / private / site, download, source isolation, offline refresh, 320/390/1440')
     finally:server.shutdown()
