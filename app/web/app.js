@@ -254,7 +254,8 @@ function bookCard(b,{catalog=false,coverUrl}={}){
     }
     meta.append(langs);
   }
-  a.append(cover,el('h3',b.title));card.append(a,meta);
+  const title=el('h3',b.title);title.title=b.title;
+  a.append(cover,title);card.append(a,meta);
   return card;
 }
 function privateShelf(){

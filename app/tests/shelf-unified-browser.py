@@ -389,6 +389,46 @@ def direct_public(browser,width,screenshots):
         context.close();server.shutdown();server.server_close()
 
 
+def long_title_shelves(browser,width):
+    """Single-line shelf titles retain their complete text in both display modes."""
+    from playwright.sync_api import expect
+    fixture=Fixture()
+    public_title=OTHER+"——"+"有关阅读和翻译的超长书名"*12
+    private_title=LOCAL_TITLE+"——"+"一部关于社会与语言的超长书名"*12
+    fixture.local["title"]=private_title
+    catalog=json.loads(fixture.routes["A/catalog.json"])
+    next(b for b in catalog["books"] if b["id"]=="untouched")["title"]=public_title
+    fixture.routes["A/catalog.json"]=encode(catalog)
+    server=serve(fixture)
+    context=browser.new_context(viewport={"width":width,"height":844},service_workers="block")
+    page=context.new_page()
+    def check_title(title):
+        heading=card(page,title).locator("h3")
+        expect(heading).to_have_count(1)
+        expect(heading).to_have_text(title)
+        expect(heading).to_have_attribute("title",title)
+        assert heading.evaluate("""el=>{
+            const s=getComputedStyle(el);
+            return s.whiteSpace==='nowrap' && s.textOverflow==='ellipsis' &&
+                s.overflowX==='hidden' && el.scrollWidth>el.clientWidth &&
+                el.getBoundingClientRect().height<=parseFloat(s.lineHeight)+1;
+        }"""),f"long title is not ellipsized at {width}"
+        layout(page)
+    try:
+        page.goto(f"http://127.0.0.1:{server.server_port}")
+        check_title(public_title)
+        more_panel(page,expect)
+        page.locator("#shelfView").select_option("list")
+        check_title(public_title)
+        page.locator('#shelves [data-shelf="local"]').click()
+        check_title(private_title)
+        page.locator("#shelfView").select_option("cover")
+        check_title(private_title)
+        print(f"PASS title ellipsis {width}: public/private cover/list, full headings")
+    finally:
+        context.close();server.shutdown();server.server_close()
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture-only",action="store_true")
@@ -403,6 +443,7 @@ def main():
             for width in (320,390,1440):
                 local_shelf(browser,width,args.screenshots)
                 direct_public(browser,width,args.screenshots)
+                long_title_shelves(browser,width)
         finally:browser.close()
 
 

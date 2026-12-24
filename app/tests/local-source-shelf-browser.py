@@ -179,7 +179,27 @@ def capture_preview(browser, url, width, output):
     expect(page.locator('#catalogBooks li')).to_have_count(3)
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.evaluate('document.fonts.ready')
+    heading=page.locator('#catalogBooks h3').filter(has_text=public[2]['title'])
+    expect(heading).to_have_text(public[2]['title'])
+    expect(heading).to_have_attribute('title',public[2]['title'])
+    assert heading.evaluate("""el=>getComputedStyle(el).textOverflow==='ellipsis' &&
+        getComputedStyle(el).whiteSpace==='nowrap' && el.scrollWidth>el.clientWidth""")
     page.screenshot(path=str(output/f'fixture-{width}-public.png'))
+    page.locator('#advancedSearch > summary').click()
+    page.locator('#shelfView').select_option('list')
+    expect(page.locator('#shelf')).to_have_attribute('data-view','list')
+    expect(heading).to_have_text(public[2]['title'])
+    expect(heading).to_have_attribute('title',public[2]['title'])
+    assert heading.evaluate("""el=>getComputedStyle(el).textOverflow==='ellipsis' &&
+        getComputedStyle(el).whiteSpace==='nowrap'""")
+    if width==390:
+        assert heading.evaluate('el=>el.scrollWidth>el.clientWidth')
+    page.locator('#advancedSearch > summary').click()
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.screenshot(path=str(output/f'fixture-{width}-list.png'))
+    page.locator('#advancedSearch > summary').click()
+    page.locator('#shelfView').select_option('cover')
+    page.locator('#advancedSearch > summary').click()
     for book in public[:2]:
         page.get_by_role('button',name=book['title']+' · 获取',exact=True).click()
         expect(page.get_by_role('button',name=book['title']+' · 阅读',exact=True)).to_be_visible()
