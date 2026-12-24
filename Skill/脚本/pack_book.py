@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+import unicodedata
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory, NamedTemporaryFile
@@ -21,6 +22,10 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".svg", ".gif", ".avif", ".b
 PRIVATE_KEYS = {"apikey", "accesstoken", "refreshtoken", "token", "password", "secret",
                 "clientsecret", "privatekey", "credential", "credentials", "authorization",
                 "cookie", "sessiontoken", "githubtoken", "giteetoken", "passwordhash", "clientapikey"}
+
+
+def path_key(value):
+    return unicodedata.normalize('NFC', value).casefold()
 
 
 def check_metadata(value):
@@ -147,7 +152,7 @@ def validate_book(folder, edition_names, files):
         for name, rows in chapters.items()
     ):
         raise ValueError("原文章节未通过阅读验证：" + "；".join(notices[:3]))
-    if len({name.casefold() for name in chapters}) != len(chapters):
+    if len({path_key(name) for name in chapters}) != len(chapters):
         raise ValueError("原文章节存在大小写冲突")
     for rows in chapters.values():
         for row in rows:
@@ -202,13 +207,13 @@ def pack(book, out):
     seen, spellings, snapshots, total = set(), {}, {}, 0
     for path in paths:
         rel = path.relative_to(book).as_posix()
-        if not safe_path(wrapper + "/" + rel) or rel.casefold() in seen:
+        if not safe_path(wrapper + "/" + rel) or path_key(rel) in seen:
             raise ValueError("ZIP 含重复或跨平台不兼容路径")
-        seen.add(rel.casefold())
+        seen.add(path_key(rel))
         parts = rel.split("/")
         for i in range(1, len(parts) + 1):
             prefix = "/".join(parts[:i])
-            if spellings.setdefault(prefix.casefold(), prefix) != prefix:
+            if spellings.setdefault(path_key(prefix), prefix) != prefix:
                 raise ValueError("ZIP 路径存在大小写不一致的目录")
         info = fingerprint(path, book)
         if info[2] > MAX_FILE:

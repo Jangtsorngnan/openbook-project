@@ -112,6 +112,16 @@ class PackTest(unittest.TestCase):
             path.unlink()
         self.cli()
 
+    def test_rejects_normalized_directory_collision(self):
+        paths = [self.data/"资源"/"café"/"one.png", self.data/"资源"/"cafe\u0301"/"two.png"]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"test")
+        if paths[0].parent.samefile(paths[1].parent):
+            self.skipTest("filesystem normalizes Unicode paths")
+        self.cli(False)
+        self.assertFalse(self.out.exists())
+
     def test_refuses_oversize(self):
         with (self.data/"资源/large.png").open("wb") as output:
             output.truncate((32<<20)+1)
