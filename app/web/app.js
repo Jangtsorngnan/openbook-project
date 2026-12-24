@@ -59,8 +59,8 @@ const publicRead = location.pathname === '/public-read';
 let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
 let remoteError=null,directCatalogFallback=false;
 const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=3').then(m=>m.openBrowserLibrary()).catch(()=>null);
-const readerApi=()=>remoteReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=5')).openPublicShelf(local)).catch(e=>{remoteReader=null;throw e});
-const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=5')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
+const readerApi=()=>remoteReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=6')).openPublicShelf(local)).catch(e=>{remoteReader=null;throw e});
+const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=6')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
 const readerFor=id=>library.some(b=>b.id===id&&b.browser&&b.local)?localReaderApi():readerApi();
 const previewObserver=new IntersectionObserver(entries=>{
   for(const {target:img,isIntersecting} of entries){

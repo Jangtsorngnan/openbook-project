@@ -26,8 +26,10 @@ import zlib
 from source_fixture import build_sources, encode, digest, SHARED, OTHER
 
 APP = Path(__file__).resolve().parents[1]
-URLS = {key: f"https://shelf-{key.lower()}.example/catalog.json" for key in ("A","B")}
-REGISTRY = [{"id":digest(url.encode()),"url":url,"kind":"official" if key=="A" else "community",
+OFFICIAL_PREFIX = "https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/"
+URLS = {"A": OFFICIAL_PREFIX+"catalog.json", "B": "https://shelf-b.example/catalog.json"}
+REGISTRY = [{"id":digest(url.encode()),"url":url,"kind":"official",
+             "category":"社科" if key=="A" else "艺术", "status":"active",
              "name":f"源{key}","cached":True,"removable":key!="A"} for key,url in URLS.items()]
 SOURCE = {s["id"]: key for key,s in zip(URLS,REGISTRY)}
 SOURCE_ID = {key: source_id for source_id,key in SOURCE.items()}
@@ -332,6 +334,8 @@ def local_shelf(browser,width,screenshots):
         source_picker=page.locator("#sourcePicker")
         if not source_picker.is_visible():more_panel(page,expect)
         expect(source_picker).to_be_visible()
+        expect(source_picker).to_have_value(SOURCE_ID["A"])
+        expect(source_picker.locator('optgroup[label="官方 · 艺术"] option')).to_have_count(1)
         source_picker.select_option(SOURCE_ID["B"])
         expect(card(page,SHARED)).to_contain_text("作者B")
         page.get_by_role("button",name=re.compile(f"{SHARED}.*获取")).click()
@@ -353,13 +357,16 @@ def direct_public(browser,width,screenshots):
     context=browser.new_context(viewport={"width":width,"height":844},service_workers="block")
     page=context.new_page()
     def response(route):
-        u=urlsplit(route.request.url);key="A" if u.hostname.startswith("shelf-a") else "B"
-        path=unquote(u.path).lstrip("/");requests.append((key,path))
+        u=urlsplit(route.request.url);key="A" if route.request.url.startswith(OFFICIAL_PREFIX) else "B"
+        path=unquote(u.path).lstrip("/")
+        if key=="A":path=path.removeprefix("jangtsorngnan/openbook-public-library/main/")
+        requests.append((key,path))
         payload=fixture.routes.get(f"{key}/{path}")
         route.fulfill(status=200 if payload is not None else 404,headers={
             "Content-Type":"image/png" if path.endswith(".png") else "application/json",
             "Access-Control-Allow-Origin":"*"},body=payload or b"")
-    page.route("https://shelf-*.example/**",response)
+    page.route(OFFICIAL_PREFIX+"**",response)
+    page.route("https://shelf-b.example/**",response)
     origin=f"http://127.0.0.1:{server.server_port}"
     try:
         page.goto(origin+"/public-read")

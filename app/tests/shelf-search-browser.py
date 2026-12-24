@@ -34,7 +34,7 @@ BOOKS[0].update(source_language="en",translation_languages=["zh"])
 BOOKS[1].update(source_language="fr",translation_languages=["zh"])
 BOOKS[2].update(source_language="ja",translation_languages=["en"])
 APP = Path(__file__).resolve().parents[1]
-SEARCH_CATALOG = "https://search-fixture.example/catalog.json"
+SEARCH_CATALOG = "https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json"
 SEARCH_SOURCE = {"id": hashlib.sha256(SEARCH_CATALOG.encode()).hexdigest(),
                  "name": "检索测试书库", "kind": "official", "url": SEARCH_CATALOG}
 
@@ -202,6 +202,32 @@ def exercise_favorites(browser, origin):
         page.close()
 
 
+
+def exercise_public_admin(browser, origin):
+    page = browser.new_page(viewport={"width": 390, "height": 800}, service_workers="block")
+    try:
+        page.route("**/api/books", lambda route: route.fulfill(
+            json={"admin": True, "personal_local": True, "books": BOOKS}))
+        page.route(SEARCH_CATALOG, lambda route: route.fulfill(
+            json={"schema": 1, "books": []}, headers={"Access-Control-Allow-Origin": "*"}))
+        page.route("**/api/public-sources/manage", lambda route: route.fulfill(
+            json={"sources":[{"id":"a"*64,"name":"测试分仓","category":"艺术","description":"公开测试","status":"active"}]}))
+        page.goto(origin)
+        expect(page.locator("#account")).to_have_text("退出管理")
+        page.locator('#shelves [data-shelf="catalog"]').click()
+        page.locator("#advancedSearch > summary").click()
+        management=page.locator("#publicSourceAdmin")
+        expect(management).to_be_visible()
+        management.locator("summary").click()
+        expect(management.get_by_role("button", name="测试分仓 · 停用")).to_be_visible()
+        page.locator('#shelves [data-shelf="local"]').click()
+        expect(management).to_be_hidden()
+        page.locator('#shelves [data-shelf="catalog"]').click()
+        expect(management).to_be_visible()
+    finally:
+        page.close()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--screenshots", type=Path)
@@ -218,6 +244,8 @@ if __name__ == "__main__":
                 print(f"PASS shelf controls, scope filtering, semantic opt-in, themes and {width}px layout")
             exercise_favorites(browser, f"http://127.0.0.1:{server.server_port}/")
             print("PASS favorites stay visible after the final download is removed")
+            exercise_public_admin(browser, f"http://127.0.0.1:{server.server_port}/")
+            print("PASS public management is only shown on the public shelf")
             browser.close()
     finally:
         server.shutdown()

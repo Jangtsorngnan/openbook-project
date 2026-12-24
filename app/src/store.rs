@@ -535,7 +535,10 @@ pub fn public_meta_value(m: &BookMeta) -> Value {
 }
 
 pub fn direct_id(folder: &Path) -> String {
-    let info = project_info(folder);
+    direct_id_with_info(folder, &project_info(folder))
+}
+
+fn direct_id_with_info(folder: &Path, info: &Map<String, Value>) -> String {
     if let Some(saved) = info.get("reader_id").and_then(|v| v.as_str()) {
         if re_local_key().is_match(saved) {
             return saved.to_string();
@@ -664,7 +667,7 @@ pub fn edition_text(
     edition_text_from_chain(data_dir, &version_chain(data_dir, edition), filename, cache)
 }
 
-fn edition_text_from_chain(
+pub(crate) fn edition_text_from_chain(
     data_dir: &Path, chain: &[String], filename: &str,
     cache: &mut HashMap<PathBuf, BTreeMap<String, String>>,
 ) -> Result<BTreeMap<String, String>, String> {
@@ -858,6 +861,22 @@ pub fn local_summary(
     edition: Option<&str>,
     direct: bool,
 ) -> Result<Option<BookSummary>, ApiError> {
+    local_summary_with_projection(folder, edition, direct, true)
+}
+
+/// Exact search does not consume cover or readable-language metadata. Avoid
+/// loading chapter bodies solely for these fields, but retain every directory,
+/// edition and source-only validity check used by the full shelf summary.
+/// This is not a persistent cache: all authority and metadata are read afresh.
+pub(crate) fn local_search_summary(
+    folder: &Path, edition: Option<&str>, direct: bool,
+) -> Result<Option<BookSummary>, ApiError> {
+    local_summary_with_projection(folder, edition, direct, false)
+}
+
+fn local_summary_with_projection(
+    folder: &Path, edition: Option<&str>, direct: bool, shelf_fields: bool,
+) -> Result<Option<BookSummary>, ApiError> {
     let files = chapter_paths(folder);
     if files.is_empty() {
         return Ok(None);
@@ -947,7 +966,7 @@ pub fn local_summary(
         editions[0].clone()
     };
 
-    let key = direct_id(folder);
+    let key = direct_id_with_info(folder, &info);
     let color = u64::from_str_radix(&key[1..], 16)
         .map(|v| (v % 4) as u8)
         .unwrap_or(0);
@@ -990,11 +1009,15 @@ pub fn local_summary(
     let (public_tags, public_source) = discovery_fields(&info);
 
     let count = files.len();
-    let mut candidates = files;
-    if listing_complete {
-        candidates.retain(|f| f.file_stem().and_then(|s| s.to_str()).is_some_and(|s| translated_stems.contains(s)));
-    }
-    let languages = book_languages(folder, &info, if has_editions { &editions } else { &[] }, &candidates, !direct);
+    let languages = if shelf_fields {
+        let mut candidates = files;
+        if listing_complete {
+            candidates.retain(|f| f.file_stem().and_then(|s| s.to_str()).is_some_and(|s| translated_stems.contains(s)));
+        }
+        book_languages(folder, &info, if has_editions { &editions } else { &[] }, &candidates, !direct)
+    } else {
+        BookLanguages::default()
+    };
     Ok(Some(BookSummary {
         id: key,
         title,
@@ -1006,7 +1029,7 @@ pub fn local_summary(
         start,
         color,
         count,
-        cover: cover_file(folder).is_some(),
+        cover: shelf_fields && cover_file(folder).is_some(),
         local: !direct,
         tags,
         public_tags,
@@ -1192,6 +1215,14 @@ pub fn site_meta_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookMeta
 }
 
 pub fn site_summary_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookSummary {
+    site_summary_with_projection(folder, stored, true)
+}
+
+pub(crate) fn site_search_summary_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookSummary {
+    site_summary_with_projection(folder, stored, false)
+}
+
+fn site_summary_with_projection(folder: &Path, stored: &StoredSiteBook, shelf_fields: bool) -> BookSummary {
     let (public_tags, public_source)=discovery_fields(&stored.extra);
     BookSummary {
         id: stored.id.clone(),
@@ -1204,13 +1235,13 @@ pub fn site_summary_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookS
         start: stored.start.clone(),
         color: stored.color,
         count: stored.count,
-        cover: cover_file(folder).is_some(),
+        cover: shelf_fields && cover_file(folder).is_some(),
         local: false,
         tags: normalize_tags(&stored.tags),
         public_tags,
         public_source,
         direct_view:false,
-        languages: site_languages(folder, stored),
+        languages: if shelf_fields { site_languages(folder, stored) } else { BookLanguages::default() },
     }
 }
 
@@ -1683,6 +1714,33 @@ mod compatibility_tests {
         atomic_write_json(&folder.join("数据/原文/PRIVATE.json"), &json!([{"id":"secret","kind":"paragraph","text":"privatecontent"}])).unwrap();
         (root,folder)
     }
+    #[test]
+    fn exact_projection_retains_source_only_validity_and_search_fields() {
+        let (_root, folder)=fixture();
+        let data=folder.join("数据");
+        atomic_write_json(&data.join("项目.json"),&json!({"title":"old-title", "reader_id":"b123456789abc", "source_language":"en", "target_language":"zh", "public_tags":["science"]})).unwrap();
+        let full=local_summary(&folder,None,true).unwrap().unwrap();
+        let lite=local_search_summary(&folder,None,true).unwrap().unwrap();
+        assert_eq!(full.id,lite.id); assert_eq!(full.title,lite.title);
+        assert_eq!(full.edition,lite.edition); assert_eq!(full.public_tags,lite.public_tags);
+        assert_eq!(full.count,lite.count); assert_eq!(full.local,lite.local);
+        assert_eq!(full.direct_view,lite.direct_view);
+        assert_eq!(full.languages.translation_languages,["zh"]);
+        assert!(lite.languages.translation_languages.is_empty());
+        let engine=ExactSearchEngine::new();
+        for (field, query) in [(ExactSearchField::Title,"old-title"),(ExactSearchField::Tag,"science"),(ExactSearchField::Content,"legitimate"),(ExactSearchField::All,"legitimate")] {
+            let a=engine.search(&[(folder.clone(),full.clone())],query,field,&[],None,None);
+            let b=engine.search(&[(folder.clone(),lite.clone())],query,field,&[],None,None);
+            assert_eq!(serde_json::to_value(a).unwrap(),serde_json::to_value(b).unwrap());
+        }
+        fs::remove_dir_all(data.join("V1")).unwrap();
+        assert!(local_search_summary(&folder,None,true).unwrap().is_some());
+        atomic_write_json(&data.join("原文/C001.json"),&json!([])).unwrap();
+        atomic_write_json(&data.join("原文/PRIVATE.json"),&json!([])).unwrap();
+        assert!(local_summary(&folder,None,true).unwrap().is_none());
+        assert!(local_search_summary(&folder,None,true).unwrap().is_none());
+    }
+
     #[test]
     fn multilingual_and_source_only_regressions() {
         let (_root, folder)=fixture();
