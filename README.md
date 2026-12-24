@@ -33,7 +33,7 @@
 
 [公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [进度](TODO.md)
 
-当前开发版：0.2.1-dev.14 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
+当前开发版：0.2.1-dev.15 · [旧预览版下载](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.0-dev.7)
 
 项目许可：[MITNC-1.0](LICENSE)。
 
