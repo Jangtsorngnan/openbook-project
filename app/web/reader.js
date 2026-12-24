@@ -870,7 +870,7 @@ const Reader=(() => {
         let blob=images.get(JSON.stringify([ch.code,b.id,b.image||'']))?.file;
         if(!blob){
           if(!b.image)throw Error('缺少插图 '+b.id);
-          const resp=await fetch('/api/book/'+book.id+'/image/'+encodeURIComponent(b.image));
+          const resp=await fetch(b.publicImageUrl||'/api/book/'+book.id+'/image/'+encodeURIComponent(b.image));
           if(!resp.ok)throw Error('无法读取插图 '+b.id);
           blob=await resp.blob();
         }
@@ -1515,7 +1515,7 @@ const Reader=(() => {
     const imgPath=b.image;
     if (imgPath) {
       const img = document.createElement('img');
-      img.src='/api/book/'+state.book.id+'/image/'+encodeURIComponent(imgPath);
+      img.src=b.publicImageUrl||'/api/book/'+state.book.id+'/image/'+encodeURIComponent(imgPath);
       img.alt = b.text || '';
       img.draggable = false;
       fig.appendChild(img);

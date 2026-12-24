@@ -280,6 +280,31 @@ pub async fn get_home(State(state): State<Arc<AppState>>) -> Response {
     serve_file(&state.web_dir.join("index.html"), None)
 }
 
+/// Same reader shell, with external connections limited to registered public origins.
+pub async fn get_public_reader(State(state): State<Arc<AppState>>) -> Response {
+    let sources = match crate::library::public_directory(&state.data_dir) {
+        Ok(sources) => sources, Err(error) => return api_error_response(error),
+    };
+    let origins: std::collections::BTreeSet<_> = sources.iter()
+        .filter_map(|s| reqwest::Url::parse(s["url"].as_str()?).ok())
+        .map(|url| url.origin().ascii_serialization()).collect();
+    let csp = format!("{}; connect-src 'self' {}; img-src 'self' blob:", crate::DEFAULT_CSP,
+        origins.into_iter().collect::<Vec<_>>().join(" "));
+    let Ok(header) = HeaderValue::from_str(&csp) else {
+        return api_error_response(ApiError::internal("公开书库来源配置无效"));
+    };
+    let mut response = serve_file(&state.web_dir.join("index.html"), None);
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, header);
+    response
+}
+
+pub async fn get_public_sources(State(state): State<Arc<AppState>>) -> Response {
+    match crate::library::public_directory(&state.data_dir) {
+        Ok(sources) => Json(sources).into_response(),
+        Err(error) => api_error_response(error),
+    }
+}
+
 pub async fn get_offline_worker(State(state): State<Arc<AppState>>) -> Response {
     serve_file(&state.web_dir.join("offline-worker.js"), None)
 }
