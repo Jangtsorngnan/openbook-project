@@ -438,10 +438,12 @@ $('#search').oninput=searchShelf;
 $('#searchField').onchange=$('#searchLanguage').onchange=$('#semanticSearch').onchange=searchShelf;
 const advancedSearch=$('#advancedSearch');
 advancedSearch.open=pref('obl.shelfAdvanced')==='1';
-advancedSearch.addEventListener('toggle',()=>{
+// The native toggle event can be coalesced past an immediate reload.
+// Persist the reflected state as soon as the attribute changes.
+new MutationObserver(()=>{
   rememberPref('obl.shelfAdvanced',advancedSearch.open?'1':'0');
   if(shelfInitialized)searchShelf();
-});
+}).observe(advancedSearch,{attributeFilter:['open']});
 $('#einkToggleReader')?.addEventListener('click',toggleEinkMode);
 $('#einkScrollToggle')?.addEventListener('click',toggleEinkPagination);
 window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());route()};
