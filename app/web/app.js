@@ -58,7 +58,7 @@ function message(text){
 const publicRead = location.pathname === '/public-read';
 let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
 let remoteError=null,directCatalogFallback=false;
-const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=1').then(m=>m.openBrowserLibrary()).catch(()=>null);
+const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=2').then(m=>m.openBrowserLibrary()).catch(()=>null);
 const readerApi=()=>remoteReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=4')).openPublicShelf(local)).catch(e=>{remoteReader=null;throw e});
 const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=4')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
 const readerFor=id=>library.some(b=>b.id===id&&b.browser&&b.local)?localReaderApi():readerApi();
@@ -320,7 +320,7 @@ function drawShelf(){
     if(b.browser&&!b.local&&shelf==='catalog'){
       const existing=library.some(x=>x.id===b.id&&x.local);
       const btn=el('button',existing?'阅读':'获取','offline-book');btn.type='button';btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
-      btn.onclick=async()=>{if(existing){shelf='local';location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}btn.disabled=true;try{await (await readerApi()).save(b.id);await OpenBookOffline.send('shell').catch(()=>{});await route();message('已保存到私人书架')}catch(e){message(e.message)}finally{btn.disabled=false}};card.append(btn);
+      btn.onclick=async()=>{if(existing){shelf='local';location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}btn.disabled=true;try{const saved=await (await readerApi()).save(b.id);await OpenBookOffline.send('shell').catch(()=>{});await route();message(saved.directoryWarning||'已保存到私人书架')}catch(e){message(e.message)}finally{btn.disabled=false}};card.append(btn);
     }else if(b.browser&&b.local&&shelf==='local'){
       const btn=el('button','移除副本');btn.onclick=async()=>{if(confirm('移除此书的本地副本？')){await (await browserApi()).removeBook(b.id);localReader=null;await route()}};card.append(btn);
     }else if(!b.browser&&!directView&&!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
