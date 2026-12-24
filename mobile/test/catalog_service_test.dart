@@ -18,6 +18,19 @@ void main() {
     final official = CatalogService.catalogUri(GitRepoSource.defaultPreset());
     final site = Uri.parse('https://official.example/catalog.json');
     final calls = <Uri>[];
+    final files = {
+      '数据/项目.json': utf8.encode(jsonEncode({'title': 'Official', 'source_language': 'en'})),
+      '数据/原文/C001.json': utf8.encode(jsonEncode([{
+        'id': 'C001-B0001', 'kind': 'paragraph', 'text': 'Original',
+      }])),
+    };
+    final manifest = utf8.encode(jsonEncode({
+      'id': 'A', 'schema': 1, 'files': [
+        for (final entry in files.entries)
+          {'path': entry.key, 'bytes': entry.value.length,
+            'sha256': sha256.convert(entry.value).toString()},
+      ],
+    }));
     final body = jsonEncode({
       'schema': 1,
       'books': [{
@@ -27,7 +40,7 @@ void main() {
         'locator': {
           'kind': 'repo-relative',
           'manifest': 'A/manifest.json',
-          'sha256': '0' * 64,
+          'sha256': sha256.convert(manifest).toString(),
         },
       }],
     });
@@ -37,6 +50,13 @@ void main() {
       if (request.url == site && stage == 0 ||
           request.url == official && stage == 1) {
         return http.Response(body, 200);
+      }
+      if (stage == 0 && request.url.host == official.host) {
+        final relative = request.url.pathSegments.skip(official.pathSegments.length - 1).join('/');
+        if (relative == 'A/manifest.json') return http.Response.bytes(manifest, 200);
+        if (relative.startsWith('A/') && files.containsKey(relative.substring(2))) {
+          return http.Response.bytes(files[relative.substring(2)]!, 200);
+        }
       }
       return http.Response('unavailable', 503);
     });
@@ -50,6 +70,12 @@ void main() {
     expect(fromSite.catalog, official);
     expect(fromSite.manifest, site.resolve('A/manifest.json'));
     expect(fromSite.fallbackManifest, official.resolve('A/manifest.json'));
+    final storage = LocalStorage(rootDir: Directory(p.join(root.path, 'private')));
+    await service.install(fromSite, booksDir: storage.booksDir);
+    final installed = (await storage.listBooks()).single;
+    expect(installed.id, fromSite.localId);
+    expect(calls.contains(site.resolve('A/manifest.json')), isTrue);
+    expect(calls.contains(official.resolve('A/manifest.json')), isTrue);
     stage = 1;
     calls.clear();
     final fromGit = (await load()).single;
@@ -62,7 +88,7 @@ void main() {
     expect(calls, [site, official]);
     expect(offline.localId, fromSite.localId);
     expect(cached, isTrue);
-    expect(root.listSync().length, 1);
+    expect(root.listSync().whereType<File>().length, 1);
     final settings = const AppSettings().copyWith(officialCatalogUrl: site.toString());
     expect(AppSettings.fromJson(settings.toJson()).officialCatalogUrl, site.toString());
     expect(() => CatalogService.officialTransportUri('https://a:b@official.example/catalog.json'), throwsA(isA<Exception>()));
