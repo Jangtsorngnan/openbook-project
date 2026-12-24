@@ -228,7 +228,7 @@ fn prepare_report(folder:&Path, job:&Job, meta:&Map<String,Value>, cover:Value)-
     let mut report=json!({"id":job.key,"title":job.title,"author":job.author,"edition":job.edition,
         "count":toc.len(),"cover":cover,"first_chapter":{"id":start,"title":first["title"],"excerpt":excerpt},
         "warnings":warnings,"status":"validated"});
-    for field in ["public_tags","public_source","source_language","edition_languages"]{ if let Some(v)=meta.get(field){report[field]=v.clone();} }
+    for field in ["public_tags","public_source","source_language","edition_languages","description","source_edition","edition_metadata","reference_editions"]{ if let Some(v)=meta.get(field){report[field]=v.clone();} }
     Ok(report)
 }
 
@@ -246,14 +246,14 @@ fn run_job(data:&Path, job:&Job, apply:bool)->Result<Value>{
     let staged=stage_books.join(&job.key);
     let mut meta=read_value(&staged.join("book.json"))?.as_object().ok_or("站内书目格式有误")?.clone();
     // Use the public metadata allowlist; never expose private fields.
-    meta.retain(|key,_| matches!(key.as_str(),"id"|"title"|"author"|"edition"|"public"|"start"|"color"|"count"|"toc"|"public_tags"|"public_source"|"source_language"|"edition_languages"));
+    meta.retain(|key,_| matches!(key.as_str(),"id"|"title"|"author"|"edition"|"public"|"start"|"color"|"count"|"toc"|"public_tags"|"public_source"|"source_language"|"edition_languages"|"description"|"source_edition"|"edition_metadata"|"reference_editions"));
     let cover=openbook_server::store::cover_file(&job.source).and_then(|p|p.strip_prefix(&job.source).ok().map(|r|r.to_string_lossy().replace('\\',"/"))).map(Value::String).unwrap_or(Value::Null);
     let mut report=prepare_report(&staged,job,&meta,cover)?;
     if let Some(work_id)=&job.work_id {
         let mut hashes=BTreeMap::new();
         collect_hashes(&staged,&staged,&mut hashes)?;
         let mut discovery=Map::new();
-        for field in ["public_tags","public_source","source_language","edition_languages"]{if let Some(v)=meta.get(field){discovery.insert(field.to_owned(),v.clone());}}
+        for field in ["public_tags","public_source","source_language","edition_languages","description","source_edition","edition_metadata","reference_editions"]{if let Some(v)=meta.get(field){discovery.insert(field.to_owned(),v.clone());}}
         let mut fingerprint=vec![json!(job.title),json!(job.author),json!(job.edition),meta["start"].clone(),meta["toc"].clone(),json!(hashes)];
         if !discovery.is_empty(){fingerprint.push(Value::Object(discovery));}
         let digest=hex::encode(Sha256::digest(canonical_import_json(&Value::Array(fingerprint)).as_bytes()));

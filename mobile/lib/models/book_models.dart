@@ -251,6 +251,7 @@ class BookSummary {
     this.sourceLanguage,
     this.editionLanguages = const <String, String>{},
     this.readableEditions,
+    this.bibliography = const <String, dynamic>{},
   });
 
   final String id;
@@ -267,6 +268,7 @@ class BookSummary {
   final String? catalogSource;
   final String? sourceLanguage;
   final Map<String, String> editionLanguages;
+  final Map<String, dynamic> bibliography;
 
   /// Existing empty editions stay selectable; only readable editions advertise languages.
   final List<String>? readableEditions;

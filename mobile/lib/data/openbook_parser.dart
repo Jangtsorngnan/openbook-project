@@ -276,6 +276,12 @@ class OpenBookParser {
       sourceLanguage: meta.sourceLanguage,
       editionLanguages: candidateLanguages,
       readableEditions: readableEditions,
+      bibliography: {
+        for (final key in [
+          'description', 'source_edition', 'edition_metadata', 'reference_editions'
+        ])
+          if (meta.extraFields.containsKey(key)) key: meta.extraFields[key],
+      },
     );
   }
 

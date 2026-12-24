@@ -1085,6 +1085,50 @@ const Reader=(() => {
     openFind();
   });
 
+  function renderBibliography(book) {
+    const details=$('#book-bibliography'), body=$('#book-bibliography-content');
+    const text=(value,limit=300)=>typeof value==='string'?[...value.trim()].slice(0,limit).join(''):'';
+    const isbn=value=>{
+      const v=text(value).replace(/[\s-]/g,'').toUpperCase();
+      if(/^\d{9}[\dX]$/.test(v)&&[...v].reduce((n,x,i)=>n+(x==='X'?10:+x)*(10-i),0)%11===0)return v;
+      return /^97[89]\d{10}$/.test(v)&&[...v].reduce((n,x,i)=>n+ +x*(i%2?3:1),0)%10===0?v:'';
+    };
+    const url=value=>{
+      const raw=typeof value==='string'?value.trim():'';
+      if(raw.length>2048||raw.includes('\\'))return '';
+      try{
+        const u=new URL(raw), h=u.hostname.replace(/\.$/,'');
+        return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&h.includes('.')&&!/^[\d.]+$/.test(h)&&!/[.](local|localhost|internal|lan|home|test|invalid)$/.test(h)?u.href:'';
+      }catch{return ''}
+    };
+    const labels={title:'书名',author:'作者',editor:'编者',translator:'译者',publisher:'出版社',year:'年份',pages:'页码',source_url:'底本地址',isbn:'ISBN',language:'语言',description:'说明',coverage:'收录范围'};
+    function section(title,record,keys){
+      if(!record||typeof record!=='object'||Array.isArray(record))return;
+      const node=document.createElement('section'), heading=document.createElement('h3');
+      heading.textContent=title;node.append(heading);
+      for(const key of keys){
+        if(!Object.hasOwn(record,key))continue;
+        const raw=record[key], value=key==='year'?(Number.isInteger(raw)&&raw>0&&raw<=9999?String(raw):''):key==='isbn'?isbn(raw):key==='source_url'?url(raw):text(raw,['description','coverage'].includes(key)?2000:300);
+        if(!value)continue;
+        const p=document.createElement('p');
+        p.textContent=key==='description'?value:labels[key]+'：'+value;
+        node.append(p);
+      }
+      if(node.childElementCount>1)body.append(node);
+    }
+    body.replaceChildren();
+    section('作品简介',book,['description']);
+    section('原文底本',book.source_edition,['title','editor','publisher','year','pages','isbn','source_url','description']);
+    const map=book.edition_metadata;
+    if(map&&typeof map==='object'&&!Array.isArray(map)&&Object.hasOwn(map,book.edition))
+      section('当前译本',map[book.edition],['title','translator','year','isbn','coverage','description']);
+    if(Array.isArray(book.reference_editions))book.reference_editions.slice(0,20).forEach(reference=>
+      section('参考版本',reference,['title','author','editor','translator','publisher','year','pages','isbn','language','source_url','description']));
+    const identity=JSON.stringify([book.id,book.edition]);
+    if(details.dataset.identity!==identity)details.open=false;
+    details.dataset.identity=identity;
+    details.hidden=!body.childElementCount;
+  }
   async function loadReader(book,code,jump,started){
     const token=++navigation;
     const hit=searchJump?.hash===location.hash?searchJump:null;
@@ -1145,6 +1189,7 @@ const Reader=(() => {
     locked=pref('obl.lock')==='on';renderLock();
     const defaultTarget=book.edition===mainTarget?'我的译稿2':mainTarget;
     $('#tb-bookname').textContent=$('#toc-bookname').textContent=book.title;
+    renderBibliography(book);
     applySettings({fontSize:19,wsFont:16,pageOffset:0,target:defaultTarget,...settings,base:book.edition});
     if(asReader()){state.primary=state.readerLanguage;readRefMode=state.primary==='en'?'current':'source'}
     $('#shelf').hidden=true;$('#reader').hidden=false;document.body.classList.add('reading');
