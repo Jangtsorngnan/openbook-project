@@ -93,6 +93,16 @@ def exercise(browser, url, width):
     expect(grid).not_to_contain_text('站内发布')
     page.locator('#shelves [data-shelf="catalog"]').click()
     expect(catalog).to_contain_text('同名书')
+    # A failed refresh of an already-rendered *official* catalog must keep the
+    # Rust cache and its existing downloads visible rather than switching mode.
+    state['offline']=True
+    page.locator('#refreshCatalog').click()
+    expect(page.locator('#sourcesStatus')).to_have_text('网络不可用')
+    expect(catalog).to_be_visible()
+    expect(catalog).to_contain_text('同名书')
+    expect(page.get_by_role('button',name='同名书 · 阅读',exact=True)).to_be_visible()
+    expect(page.locator('#sourcePicker')).to_have_value(A)
+    state['offline']=False
     page.locator('#sourcePicker').select_option(B)
     expect(page.get_by_role('button',name='同名书 · 获取',exact=True)).to_be_visible()
     page.get_by_role('button',name='同名书 · 获取',exact=True).click()
