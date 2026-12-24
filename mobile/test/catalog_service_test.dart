@@ -12,6 +12,101 @@ import 'package:openbook_mobile/services/git_sync_service.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('registry verification timestamp preserves newer withdrawal and does not renew reads', () async {
+    final root=await Directory.systemTemp.createTemp('registered-timestamps-');
+    addTearDown(()=>root.deleteSync(recursive:true));
+    final site=Uri.parse('https://site.example/api/public-sources'),git=Uri.parse(CatalogService.registryUrl);
+    const url='https://books.example/catalog.json';
+    final row={'id':sha256.convert(utf8.encode(url)).toString(),'url':url,'kind':'community',
+      'name':List.filled(40,'书').join(),'category':List.filled(40,'📚').join(),'description':'','status':'active'};
+    final cache=File(p.join(root.path,'registered-sources-v1.json'));
+    final now=DateTime.now().millisecondsSinceEpoch;
+    final older=now-30000,newer=now-10000;
+    final calls=<Uri>[];
+    var phase=0;
+    final client=MockClient((r) async {
+      calls.add(r.url);
+      if(r.url==site){
+        if(phase==0)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'$older'});
+        if(phase==1)return http.Response('[]',200,headers:{'x-openbook-registry':'cache','x-openbook-registry-time':'$newer'});
+        if(phase==2)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'$older'});
+        if(phase==3)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'cache','x-openbook-registry-time':'$older'});
+        if(phase==4)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'${now+999999}'});
+        if(phase==5)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git'});
+        if(phase==7)return http.Response('[]',200,headers:{'x-openbook-registry':'configured'});
+      }
+      if(r.url==git&&phase==6)return http.Response(jsonEncode({'schema':1,'revision':'direct','sources':[row]}),200);
+      return http.Response('unavailable',503);
+    });
+    final service=CatalogService(defaultClient:client);
+    Future<RegisteredCatalogs> load()=>service.loadRegistered(siteCatalogUrl:'https://site.example/catalog.json',cacheDir:root);
+    Future<int> stamp() async => (jsonDecode(await cache.readAsString()) as Map)['at'] as int;
+    final first=await load();expect(first.sources.length,1);expect(first.stale,isFalse);expect(await stamp(),older);expect(calls,[site]);
+    // Backend stale snapshot is newer and includes a withdrawal; fixed Git is
+    // still tried first. Preserve its actual verification time, not read time.
+    phase=1;calls.clear();final withdrawn=await load();
+    expect(calls,[site,git]);expect(withdrawn.stale,isTrue);expect(withdrawn.sources,isEmpty);expect(await stamp(),newer);
+    for(final stage in [2,3,4,5]){
+      phase=stage;calls.clear();final old=await load();
+      expect(calls,[site,git]);expect(old.stale,isTrue);expect(old.sources,isEmpty);expect(await stamp(),newer);
+    }
+    // Direct fixed root success establishes a new verified timestamp.
+    phase=6;calls.clear();final before=DateTime.now().millisecondsSinceEpoch;
+    final direct=await load();expect(calls,[site,git]);expect(direct.sources.length,1);expect(direct.stale,isFalse);
+    expect(await stamp(),inInclusiveRange(before,DateTime.now().millisecondsSinceEpoch));
+    phase=7;calls.clear();final configured=await load();expect(configured.sources,isEmpty);expect(configured.stale,isFalse);expect(calls,[site]);
+    // A legacy cache without a verification timestamp must not gain one by
+    // being opened offline, or revive a community source as current.
+    await cache.writeAsString(jsonEncode({'schema':1,'revision':'legacy','sources':[row]}));
+    phase=8;calls.clear();final legacy=await load();
+    expect(calls,[site,git]);expect(legacy.sources,isEmpty);expect((jsonDecode(await cache.readAsString()) as Map).containsKey('at'),isFalse);
+  });
+
+  test('fixed public registry honors configured emptiness, strict Git rows, and cached read-only directory', () async {
+    final root=await Directory.systemTemp.createTemp('registered-sources-');
+    addTearDown(()=>root.deleteSync(recursive:true));
+    final site=Uri.parse('https://site.example/api/public-sources');
+    final git=Uri.parse(CatalogService.registryUrl);
+    const url='https://raw.githubusercontent.com/owner/books/main/catalog.json';
+    final uri=Uri.parse(url),id=sha256.convert(utf8.encode(url)).toString();
+    final row={'id':id,'url':url,'kind':'community','status':'active','name':'Community','category':'test','description':''};
+    final disabledUrl='https://books.example/disabled/catalog.json';
+    final disabled={...row,'id':sha256.convert(utf8.encode(disabledUrl)).toString(),'url':disabledUrl,'status':'disabled'};
+    final official=CatalogService.catalogUri(GitRepoSource.defaultPreset()).toString();
+    var phase=0;
+    final calls=<Uri>[];
+    String envelope(List<Map<String,String>> rows)=>jsonEncode({'schema':1,'revision':'r1','sources':rows});
+    final client=MockClient((r) async {
+      calls.add(r.url);
+      if(r.url==site && phase==0)return http.Response('[]',200,headers:{'x-openbook-registry':'configured'});
+      if(r.url==site && phase==5)return http.Response(jsonEncode([{'id':id,'url':url,'kind':'community','name':'Community'}]),200);
+      if(r.url==git && phase==1)return http.Response(envelope([{...row,'name':List.filled(40,'书').join(),'category':List.filled(40,'📚').join()},disabled]),200);
+      if(r.url==git && phase==6)return http.Response(envelope([{...row,'name':List.filled(41,'书').join()}]),200);
+      if(r.url==git && phase==7)return http.Response(envelope([{...row,'description':'bad\u0085'}]),200);
+      if(r.url==git && phase==2)return http.Response(envelope([row,{...row,'name':'Duplicate'}]),200);
+      if(r.url==git && phase==3)return http.Response(envelope([{...row,'id':sha256.convert(utf8.encode(official)).toString(),'url':official,'kind':'official'}]),200);
+      if(r.url==uri && phase==1)return http.Response(jsonEncode({'schema':1,'books':[{'id':'one','path':'Book','title':'Fixture','locator':{'kind':'repo-relative','manifest':'Book/manifest.json','sha256':'a'*64}}]}),200);
+      return http.Response('unavailable',503);
+    });
+    final service=CatalogService(defaultClient:client);
+    Future<RegisteredCatalogs> registered({String configured='https://site.example/api/public-library/catalog.json'})=>service.loadRegistered(siteCatalogUrl:configured,cacheDir:root);
+    final configured=await registered();
+    expect(configured.sources,isEmpty);expect(configured.stale,isFalse);expect(calls,[site]);
+    phase=1;calls.clear();
+    final live=await registered(configured:'');expect(calls,[git]);expect(live.sources.single.id,id);expect(live.stale,isFalse);
+    expect((await service.load(live.sources.single,cacheDir:root)).single.id,'one');
+    phase=2;calls.clear();final duplicate=await registered();
+    expect(calls,[site,git]);expect(duplicate.stale,isTrue);expect(duplicate.sources.single.id,id);
+    phase=3;calls.clear();final rejectedBuiltin=await registered();
+    expect(rejectedBuiltin.stale,isTrue);expect(rejectedBuiltin.sources.single.id,id);
+    phase=4;calls.clear();final stale=await registered();
+    expect(stale.stale,isTrue);expect(stale.sources.single.id,id);
+    calls.clear();expect((await service.loadCached(stale.sources.single,root)).single.id,'one');expect(calls,isEmpty);
+    phase=6;calls.clear();final oversized=await registered();expect(oversized.stale,isTrue);expect(oversized.sources.single.id,id);
+    phase=7;calls.clear();final control=await registered();expect(control.stale,isTrue);expect(control.sources.single.id,id);
+    phase=5;calls.clear();final legacy=await registered();expect(legacy.sources.single.id,id);expect(legacy.stale,isFalse);expect(calls,[site]);
+  });
+
   test('official site is preferred, then GitHub, then the same offline cache', () async {
     final root = await Directory.systemTemp.createTemp('official-site-');
     addTearDown(() => root.deleteSync(recursive: true));

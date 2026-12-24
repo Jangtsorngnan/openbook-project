@@ -97,7 +97,7 @@ class Fixture:
             assert path.startswith(PREFIX), path
             rel=path[len(PREFIX):]
             self.direct_log.append(rel)
-            data=self.book_data(rel)
+            data=encode(dict(schema=1,revision='fixture-r1',sources=[])) if rel=='sources.json' else self.book_data(rel)
             route.fulfill(status=200 if self.direct_ok and data is not None else 503,
                           headers={'Content-Type':'application/json','Access-Control-Allow-Origin':'*'},
                           body=data if self.direct_ok and data is not None else b'{}')
@@ -177,7 +177,7 @@ def check(browser):
         assert card().locator('a').first.get_attribute('href')==saved_href, (saved_href,card().locator('a').first.get_attribute('href'))
         # No deployed registry = static website/local UI still uses the same official.
         f.registry_invalid=False;f.registry_ok=False;reset_requests();open_catalog()
-        assert 'catalog.json' in f.direct_log
+        assert 'sources.json' in f.direct_log and 'catalog.json' in f.direct_log
         assert card().locator('a').first.get_attribute('href')==saved_href, (saved_href,card().locator('a').first.get_attribute('href'))
         # After successful browse, both transports fail. Last valid catalog
         # remains, and visiting the private shelf never exposes server private files.

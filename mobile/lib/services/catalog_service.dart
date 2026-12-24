@@ -95,6 +95,12 @@ class CatalogBook {
   );
 }
 
+class RegisteredCatalogs {
+  const RegisteredCatalogs(this.sources, {this.stale = false});
+  final List<GitRepoSource> sources;
+  final bool stale;
+}
+
 /// Manifest downloads never silently fall back to a whole archive or forward Git credentials.
 class CatalogService {
   const CatalogService({this.defaultClient});
@@ -329,6 +335,188 @@ class CatalogService {
     } finally {
       if (client == null && defaultClient == null) transport.close();
     }
+  }
+
+
+  static const registryUrl =
+      'https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/sources.json';
+  static const _registryLimit = 64 << 10;
+  static const _registryCache = 'registered-sources-v1.json';
+
+  static List<Map<String, dynamic>> _registryRows(dynamic body, {required bool root, bool strictRootRows = false}) {
+    final dynamic rows;
+    if (root) {
+      if (body is! Map || body['schema'] != 1 ||
+          body['revision'] is! String ||
+          (body['revision'] as String).length > 120 ||
+          (body['revision'] as String).trim().isEmpty ||
+          _parts(body['revision']).length != 1) {
+        _invalid('书库登记格式无效');
+      }
+      rows = body['sources'];
+    } else {
+      rows = body;
+    }
+    if (rows is! List || rows.length > (root ? 31 : 32)) {
+      _invalid('书库登记条目过多或格式无效');
+    }
+    final official = catalogUri(GitRepoSource.defaultPreset()).toString();
+    final officialId = _hash(utf8.encode(official));
+    final seen = <String>{};
+    final accepted = <Map<String, dynamic>>[];
+    final strict = root || strictRootRows;
+    bool shortText(dynamic value, int max, {bool nonempty = false}) =>
+        value is String && (strict ? value.runes.length : value.length) <= max &&
+        (!nonempty || value.trim().isNotEmpty) &&
+        !RegExp(strict ? r'[\x00-\x1f\x7f-\x9f]' : r'[\x00-\x1f\x7f]').hasMatch(value);
+    for (final entry in rows) {
+      if (entry is! Map || entry['id'] is! String || entry['url'] is! String ||
+          !{'official','community'}.contains(entry['kind']) ||
+          !shortText(entry['name'], 120, nonempty: true) ||
+          (strict && utf8.encode((entry['name'] as String).trim()).length > 120)) {
+        _invalid('书库登记条目无效');
+      }
+      final url = entry['url'] as String, id = entry['id'] as String;
+      final source = GitRepoSource(id:id,name:entry['name'] as String,url:url,branch:'main',token:'');
+      final uri = catalogUri(source);
+      if (uri.toString() != url || id != _hash(utf8.encode(url)) || !seen.add(id)) {
+        _invalid('书库登记地址或标识无效');
+      }
+      if (id == officialId || url == official) {
+        if (root || id != officialId || url != official || entry['kind'] != 'official') {
+          _invalid('不得覆盖内置公版书库');
+        }
+        continue;
+      }
+      final status = root ? entry['status'] : (entry['status'] ?? 'active');
+      final category = root ? entry['category'] : (entry['category'] ?? '');
+      final description = root ? entry['description'] : (entry['description'] ?? '');
+      if (!{'active','disabled'}.contains(status) ||
+          !shortText(category,40) || !shortText(description,160)) {
+        _invalid('书库登记状态或描述无效');
+      }
+      if (status == 'active') {
+        accepted.add({'id':id,'name':entry['name'],'url':url,'kind':entry['kind'],
+          'status':'active','category':category,'description':description});
+      }
+    }
+    if (accepted.length > 31) _invalid('书库登记条目过多');
+    return accepted;
+  }
+
+  static RegisteredCatalogs _registryResult(List<Map<String,dynamic>> rows, {bool stale = false}) =>
+      RegisteredCatalogs([
+        for (final row in rows) GitRepoSource(id:row['id'] as String,
+          name:row['name'] as String,url:row['url'] as String,branch:'main',token:''),
+      ],stale:stale);
+
+  Future<({Uint8List bytes,String? mode,String? stamp})> _getRegistry(http.Client client,Uri uri) async {
+    const total=Duration(seconds:10);
+    final clock=Stopwatch()..start();
+    final abort=Completer<void>();
+    void stop(){if(!abort.isCompleted)abort.complete();}
+    final deadline=Timer(total,stop);
+    StreamIterator<List<int>>? iterator;
+    Duration remaining(){final left=total-clock.elapsed;return left.isNegative?Duration.zero:left;}
+    try{
+      final request=http.AbortableRequest('GET',uri,abortTrigger:abort.future)..followRedirects=false;
+      final response=await client.send(request).timeout(remaining());
+      final body=StreamIterator<List<int>>(response.stream);
+      iterator=body;
+      if(response.statusCode!=200||(response.contentLength??0)>_registryLimit)_invalid('无法获取书库登记');
+      final out=BytesBuilder(copy:false);
+      while(await body.moveNext().timeout(remaining())){
+        final chunk=body.current;
+        if(out.length+chunk.length>_registryLimit)_invalid('书库登记超过大小上限');
+        out.add(chunk);
+      }
+      return (bytes:out.takeBytes(),mode:response.headers['x-openbook-registry'],stamp:response.headers['x-openbook-registry-time']);
+    }finally{
+      deadline.cancel();stop();
+      try{await iterator?.cancel().timeout(const Duration(milliseconds:200));}catch(_){/* request aborted */}
+    }
+  }
+
+  /// Fixed root only: a configured HTTPS site is an optional registry authority,
+  /// never a custom root URL. Its cache/builtin hint cannot suppress a live Git root.
+  Future<RegisteredCatalogs> loadRegistered({
+    required String siteCatalogUrl, Directory? cacheDir, http.Client? client,
+  }) async {
+    final transport=client ?? defaultClient ?? http.Client();
+    final cache=cacheDir==null?null:File(p.join(cacheDir.path,_registryCache));
+    bool validTime(dynamic at)=>at is int&&at>0&&at<=DateTime.now().millisecondsSinceEpoch;
+    int? parseTime(String? text){
+      if(text==null||!RegExp(r'^\d+$').hasMatch(text))return null;
+      final at=int.tryParse(text);return validTime(at)?at:null;
+    }
+    Future<({List<Map<String,dynamic>> rows,int at})?> saved() async {
+      if(cache==null)return null;
+      try{
+        if(await cache.length()>_registryLimit+1024)return null;
+        final body=jsonDecode(await cache.readAsString());
+        // Never attach the present time to a legacy or invalid cache.
+        if(body is! Map||!validTime(body['at']))return null;
+        return (rows:_registryRows(body,root:true),at:body['at'] as int);
+      }catch(_){return null;}
+    }
+    Future<void> keep(List<Map<String,dynamic>> rows,int at) async {
+      if(cache!=null){
+        try{
+          final previous=await saved();
+          if(previous!=null&&at<previous.at)return;
+          final bytes=Uint8List.fromList(utf8.encode(jsonEncode({'schema':1,'revision':'last-valid','at':at,'sources':rows})));
+          if(bytes.length<=_registryLimit+1024)await _writeCatalogCache(cache,bytes);
+        }on FileSystemException{/* cache optional */}
+      }
+    }
+    Future<RegisteredCatalogs> fresh(List<Map<String,dynamic>> rows,{int? at}) async {
+      await keep(rows,at??DateTime.now().millisecondsSinceEpoch);
+      return _registryResult(rows);
+    }
+    ({List<Map<String,dynamic>> rows,int? at})? serverCache;
+    try{
+      try{
+        final site=officialTransportUri(siteCatalogUrl);
+        if(site!=null){
+          final reply=await _getRegistry(transport,site.replace(path:'/api/public-sources'));
+          final raw=jsonDecode(utf8.decode(reply.bytes));
+          final rows=_registryRows(raw,root:false,strictRootRows:reply.mode=='git'||reply.mode=='cache');
+          if(reply.mode=='configured'||(reply.mode==null&&raw is List&&raw.isNotEmpty)){
+            return await fresh(rows);
+          }
+          if(reply.mode=='git'||reply.mode=='cache'){
+            final at=parseTime(reply.stamp);
+            serverCache=(rows:rows,at:at);
+            final previous=await saved();
+            // The backend may serve a recent snapshot. Its actual verification
+            // time is authoritative; a read or retry never renews that time.
+            if(reply.mode=='git'&&at!=null&&(previous==null||at>=previous.at)){
+              return await fresh(rows,at:at);
+            }
+          }
+        }
+      }catch(_){/* configured authority unavailable; use fixed Git root */}
+      try{
+        final reply=await _getRegistry(transport,Uri.parse(registryUrl));
+        return await fresh(_registryRows(jsonDecode(utf8.decode(reply.bytes)),root:true));
+      }catch(_){/* never replace last valid registry with malformed or failed response */}
+      final previous=await saved();
+      final remote=serverCache;
+      if(remote!=null&&(previous==null||(remote.at!=null&&remote.at!>=previous.at))){
+        if(remote.at!=null)await keep(remote.rows,remote.at!);
+        return _registryResult(remote.rows,stale:true);
+      }
+      if(previous!=null)return _registryResult(previous.rows,stale:true);
+      return const RegisteredCatalogs([]);
+    }finally{if(client==null&&defaultClient==null)transport.close();}
+  }
+
+  /// Expired registration permits inspection of an existing validated catalog only.
+  Future<List<CatalogBook>> loadCached(GitRepoSource source,Directory cacheDir) async {
+    final uri=catalogUri(source);
+    final file=File(p.join(cacheDir.path,'${_hash(utf8.encode(uri.toString()))}.json'));
+    if(!await file.exists()||await file.length()>_maxCatalog)_invalid('该登记源离线，尚无缓存目录');
+    return _parseCatalog(uri,source.name,await file.readAsBytes());
   }
 
   CatalogBook _entry(

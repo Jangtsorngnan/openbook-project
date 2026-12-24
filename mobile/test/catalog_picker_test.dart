@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -69,6 +70,8 @@ class _PickerService extends CatalogService {
   }
 
   @override
+  Future<RegisteredCatalogs> loadRegistered({required String siteCatalogUrl,Directory? cacheDir,http.Client? client}) async => const RegisteredCatalogs([]);
+  @override
   Future<List<CatalogBook>> load(
     GitRepoSource source, {
     http.Client? client,
@@ -124,7 +127,65 @@ class _PickerService extends CatalogService {
   }
 }
 
+
+class _RegistryPickerService extends CatalogService {
+  _RegistryPickerService(http.Client client):super(defaultClient:client);
+  static const registered=GitRepoSource(id:'registered',name:'登记库',url:'https://registered.example/catalog.json');
+  List<CatalogBook> fixture=[];
+  bool stale=false;
+  int covers=0,downloads=0,loads=0,cachedLoads=0;
+  final hold=Completer<Uint8List?>();
+  Future<void> prepare() async {fixture=await super.load(registered);}
+  @override
+  Future<RegisteredCatalogs> loadRegistered({required String siteCatalogUrl,Directory? cacheDir,http.Client? client}) async =>
+      RegisteredCatalogs([registered],stale:stale);
+  @override
+  Future<List<CatalogBook>> load(GitRepoSource source,{http.Client? client,Directory? cacheDir,void Function()? onCached}) async {
+    if(source.id!=registered.id)return [];
+    loads++;return fixture;
+  }
+  @override
+  Future<List<CatalogBook>> loadCached(GitRepoSource source,Directory cacheDir) async {cachedLoads++;return fixture;}
+  @override
+  Future<Uint8List?> loadCover(CatalogBook book){covers++;return covers==1?hold.future:Future.value(null);}
+  @override
+  Future<void> install(CatalogBook book,{required Directory booksDir,http.Client? client}) async {downloads++;}
+}
+
 void main() {
+  testWidgets('expired registration prevents queued covers, uncached downloads and live directory requests', (tester) async {
+    final root=Directory.systemTemp.createTempSync('registry-picker-test-');
+    addTearDown(()=>root.deleteSync(recursive:true));
+    final controller=_MemoryController(root);addTearDown(controller.dispose);
+    final service=_RegistryPickerService(MockClient((_) async=>http.Response(jsonEncode({
+      'schema':1,'books':[for(final id in ['a','b']){'id':id,'title':'登记书$id','path':id,
+        'cover':'数据/资源/封面.png','locator':{'kind':'repo-relative','manifest':'$id/manifest.json','sha256':'0'*64}}],
+    }),200)));
+    await tester.runAsync(service.prepare);
+    tester.view.devicePixelRatio=1;tester.view.physicalSize=const Size(390,844);addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home:GitSyncScreen(controller:controller,catalogService:service)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('public_source_picker')));await tester.pumpAndSettle();
+    await tester.tap(find.text('登记库').last);await tester.pumpAndSettle();
+    expect(service.loads,1);expect(service.covers,1);
+    expect(find.text('登记书a'),findsOneWidget);expect(find.text('登记书b'),findsOneWidget);
+    service.stale=true;
+    await tester.tap(find.byKey(const Key('public_shelf_more')));await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('sync_now_button')));await tester.pumpAndSettle();
+    expect(find.text('离线目录'),findsOneWidget);
+    expect(service.cachedLoads,1);expect(service.loads,1);
+    service.hold.complete(null);await tester.pumpAndSettle();
+    expect(service.covers,1,reason:'second queued cover must not start after registration expires');
+    expect(service.downloads,0);
+    final acquire=find.text('获取');
+    expect(acquire,findsNWidgets(2));
+    final actions=find.ancestor(of:acquire,matching:find.byType(TextButton));
+    expect(actions,findsNWidgets(2));
+    for(final button in tester.widgetList<TextButton>(actions)) {
+      expect(button.onPressed,isNull);
+    }
+  });
+
   testWidgets(
     'directory picker lists titles and selects exactly one book without ZIP fallback',
     (tester) async {
