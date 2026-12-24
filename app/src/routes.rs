@@ -303,10 +303,7 @@ pub async fn get_public_reader(State(state): State<Arc<AppState>>) -> Response {
 }
 
 pub async fn get_public_sources(State(state): State<Arc<AppState>>) -> Response {
-    match crate::library::public_directory(&state.data_dir) {
-        Ok(sources) => Json(sources).into_response(),
-        Err(error) => api_error_response(error),
-    }
+    crate::library::public_directory(&state.data_dir, state.library.as_ref()).await
 }
 
 pub async fn get_offline_worker(State(state): State<Arc<AppState>>) -> Response {
