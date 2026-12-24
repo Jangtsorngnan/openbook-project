@@ -119,7 +119,7 @@ async function defaultSource(){
 }
 async function sourceRead(source,path,limit,expected,validateBytes){
   const direct=path==='catalog.json'?source.url:here(source.url,path);
-  if(source.kind==='official'&&source.transport_url){
+  if(source.kind==='official'&&source.url===officialUrl&&source.transport_url){
     const proxy=new URL(source.transport_url,location.origin);
     if(proxy.origin===location.origin&&proxy.pathname==='/api/public-library/catalog.json'){
       try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected);validateBytes?.(bytes);return bytes}
@@ -140,14 +140,14 @@ async function catalog(source){
   }
 }
 function validSource(s){
-  try{const u=new URL(s.url);return digestPattern.test(s.id)&&['community','official','custom'].includes(s.kind)&&u.protocol==='https:'&&!u.username&&!u.password&&!u.search&&!u.hash&&u.pathname.endsWith('/catalog.json')}
+  try{const u=new URL(s.url);return (s.status===undefined||s.status==='active')&&digestPattern.test(s.id)&&['community','official','custom'].includes(s.kind)&&u.protocol==='https:'&&!u.username&&!u.password&&!u.search&&!u.hash&&u.pathname.endsWith('/catalog.json')}
   catch{return false}
 }
 async function sourceRegistry(local){
   const fallback=await defaultSource();let results=[];
   try{results=json(await read('/api/public-sources',64*1024));valid(Array.isArray(results));results=results.filter(validSource);}
   catch{results=[];}
-  if(!results.some(s=>s.kind==='official'))results.unshift(fallback);
+  if(!results.some(s=>s.id===fallback.id))results.unshift(fallback);
   if(local)for(const s of await local.subscriptions())if(validSource(s)&&!results.some(x=>x.id===s.id))results.push(s);
   return results;
 }
@@ -208,12 +208,19 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
   const sources=onlyLocal?[]:await sourceRegistry(local);
   const params=new URLSearchParams(location.search), chosen=params.get('source'), select=document.querySelector('#publicSourcePicker');
   if(!onlyLocal)select.replaceChildren();let source,sourceCount=0;
+  const groups=new Map(), fallback=await defaultSource();
+  const labels={official:'官方',community:'社区',custom:'自定义'};
   for(const s of sources){
     try{
-      const u=new URL(s.url);
-      valid(digestPattern.test(s.id)&&['community','official','custom'].includes(s.kind)&&u.protocol==='https:'&&!u.username&&!u.password&&!u.search&&!u.hash&&u.pathname.endsWith('/catalog.json'));
-      const o=document.createElement('option');o.value=s.id;o.textContent=s.name;select.append(o);sourceCount++;
-      if(s.id===chosen||(!chosen&&(!source||s.kind==='official')))source=s;
+      valid(validSource(s));
+      const category=typeof s.category==='string'?s.category.slice(0,40):'';
+      const groupName=labels[s.kind]+(category?' · '+category:'');
+      let group=groups.get(groupName);
+      if(!group){group=document.createElement('optgroup');group.label=groupName;groups.set(groupName,group);select.append(group);}
+      const o=document.createElement('option');o.value=s.id;o.textContent=s.name;
+      if(typeof s.description==='string')o.title=s.description.slice(0,160);
+      group.append(o);sourceCount++;
+      if(s.id===chosen||(!chosen&&(!source||s.id===fallback.id)))source=s;
     }catch{/* Invalid entries do not hide the reader. */}
   }
   if(!onlyLocal){select.hidden=sourceCount<2;select.onchange=()=>{const u=new URL(location.href);u.searchParams.set('source',select.value);u.hash='';location.assign(u)};}
@@ -221,6 +228,7 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
   if(!source)error=Error('来源已撤回，请选择其他来源');
   else {
     select.value=source.id;
+    select.title=typeof source.description==='string'?source.description.slice(0,160):'';
     try{books=await catalog(source)}catch(e){error=e;}
   }
   const aliases=new Map();

@@ -34,7 +34,7 @@ BOOKS[0].update(source_language="en",translation_languages=["zh"])
 BOOKS[1].update(source_language="fr",translation_languages=["zh"])
 BOOKS[2].update(source_language="ja",translation_languages=["en"])
 APP = Path(__file__).resolve().parents[1]
-SEARCH_CATALOG = "https://search-fixture.example/catalog.json"
+SEARCH_CATALOG = "https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json"
 SEARCH_SOURCE = {"id": hashlib.sha256(SEARCH_CATALOG.encode()).hexdigest(),
                  "name": "检索测试书库", "kind": "official", "url": SEARCH_CATALOG}
 

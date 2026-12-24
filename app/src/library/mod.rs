@@ -39,12 +39,26 @@ enum SourceKind {
     Custom,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum SourceStatus {
+    #[default]
+    Active,
+    Disabled,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Source {
     id: String,
     name: String,
     url: String,
     kind: SourceKind,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    status: SourceStatus,
 }
 
 impl Source {
@@ -63,7 +77,19 @@ impl Source {
             name: name.into(),
             url,
             kind,
+            category: String::new(),
+            description: String::new(),
+            status: SourceStatus::Active,
         })
+    }
+
+    fn directory_value(&self, builtin_id: &str) -> Value {
+        let mut value = json!({"id":self.id,"name":self.name,"url":self.url,"kind":self.kind,
+            "category":self.category,"description":self.description,"status":self.status});
+        if self.id == builtin_id {
+            value["transport_url"] = json!("/api/public-library/catalog.json");
+        }
+        value
     }
 }
 
@@ -78,6 +104,31 @@ struct ConfiguredSource {
     #[serde(flatten)]
     input: SourceInput,
     kind: SourceKind,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    status: SourceStatus,
+}
+
+impl ConfiguredSource {
+    fn into_source(self) -> Result<Source, ApiError> {
+        if self.kind == SourceKind::Custom {
+            return Err(ApiError::bad_request("配置的书库须为 official 或 community"));
+        }
+        let mut source = Source::new(&self.input.name, &self.input.url, self.kind)?;
+        let category = self.category.trim();
+        let description = self.description.trim();
+        if category.chars().count() > 40 || description.chars().count() > 160
+            || category.chars().any(char::is_control) || description.chars().any(char::is_control) {
+            return Err(ApiError::bad_request("书库分类或简介无效"));
+        }
+        source.category = category.to_owned();
+        source.description = description.to_owned();
+        source.status = self.status;
+        Ok(source)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -147,23 +198,47 @@ impl Library {
         atomic_write_json(&self.root.join("index.json"), registry).map_err(disk_error)
     }
 
+    fn configured_path(&self) -> PathBuf {
+        self.root.with_file_name("library-sources.json")
+    }
+
+    fn configured_rows(&self) -> Result<Vec<Value>, ApiError> {
+        let path = self.configured_path();
+        if fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
+            return Err(ApiError::too_large("登记来源配置过大"));
+        }
+        let rows: Vec<Value> = read_default(&path)?;
+        if rows.len() >= MAX_SOURCES {
+            return Err(ApiError::too_large("书库来源数量超限"));
+        }
+        Ok(rows)
+    }
+
+    fn configured(&self) -> Result<Vec<Source>, ApiError> {
+        let official_id = Source::builtin()?.id;
+        let mut sources = Vec::<Source>::new();
+        for row in self.configured_rows()? {
+            let entry: ConfiguredSource = serde_json::from_value(row)
+                .map_err(|_| ApiError::bad_request("登记来源格式无效"))?;
+            let source = entry.into_source()?;
+            // A legacy duplicate of the builtin cannot replace its transport.
+            if source.id != official_id && !sources.iter().any(|entry| entry.id == source.id) {
+                sources.push(source);
+            }
+        }
+        Ok(sources)
+    }
+
     fn sources(&self, registry: &Registry) -> Result<Vec<Source>, ApiError> {
         let official = Source::builtin()?;
         let official_id = official.id.clone();
         let mut sources = vec![official];
-        let configured: Vec<ConfiguredSource> =
-            read_default(&self.root.with_file_name("library-sources.json"))?;
+        let configured = self.configured()?;
         if configured.len() + registry.custom.len() >= MAX_SOURCES {
             return Err(ApiError::too_large("书库来源数量超限"));
         }
         for source in configured {
-            if source.kind == SourceKind::Custom {
-                return Err(ApiError::bad_request(
-                    "配置的书库须为 official 或 community",
-                ));
-            }
-            let source = Source::new(&source.input.name, &source.input.url, source.kind)?;
-            if !sources.iter().any(|entry| entry.id == source.id) {
+            if source.status == SourceStatus::Active && !sources.iter().any(|entry| entry.id == source.id) {
                 sources.push(source);
             }
         }
@@ -171,6 +246,7 @@ impl Library {
             if !sources.iter().any(|entry| entry.id == source.id) {
                 let mut local_source = source.clone();
                 local_source.kind = SourceKind::Custom;
+                local_source.status = SourceStatus::Active;
                 sources.push(local_source);
             }
         }
@@ -623,9 +699,72 @@ fn reply(result: Result<Value, ApiError>) -> Response {
 // Only maintainer-configured, intentionally public sources. Never consult the
 // local registry, private workspace, downloaded books, or user credentials.
 pub(crate) fn public_directory(data_dir: &Path) -> Result<Vec<Value>, ApiError> {
-    Ok(Library::new(data_dir).sources(&Registry::default())?.into_iter().map(|source|
-        { let mut value = json!({"id":source.id,"name":source.name,"url":source.url,"kind":source.kind}); if source.kind == SourceKind::Official { value["transport_url"] = json!("/api/public-library/catalog.json"); } value }
-    ).collect())
+    let builtin_id = Source::builtin()?.id;
+    Ok(Library::new(data_dir).sources(&Registry::default())?.into_iter()
+        .map(|source| source.directory_value(&builtin_id)).collect())
+}
+
+// Only authenticated maintainers may change an already-reviewed registration.
+// The public listing is regenerated from the same persisted configuration;
+// local copies and subscriptions are deliberately untouched.
+fn public_source_admin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if state.auth.is_admin(headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok())) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("仅管理员可管理已登记的公开书库"))
+    }
+}
+
+pub async fn manage_public_sources(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    reply((|| {
+        public_source_admin(&state, &headers)?;
+        let library = Library::new(&state.data_dir);
+        let id = Source::builtin()?.id;
+        Ok(json!({"sources":library.configured()?.iter().map(|s| s.directory_value(&id)).collect::<Vec<_>>() }))
+    })())
+}
+
+#[derive(Deserialize)]
+pub struct PublicSourceStatusInput {
+    id: String,
+    status: SourceStatus,
+}
+
+pub async fn set_public_source_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(input): Json<PublicSourceStatusInput>,
+) -> Response {
+    reply((|| {
+        public_source_admin(&state, &headers)?;
+        let id = Source::builtin()?.id;
+        if input.id == id {
+            return Err(ApiError::bad_request("默认公版书库不可停用"));
+        }
+        let _guard = state.write_lock.lock().unwrap_or_else(|err| err.into_inner());
+        let library = Library::new(&state.data_dir);
+        let mut rows = library.configured_rows()?;
+        let mut matched = false;
+        // Validate every entry before writing; preserve any additional JSON
+        // fields and alter all canonical duplicates consistently.
+        for row in &mut rows {
+            let entry: ConfiguredSource = serde_json::from_value(row.clone())
+                .map_err(|_| ApiError::bad_request("登记来源格式无效"))?;
+            let source = entry.into_source()?;
+            if source.id == input.id {
+                row["status"] = json!(input.status);
+                matched = true;
+            }
+        }
+        if !matched {
+            return Err(ApiError::not_found("尚未登记此公开书库"));
+        }
+        atomic_write_json(&library.configured_path(), &rows).map_err(disk_error)?;
+        Ok(json!({"ok":true,"id":input.id,"status":input.status}))
+    })())
 }
 
 /// Fixed official origin only. Public file transport cannot access the workspace or custom hosts.
@@ -660,8 +799,10 @@ pub async fn list(
             .sources(&registry)?
             .into_iter()
             .map(|source| {
-                json!({"id":source.id,"name":source.name,"url":source.url,"kind":source.kind,
-                "cached":library.catalog_path(&source).is_file(),"removable":source.id != official_id})
+                let mut value = source.directory_value(&official_id);
+                value["cached"] = json!(library.catalog_path(&source).is_file());
+                value["removable"] = json!(source.id != official_id);
+                value
             })
             .collect::<Vec<_>>();
         let copies = registry.copies.iter().map(|(id, copy)| json!({
