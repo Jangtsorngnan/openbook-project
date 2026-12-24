@@ -126,7 +126,7 @@
       return;
     }
     if(current!==generation||!visible)return;
-    await import('/web/public-source-reader.js?v=4').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
+    await import('/web/public-source-reader.js?v=5').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
     syncLanguageFilter([],data.languages||[]);
     results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));
