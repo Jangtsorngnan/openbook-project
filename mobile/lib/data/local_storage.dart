@@ -400,43 +400,118 @@ class LocalStorage {
   static File _projectFile(Directory bookDir) =>
       File(p.join(bookDir.path, '数据', '项目.json'));
 
-  // A backup is prepared in a unique sibling directory, fully flushed, and
-  // then published under this reserved name. Nothing ever copies bytes over
-  // the live target: only same-directory renames can publish a complete file.
-  static File _previous(File target) => File(
+  // In a user's book directory even reserved-looking names can be user files.
+  // Never remove a directory merely because its name resembles our staging.
+  static Directory _previous(File target) => Directory(
     p.join(target.parent.path, '.${p.basename(target.path)}.openbook-previous'),
   );
-
   static String _stagingPrefix(File target) =>
       '.${p.basename(target.path)}.openbook-write-';
+  static const _ownerName = 'openbook-owner';
+  static String _ownerMarker(File target) =>
+      'OpenBook atomic storage v1\n${p.normalize(target.absolute.path)}\n';
+
+  Directory _createOwnedStage(File target) {
+    final stage = target.parent.createTempSync(_stagingPrefix(target));
+    File(p.join(stage.path, _ownerName)).writeAsStringSync(
+      _ownerMarker(target), flush: true,
+    );
+    return stage;
+  }
+
+  List<File>? _ownedFiles(Directory dir, File target, {bool backup = false}) {
+    try {
+      if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        return null;
+      }
+      final marker = File(p.join(dir.path, _ownerName));
+      final expected = utf8.encode(_ownerMarker(target));
+      if (FileSystemEntity.typeSync(marker.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          marker.lengthSync() != expected.length ||
+          marker.readAsStringSync() != _ownerMarker(target)) {
+        return null;
+      }
+      final files = <File>[];
+      final allowed = {_ownerName, 'previous', if (!backup) 'payload'};
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File ||
+            !allowed.contains(p.basename(entity.path)) ||
+            FileSystemEntity.typeSync(entity.path, followLinks: false) !=
+                FileSystemEntityType.file) {
+          return null;
+        }
+        files.add(entity);
+      }
+      return files;
+    } on FileSystemException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  void _cleanOwned(Directory dir, File target) {
+    final files = _ownedFiles(dir, target);
+    if (files == null) return;
+    try {
+      // No recursive deletion, no traversal of symlinks, and never remove
+      // unidentified entries. Keep the ownership marker until the end.
+      for (final file in files.where((f) => p.basename(f.path) != _ownerName)) {
+        if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+                FileSystemEntityType.directory ||
+            FileSystemEntity.typeSync(file.path, followLinks: false) !=
+                FileSystemEntityType.file) return;
+        file.deleteSync();
+      }
+      if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+              FileSystemEntityType.directory ||
+          dir.listSync(followLinks: false).length != 1) return;
+      final marker = File(p.join(dir.path, _ownerName));
+      if (FileSystemEntity.typeSync(marker.path, followLinks: false) !=
+          FileSystemEntityType.file) return;
+      marker.deleteSync();
+      dir.deleteSync();
+    } on FileSystemException {
+      // Retry only identified app-owned files on the next app launch.
+    }
+  }
+
+  void _retireBackup(Directory backup, File target) {
+    if (_ownedFiles(backup, target, backup: true) == null) return;
+    try {
+      // Release the reserved backup path before removing its owner marker.
+      // An app kill during cleanup can only leave a uniquely named staging
+      // directory, not a marker-less fixed directory blocking future saves.
+      final retired = target.parent.createTempSync(_stagingPrefix(target));
+      retired.deleteSync();
+      final moved = backup.renameSync(retired.path);
+      _cleanOwned(moved, target);
+    } on FileSystemException {
+      // Complete live data remains readable; retry on the next access.
+    }
+  }
 
   void _recoverAtomicFile(File target) {
-    final previous = _previous(target);
-    if (previous.existsSync()) {
-      // A present target is a complete committed (or unchanged) file.
+    final backup = _previous(target);
+    if (_ownedFiles(backup, target, backup: true) != null) {
+      final previous = File(p.join(backup.path, 'previous'));
+      // A present target is the committed (or unchanged) complete file.
       // If replacement interrupted after losing the target, restore old bytes.
-      if (target.existsSync()) {
-        try {
-          previous.deleteSync();
-        } on FileSystemException {
-          // Reading complete live data is still safe; retry cleanup later.
-        }
-      } else {
+      if (!target.existsSync() && previous.existsSync()) {
         previous.renameSync(target.path);
       }
+      _retireBackup(backup, target);
     }
-    // On first access in this app instance, discard only our own interrupted
-    // staging directories. Never promote an uncommitted temporary payload.
+    // On first access, inspect only candidate sibling directories, and delete
+    // exclusively stages containing our exact ownership marker and known files.
     if (_recoveredPaths.add(p.normalize(target.absolute.path)) &&
         target.parent.existsSync()) {
       for (final entity in target.parent.listSync(followLinks: false)) {
         if (entity is Directory &&
             p.basename(entity.path).startsWith(_stagingPrefix(target))) {
-          try {
-            entity.deleteSync(recursive: true);
-          } on FileSystemException {
-            // The staging directory is never a readable book or state file.
-          }
+          _cleanOwned(entity, target);
         }
       }
     }
@@ -447,15 +522,23 @@ class LocalStorage {
     // saveProgress's read/modify/write serialized within the app isolate.
     _recoverAtomicFile(target);
     target.parent.createSync(recursive: true);
-    final staging = target.parent.createTempSync(_stagingPrefix(target));
+    final staging = _createOwnedStage(target);
     final payload = File(p.join(staging.path, 'payload'));
-    final previous = _previous(target);
+    final backup = _previous(target);
+    Directory? stagedBackup;
     try {
       payload.writeAsStringSync(content, encoding: utf8, flush: true);
       if (target.existsSync()) {
-        final saved = File(p.join(staging.path, 'previous'));
+        // An existing non-transaction entry is never silently overwritten.
+        if (FileSystemEntity.typeSync(backup.path, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+          throw FileSystemException('Reserved backup path already exists', backup.path);
+        }
+        stagedBackup = _createOwnedStage(target);
+        final saved = File(p.join(stagedBackup.path, 'previous'));
         saved.writeAsBytesSync(target.readAsBytesSync(), flush: true);
-        saved.renameSync(previous.path);
+        stagedBackup.renameSync(backup.path);
+        stagedBackup = null;
       }
       try {
         final replace = replaceFileForTesting;
@@ -466,27 +549,18 @@ class LocalStorage {
         }
       } catch (_) {
         // A failed rename should not remove the destination on a normal local
-        // filesystem; retain its original bytes even on an abnormal failure.
-        if (previous.existsSync() && !target.existsSync()) {
+        // filesystem; restore its original bytes even on abnormal failure.
+        final previous = File(p.join(backup.path, 'previous'));
+        if (_ownedFiles(backup, target, backup: true) != null &&
+            previous.existsSync() && !target.existsSync()) {
           previous.renameSync(target.path);
         }
         rethrow;
       }
-      // A cleanup failure does not undo the completed rename; restart will
-      // recognize the live file and discard the old backup instead.
-      if (previous.existsSync()) {
-        try {
-          previous.deleteSync();
-        } on FileSystemException {
-          /* retry on recovery */
-        }
-      }
+      _retireBackup(backup, target);
     } finally {
-      try {
-        staging.deleteSync(recursive: true);
-      } on FileSystemException {
-        /* cleanup on next app launch */
-      }
+      if (stagedBackup != null) _cleanOwned(stagedBackup, target);
+      _cleanOwned(staging, target);
     }
   }
 }
