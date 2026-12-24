@@ -163,6 +163,10 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
     ])).unwrap();
     let mut library = Library::new(&state.data_dir);
     library.fixture = Some(fixture);
+    let official = Source::builtin().unwrap();
+    let mut legacy_registry = Registry::default();
+    legacy_registry.hidden.insert(official.id.clone());
+    library.save(&legacy_registry).unwrap();
     Arc::get_mut(&mut state).unwrap().library = Some(library);
     let (base, app) = start(build_router(state.clone())).await;
     let api = Api {
@@ -170,6 +174,12 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
     };
     assert_eq!(api.get("/api/books").await["library_downloads"], true);
+    let listed = api.get("/api/libraries").await;
+    assert_eq!(listed["sources"][0]["id"], official.id);
+    assert_eq!(listed["sources"][0]["removable"], false);
+    api.request(reqwest::Method::DELETE, &format!("/api/libraries/{}", official.id),
+        Value::Null, StatusCode::BAD_REQUEST).await;
+    assert_eq!(api.get("/api/libraries").await["sources"][0]["id"], official.id);
 
     let mut sources = Vec::new();
     let mut ids = Vec::new();
@@ -314,6 +324,22 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
     .await;
     assert!(api.get(&paths[1]).await.to_string().contains('乙'));
     app.abort();
+}
+
+#[test]
+fn source_links_match_shared_client_contract() {
+    let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/source-links.json")).unwrap();
+    assert_eq!(
+        catalog_url(OFFICIAL_URL).unwrap().as_str(),
+        fixture["official_url"].as_str().unwrap()
+    );
+    for case in fixture["cases"].as_array().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        match case["expected"].as_str() {
+            Some(expected) => assert_eq!(catalog_url(input).unwrap().as_str(), expected, "{input}"),
+            None => assert!(catalog_url(input).is_err(), "{input}"),
+        }
+    }
 }
 
 #[test]

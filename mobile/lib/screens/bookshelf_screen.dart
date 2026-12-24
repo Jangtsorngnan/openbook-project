@@ -62,11 +62,14 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     if (mounted) setState(() {});
   }
 
-  void _openGitSync() {
+  void _openGitSync({bool settings = false}) {
     Navigator.of(context).push(
       OpenBookTheme.route<void>(
         einkMode: widget.controller.settings.einkMode,
-        builder: (_) => GitSyncScreen(controller: widget.controller),
+        builder: (_) => GitSyncScreen(
+          controller: widget.controller,
+          showSourceSettings: settings,
+        ),
       ),
     );
   }
@@ -342,7 +345,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                       Text(
                         _favoritesOnly
                             ? '收藏 · ${ctrl.favorites.length} 本'
-                            : '本机书架 · ${ctrl.books.length} 本',
+                            : '私人书架 · ${ctrl.books.length} 本',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w400,
@@ -548,7 +551,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     child: Text(
                       ctrl.settings.hasSemanticServer
                           ? '语义服务：${ctrl.settings.semanticServerUrl}'
-                          : '未配置远程语义服务（可在「同步书库」页配置）',
+                          : '未配置远程语义服务（公共书库 → 其他书库与服务）',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -708,7 +711,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     ? '当前语言筛选下暂无匹配书目'
                     : _favoritesOnly
                     ? '长按书籍即可加入收藏'
-                    : '本地书架为空',
+                    : '私人书架为空',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
@@ -947,7 +950,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               ),
               const SizedBox(height: 12),
               OutlinedButton(
-                onPressed: _openGitSync,
+                onPressed: () => _openGitSync(settings: true),
                 child: const Text('配置远程语义检索服务'),
               ),
             ],

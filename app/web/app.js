@@ -84,7 +84,7 @@ function art(index){
   }
   return svg;
 }
-let shelf='local', libraryDownloadEnabled=false;
+let shelf='local', libraryDownloadEnabled=false, shelfInitialized=false;
 let favorites={};
 try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
 function isFavorite(id){return Object.hasOwn(favorites,id)}
@@ -174,14 +174,32 @@ function syncLanguageFilter(books){
 function drawShelf(){
   const hasLocal=library.some(b=>b.local),hasSite=library.some(b=>!b.local);
   const hasFavorites=Object.keys(favorites).length>0;
-  if(!hasLocal&&!hasSite&&hasFavorites)shelf='favorites';
-  else if(shelf==='local'&&!hasLocal)shelf='site';
-  else if(shelf==='site'&&!hasSite&&hasLocal)shelf='local';
-  $('#shelves').hidden=!hasLocal&&!hasSite&&!hasFavorites;
-  for(const btn of $('#shelves').children){
-    btn.hidden=btn.dataset.shelf==='local'?!hasLocal:btn.dataset.shelf==='site'?!hasSite:false;
-    btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
+  if(!libraryDownloadEnabled&&shelf==='catalog')shelf='site';
+  if(!libraryDownloadEnabled){
+    if(!hasLocal&&!hasSite&&hasFavorites)shelf='favorites';
+    else if(shelf==='local'&&!hasLocal)shelf='site';
+    else if(shelf==='site'&&!hasSite&&hasLocal)shelf='local';
   }
+  const catalogView=libraryDownloadEnabled&&shelf==='catalog';
+  $('#shelves').hidden=!libraryDownloadEnabled&&!hasLocal&&!hasSite&&!hasFavorites;
+  for(const btn of $('#shelves').children){
+    const key=btn.dataset.shelf;
+    btn.hidden=key==='catalog'?!libraryDownloadEnabled:key==='local'?(!libraryDownloadEnabled&&!hasLocal):key==='site'?!hasSite:false;
+    if(key==='site')btn.textContent=publicRead?'公共':'站内';
+    btn.setAttribute('aria-pressed',String(key===shelf));
+  }
+  $('#shelfName').textContent=shelf==='favorites'?'收藏':catalogView||publicRead?'公共书架':shelf==='local'?'私人书架':'站内书架';
+  $('#sourcesButton').hidden=!libraryDownloadEnabled||catalogView;
+  $('#amount').hidden=catalogView;
+  $('.shelf-search').hidden=catalogView;
+  $('#grid').hidden=catalogView;
+  $('#publicCatalog').hidden=!catalogView;
+  if(catalogView){
+    $('#empty').hidden=true;
+    window.showLibraryCatalog?.();
+    return;
+  }
+  window.hideLibraryCatalog?.();
   const available=shelf==='favorites'?
     Object.values(favorites).map(book=>library.find(item=>item.id===book.id)||{...book,unavailable:true}):
     library.filter(book=>!!book.local===(shelf==='local'));
@@ -297,6 +315,7 @@ async function route(){
     admin=state.admin;library=state.books;shelfOffline=state.offline===true;
     directView=state.direct_view===true;
     libraryDownloadEnabled=state.library_downloads===true;
+    if(!shelfInitialized){shelf=libraryDownloadEnabled?'catalog':publicRead?'site':'local';shelfInitialized=true;}
     $('#sourcesButton').hidden=!libraryDownloadEnabled;
     $('#account').hidden=shelfOffline||publicRead;
     $('#publicShelf').hidden=publicRead||shelfOffline||libraryDownloadEnabled;
@@ -320,6 +339,7 @@ async function route(){
       renderedHash=location.hash;
       $('#shelf').hidden=false;document.title='OpenBook Project';searchShelf();notifyAiState();scrollTo(0,0);return;
     }
+    window.hideLibraryCatalog?.();
     shelf=active.local?'local':'site';
     const next=await api('book/'+id+((active.local||directView)?'?edition='+encodeURIComponent(editionOf(active)):''));
     if(current!==ticket)return;

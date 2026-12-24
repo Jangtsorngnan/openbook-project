@@ -23,6 +23,105 @@ void main() {
       )
       .toList();
 
+  test('shared catalog address contract', () {
+    final fixture = jsonDecode(
+      File('../app/tests/fixtures/source-links.json').readAsStringSync(),
+    ) as Map;
+    expect(
+      CatalogService.catalogUri(GitRepoSource.defaultPreset()).toString(),
+      fixture['official_url'],
+    );
+    for (final raw in fixture['cases'] as List) {
+      final source = GitRepoSource(
+        id: 'fixture',
+        name: 'fixture',
+        url: raw['input'] as String,
+      );
+      if (raw['expected'] == null) {
+        expect(
+          () => CatalogService.catalogUri(source),
+          throwsA(isA<GitSyncException>()),
+          reason: source.url,
+        );
+      } else {
+        expect(
+          CatalogService.catalogUri(source).toString(),
+          raw['expected'],
+          reason: source.url,
+        );
+      }
+    }
+  });
+
+  test('validated directory cache is independent and survives offline/malformed refresh', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'openbook-catalog-cache-',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final valid = MockClient(
+      (r) async => http.Response(
+        jsonEncode({
+          'schema': 1,
+          'books': [
+            {
+              'id': 'id',
+              'title': 'cached',
+              'locator': {
+                'kind': 'repo-relative',
+                'manifest': 'id/manifest.json',
+                'sha256': '0' * 64,
+              },
+            },
+          ],
+        }),
+        200,
+      ),
+    );
+    final broken = MockClient(
+      (r) async => http.Response('{"schema":1,"books":[{}]}', 200),
+    );
+    final offline = MockClient(
+      (r) async => throw const SocketException('offline'),
+    );
+    var cached = false;
+    expect(
+      (await service.load(
+        sources.first,
+        client: valid,
+        cacheDir: root,
+        onCached: () => cached = true,
+      )).single.title,
+      'cached',
+    );
+    expect(cached, isFalse);
+    expect(
+      (await const CatalogService().load(
+        sources.first,
+        client: offline,
+        cacheDir: root,
+        onCached: () => cached = true,
+      )).single.title,
+      'cached',
+    );
+    expect(cached, isTrue);
+    cached = false;
+    expect(
+      (await service.load(
+        sources.first,
+        client: broken,
+        cacheDir: root,
+        onCached: () => cached = true,
+      )).single.title,
+      'cached',
+    );
+    expect(cached, isTrue);
+    await expectLater(
+      service.load(sources.last, client: offline, cacheDir: root),
+      throwsA(isA<SocketException>()),
+    );
+    expect(root.listSync().whereType<File>(), hasLength(1));
+  });
+
   test('catalog URLs are explicit; discovery never needs Git credentials or unselected content', () async {
     expect(
       CatalogService.catalogUri(GitRepoSource.defaultPreset()).host,

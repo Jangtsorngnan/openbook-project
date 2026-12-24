@@ -491,7 +491,7 @@ void main() {
   );
 
   testWidgets(
-    'GitSyncScreen renders preset repository, archive preview, and semantic server config cleanly',
+    'Public library has fixed GitHub entry and collapsed custom configuration',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -504,31 +504,22 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-
-      expect(find.text('Git 书库同步与服务'), findsOneWidget);
-      expect(find.text('OpenBook 公开示例书库'), findsWidgets);
-      expect(
-        find.textContaining('archive/refs/heads/main.zip'),
-        findsOneWidget,
-      );
+      expect(find.text('公共书库'), findsOneWidget);
+      expect(find.text('OpenBook 公开示例书库'), findsOneWidget);
       expect(find.byKey(const Key('sync_now_button')), findsOneWidget);
-      final remove = find.byKey(
-        const Key('delete_repo_default-openbook-public-library'),
+      expect(find.byKey(const Key('git_repo_url_input')), findsNothing);
+      expect(
+        find.byKey(const Key('delete_repo_default-openbook-public-library')),
+        findsNothing,
       );
-      expect(remove, findsOneWidget);
-      await tester.tap(remove);
+      await tester.tap(find.byKey(const Key('source_settings_toggle')));
       await tester.pumpAndSettle();
-      expect(controller.repos, isEmpty);
-      expect(controller.activeRepo, isNull);
-      expect(find.text('暂无已保存书库源，可新增配置。'), findsOneWidget);
-      final urlField = tester.widget<TextField>(
-        find.byKey(const Key('git_repo_url_input')),
+      expect(find.text('暂无自定义来源'), findsOneWidget);
+      expect(
+        find.byKey(const Key('delete_repo_default-openbook-public-library')),
+        findsNothing,
       );
-      expect(urlField.controller!.text, isEmpty);
       expect(controller.books, isNotEmpty);
-      await tester.runAsync(() async {
-        expect(await LocalStorage(rootDir: tempRoot).loadRepos(), isEmpty);
-      });
     },
   );
 }
