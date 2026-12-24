@@ -92,19 +92,20 @@ class ShelfBookCard extends StatelessWidget {
     this.actionLabel,
     this.onAction,
     this.onUpdate,
+    this.preferredLanguage,
   });
   final BookSummary book;
   final bool einkMode, listMode;
   final VoidCallback? onOpen, onLongPress, onAction, onUpdate;
   final Widget? cover;
-  final String? actionLabel;
+  final String? actionLabel, preferredLanguage;
 
   @override
   Widget build(BuildContext context) {
     final palette = OpenBookPalette.resolve(context, einkMode: einkMode);
     final textStyle = TextStyle(fontSize: 11.5, color: palette.inkSecondary);
     final hiddenCount = book.translationLanguageLabels.length - 2;
-    final languages = book.languageSummary(maxTranslations: 2);
+    final languages = book.languageSummary(maxTranslations: 2, preferredLanguage: preferredLanguage);
     final meta = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -152,7 +153,7 @@ class ShelfBookCard extends StatelessWidget {
                   context: context,
                   builder: (context) => AlertDialog(
                     title: Text(book.title),
-                    content: Text(book.languageSummary()),
+                    content: Text(book.languageSummary(preferredLanguage: preferredLanguage)),
                     actions: [
                       TextButton(
                         onPressed: () => Navigator.of(context).pop(),
