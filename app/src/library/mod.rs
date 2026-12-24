@@ -362,15 +362,9 @@ impl Library {
         let official_id = official.id.clone();
         let mut sources = vec![official];
         let (configured, _, _) = self.public_registration()?;
-        // The same canonical source can be both registered and voluntarily
-        // subscribed. It counts once, not as two separate catalog identities.
-        let source_count = configured.iter().chain(&registry.custom)
-            .map(|source| source.id.as_str())
-            .filter(|id| *id != official_id.as_str())
-            .collect::<BTreeSet<_>>().len();
-        if source_count >= MAX_SOURCES {
-            return Err(ApiError::too_large("书库来源数量超限"));
-        }
+        // Remote/maintainer registration and personal subscriptions each have
+        // their own admission limit. A newer public root must never make a
+        // previously saved private source or downloaded copy inaccessible.
         for source in configured {
             if source.status == SourceStatus::Active && !sources.iter().any(|entry| entry.id == source.id)
                 && !(source.stale && registry.custom.iter().any(|entry| entry.id == source.id)) {
@@ -987,8 +981,10 @@ pub async fn add_source(
         if source.id != Source::builtin()?.id
             && !registry.custom.iter().any(|entry| entry.id == source.id)
         {
+            if registry.custom.len() >= MAX_SOURCES - 1 {
+                return Err(ApiError::too_large("个人订阅数量超限"));
+            }
             registry.custom.push(source.clone());
-            library.sources(&registry)?;
         }
         library.save(&registry)?;
         Ok(json!({"id":source.id}))
