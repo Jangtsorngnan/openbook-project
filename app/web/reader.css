@@ -724,3 +724,10 @@ html.dark-theme:not(.eink-mode) :is(#searchField,#searchLanguage){color-scheme:d
 #settings-dialog.reading-version .version-edit-controls{display:none}
 #settings-dialog.reading-version .field-row{grid-template-columns:minmax(0,1fr)}
 @media(max-width:390px){#tb-center #branch-chip{padding:4px 3px}}
+
+/* Low-frequency book metadata stays inside the existing TOC. */
+#book-bibliography { margin-top:8px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+#book-bibliography summary { cursor:pointer; padding:4px 0; }
+#book-bibliography-content section { margin:8px 0 12px; }
+#book-bibliography-content h3 { font-size:12px; margin:0 0 3px; color:var(--ink); }
+#book-bibliography-content p { margin:3px 0; line-height:1.65; white-space:pre-wrap; }

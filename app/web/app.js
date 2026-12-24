@@ -60,7 +60,7 @@ let remoteReader;
 async function api(path,method='GET',data){
   if(publicRead){
     if(method!=='GET')throw Error('公开书库只读');
-    remoteReader ||= import('/web/public-source-reader.js').then(m=>m.openPublicShelf()).catch(e=>{remoteReader=null;throw e});
+    remoteReader ||= import('/web/public-source-reader.js?v=2').then(m=>m.openPublicShelf()).catch(e=>{remoteReader=null;throw e});
     return (await remoteReader).request(path);
   }
   const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store'});

@@ -228,6 +228,8 @@ pub struct BookMeta {
     pub direct_view: bool,
     #[serde(default, flatten)]
     pub languages: BookLanguages,
+    #[serde(default, skip_serializing)]
+    pub bibliography: Map<String, Value>,
     pub toc: Vec<TocItem>,
     pub chapters: Vec<TocItem>,
 }
@@ -311,6 +313,95 @@ fn discovery_fields(info: &Map<String, Value>) -> (Vec<String>, String) {
 fn add_discovery(value: &mut Value, tags: &[String], source: &str) {
     if !tags.is_empty() { value["public_tags"] = json!(tags); }
     if !source.is_empty() { value["public_source"] = json!(source); }
+}
+
+// Explicit, bounded publication metadata. Legacy top-level ISBN and private
+// project fields are not promoted to a new edition's bibliographic identity.
+fn bibliographic_fields(info: &Map<String, Value>, edition: &str) -> Map<String, Value> {
+    fn clean(value: &Value, limit: usize) -> Option<Value> {
+        let text = value.as_str()?.trim();
+        if text.is_empty() || text.chars().count()>limit || text.chars().any(|c| (c<'\u{20}' && !matches!(c,'\t'|'\n'|'\r')) || c=='\u{7f}') { return None; }
+        Some(json!(text))
+    }
+    fn isbn(value: &Value) -> Option<Value> {
+        let raw: String = value.as_str()?.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+        let raw = raw.to_ascii_uppercase();
+        let bytes = raw.as_bytes();
+        let valid = match bytes.len() {
+            10 => bytes.iter().enumerate().all(|(i,b)| b.is_ascii_digit() || (i==9 && *b==b'X')) &&
+                bytes.iter().enumerate().map(|(i,b)| (if *b==b'X' {10} else {(*b-b'0') as usize}) * (10-i)).sum::<usize>() % 11 == 0,
+            13 => (raw.starts_with("978") || raw.starts_with("979")) && bytes.iter().all(u8::is_ascii_digit) &&
+                bytes.iter().enumerate().map(|(i,b)| (*b-b'0') as usize * if i%2==0 {1} else {3}).sum::<usize>() % 10 == 0,
+            _ => false
+        };
+        valid.then(||json!(raw))
+    }
+    fn source_url(value: &Value) -> Option<Value> {
+        let clean_value=clean(value,2048)?;
+        let raw=clean_value.as_str()?;
+        if raw.chars().any(char::is_whitespace) || raw.contains('\\') || raw.contains('?') { return None; }
+        let (scheme, rest)=raw.split_once("://")?;
+        let authority=rest.split(['/', '#']).next()?;
+        if !matches!(scheme.to_ascii_lowercase().as_str(),"http"|"https") || authority.is_empty() || authority.contains('@') { return None; }
+        let url=reqwest::Url::parse(raw).ok()?;
+        let host=url.domain()?.trim_end_matches('.');
+        let public_host=Regex::new(r"^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$").ok()?;
+        if !matches!(url.port(),None|Some(80)|Some(443)) || !public_host.is_match(host) ||
+            [".local",".localhost",".lan",".internal",".home.arpa",".invalid",".onion"].iter().any(|suffix|host.ends_with(*suffix)) { return None; }
+        Some(clean_value)
+    }
+    fn edition_info(value: &Value, names: &[&str]) -> Option<Value> {
+        let input = value.as_object()?;
+        let mut out = Map::new();
+        for name in names {
+            let Some(v) = input.get(*name) else { continue; };
+            let checked = match *name {
+                "year" => v.as_u64().filter(|year| *year>0 && *year<=9999).map(|year|json!(year)),
+                "isbn" => isbn(v),
+                "source_url" => source_url(v),
+                "language" => normalize_language(Some(v)).map(|lang|json!(lang)),
+                "description"|"coverage" => clean(v,2000),
+                _ => clean(v,300),
+            };
+            if let Some(v)=checked { out.insert((*name).into(),v); }
+        }
+        (!out.is_empty()).then(||Value::Object(out))
+    }
+    let mut out = Map::new();
+    if let Some(v)=info.get("description").and_then(|v|clean(v,2000)) { out.insert("description".into(),v); }
+    if let Some(v)=info.get("source_edition").and_then(|v|edition_info(v,&["title","editor","publisher","year","pages","source_url","isbn","description"])) { out.insert("source_edition".into(),v); }
+    if let Some(v)=info.get("edition_metadata").and_then(Value::as_object).and_then(|m|m.get(edition)).and_then(|v| edition_info(v,&["title","translator","description","coverage","year","isbn"])) { out.insert("edition_metadata".into(),json!({(edition):v})); }
+    if let Some(references)=info.get("reference_editions").and_then(Value::as_array) {
+        let values: Vec<_>=references.iter().take(20).filter_map(|v|edition_info(v,&["title","author","editor","translator","publisher","year","pages","isbn","source_url","description","language"])).collect();
+        if !values.is_empty() { out.insert("reference_editions".into(),json!(values)); }
+    }
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn bibliographic_projection_is_edition_specific_and_bounded() {
+    let value = json!({
+        "description":"work",
+        "isbn":"9780306406157",
+        "source_edition":{"title":"German source","isbn":"978-0-306-40615-7","source_url":"https://example.org/work","secret":"private"},
+        "edition_metadata":{"V1":{"description":"Chinese","coverage":"First chapter","isbn":"invalid"},"V2":{"description":"English"}},
+        "reference_editions":[{"title":"Reference","isbn":"0306406152","source_url":"http://192.168.1.1/private","language":"德语"},{"year":-1},{"description":"oversize".repeat(300),"source_url":"https://host.example:8443/private"},{"source_url":"https://@host.example/private"},{"source_url":"https://test.onion/private"},{"source_url":"https://host.example/?private"}],
+        "private_notes":"private"
+    });
+    let info = value.as_object().unwrap();
+    let one=bibliographic_fields(info,"V1");
+    assert_eq!(one["source_edition"]["isbn"],"9780306406157");
+    assert_eq!(one["reference_editions"][0]["isbn"],"0306406152");
+    assert_eq!(one["reference_editions"][0]["language"],"de");
+    assert_eq!(one["reference_editions"].as_array().unwrap().len(),1);
+    assert_eq!(one["edition_metadata"]["V1"]["description"],"Chinese");
+    assert!(one["edition_metadata"].get("V2").is_none());
+    assert!(one.get("isbn").is_none());
+    assert!(one["edition_metadata"]["V1"].get("isbn").is_none());
+    assert!(!json!(one).to_string().contains("private"));
+    assert_eq!(bibliographic_fields(info,"V2")["edition_metadata"]["V2"]["description"],"English");
+    assert!(bibliographic_fields(&Map::new(),"V1").is_empty());
 }
 
 /// Language metadata is optional for old books. Only valid, readable translated
@@ -439,6 +530,7 @@ pub fn public_meta_value(m: &BookMeta) -> Value {
     }
     add_discovery(&mut value,&m.public_tags,&m.public_source);
     add_languages(&mut value,&m.languages);
+    if let Some(obj)=value.as_object_mut() { obj.extend(m.bibliography.clone()); }
     value
 }
 
@@ -1032,6 +1124,7 @@ pub fn local_meta(
     }
 
     let chapters = toc.clone();
+    let bibliography = bibliographic_fields(&project_info(folder), &info.edition);
     Ok(BookMeta {
         id: info.id,
         title: info.title,
@@ -1050,6 +1143,7 @@ pub fn local_meta(
         public_source: info.public_source,
         direct_view: info.direct_view,
         languages: info.languages,
+        bibliography,
         toc,
         chapters,
     })
@@ -1091,6 +1185,7 @@ pub fn site_meta_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookMeta
         public_source,
         direct_view:false,
         languages: site_languages(folder, stored),
+        bibliography: bibliographic_fields(&stored.extra, &stored.edition),
         toc: stored.toc.clone(),
         chapters: stored.toc.clone(),
     }
@@ -1385,7 +1480,7 @@ pub fn import_site_book(
         .trim()
         .to_string();
     let (public_tags, public_source)=discovery_fields(&info);
-    let mut extra=Map::new();
+    let mut extra=bibliographic_fields(&info,edition);
     if !public_tags.is_empty(){extra.insert("public_tags".into(),json!(public_tags));}
     if !public_source.is_empty(){extra.insert("public_source".into(),json!(public_source));}
     if let Some(source) = normalize_language(info.get("source_language")) {

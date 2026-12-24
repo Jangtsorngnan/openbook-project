@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 from book_layout import version_dir, normalize_language, edition_language
 from book_records import asset_for, read_json
+from book_metadata import public_book_metadata
 
 BLOCK_FIELDS = set("""id kind text level location asset page pages page_range note_id
     footnote_anchors related_notes part inline decorative gap_before wide_gap
@@ -89,6 +90,7 @@ def export(book, edition, out):
         if readable and language:
             meta["target_language"] = language
             meta["edition_languages"] = {edition: language}
+        meta.update(public_book_metadata(info, edition))
         write(dst / "项目.json", meta)
         for ext in ("svg", "jpg", "png", "webp", "jpeg"):
             cover = data / "资源" / ("封面." + ext)
