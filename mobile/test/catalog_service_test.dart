@@ -12,6 +12,75 @@ import 'package:openbook_mobile/services/git_sync_service.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('Only safe lightweight same-origin cover previews are fetched, never chapter or manifest', () async {
+    final seen = <Uri>[];
+    const source = GitRepoSource(
+      id: 'cover',
+      name: '封面',
+      url: 'https://example.test/catalog.json',
+    );
+    final catalog = {
+      'schema': 1,
+      'books': [
+        for (final entry in [
+          ('safe', '数据/资源/封面.svg'),
+          ('bad', 'https://elsewhere.test/cover.svg'),
+          ('traversal', '../private.svg'),
+          ('unsafe', '数据/资源/封面.svg'),
+          ('large', '数据/资源/封面.svg'),
+        ])
+          {
+            'id': entry.$1,
+            'path': entry.$1,
+            'title': entry.$1,
+            'cover': entry.$2,
+            'locator': {
+              'kind': 'repo-relative',
+              'manifest': '${entry.$1}/manifest.json',
+              'sha256': '0' * 64,
+            },
+          },
+      ],
+    };
+    final client = MockClient((request) async {
+      seen.add(request.url);
+      if (request.url.path.endsWith('catalog.json'))
+        return http.Response.bytes(utf8.encode(jsonEncode(catalog)), 200);
+      if (request.url.path.contains('/unsafe/'))
+        return http.Response(
+          '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://private.test/file"/></svg>',
+          200,
+        );
+      if (request.url.path.contains('/large/'))
+        return http.Response('x' * (257 * 1024), 200);
+      return http.Response(
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect width="80" height="110" fill="#345678"/></svg>',
+        200,
+      );
+    });
+    final service = CatalogService(defaultClient: client);
+    final entries = await service.load(source);
+    expect(seen.length, 1);
+    expect(
+      entries.where((b) => b.id == 'safe').single.coverUri?.host,
+      'example.test',
+    );
+    final safe = await service.loadCover(entries.first);
+    expect(safe, isNotNull);
+    expect(await service.loadCover(entries[1]), isNull);
+    expect(await service.loadCover(entries[2]), isNull);
+    expect(await service.loadCover(entries[3]), isNull);
+    expect(await service.loadCover(entries[4]), isNull);
+    expect(seen.length, 4);
+    expect(
+      seen.every(
+        (uri) =>
+            uri.host == 'example.test' && !uri.path.endsWith('manifest.json'),
+      ),
+      isTrue,
+    );
+  });
+
   const service = CatalogService();
   final sources = ['a', 'b']
       .map(

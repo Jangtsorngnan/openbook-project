@@ -11,6 +11,7 @@ import '../models/reader_models.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/book_cover.dart';
+import '../widgets/shelf_book_card.dart';
 import '../widgets/book_metadata_dialog.dart';
 import 'ai_companion_screen.dart';
 import 'git_sync_screen.dart';
@@ -390,9 +391,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     children: <Widget>[
                       const Text('OpenBook', overflow: TextOverflow.ellipsis),
                       Text(
-                        _favoritesOnly
-                            ? '收藏 · ${ctrl.favorites.length} 本'
-                            : '私人书架 · ${ctrl.books.length} 本',
+                        '私人书架 · ${_favoritesOnly ? ctrl.favorites.length : ctrl.books.length} 本',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w400,
@@ -414,15 +413,6 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 onTap: _showReadingSettings,
               ),
               const SizedBox(width: 6),
-              IconButton(
-                tooltip: _favoritesOnly ? '所有本机书籍' : '我的收藏',
-                icon: Icon(_favoritesOnly ? Icons.star : Icons.star_border),
-                onPressed: () => setState(() {
-                  _favoritesOnly = !_favoritesOnly;
-                  _searchController.clear();
-                  ctrl.clearSearch();
-                }),
-              ),
               _HeaderActionChip(
                 key: const Key('git_sync_button'),
                 icon: Icons.cloud_download_outlined,
@@ -558,13 +548,34 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               (ctrl.searchMode == SearchMode.semantic ||
                   ctrl.exactField != ExactSearchField.metadata ||
                   ctrl.selectedTags.isNotEmpty ||
-                  ctrl.selectedLanguage != null))
+                  ctrl.selectedLanguage != null ||
+                  _favoritesOnly))
             TextButton(
               key: const Key('active_search_filters'),
               onPressed: () => setState(() => _advancedSearch = true),
               child: const Text('高级筛选已启用'),
             ),
           if (_advancedSearch) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                ShelfDisplayChoices(
+                  listMode: ctrl.settings.shelfListMode,
+                  onChanged: (value) => ctrl.updateSettings(
+                    ctrl.settings.copyWith(shelfListMode: value),
+                  ),
+                ),
+                _CompactChoiceChip(
+                  key: const Key('shelf_favorites_filter'),
+                  label: '仅收藏',
+                  selected: _favoritesOnly,
+                  einkMode: eink,
+                  onTap: () => setState(() => _favoritesOnly = !_favoritesOnly),
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
             _SearchModeSwitch(
               mode: ctrl.searchMode,
@@ -624,7 +635,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     )
                   else
                     OutlinedButton(
-                      onPressed: _openGitSync,
+                      onPressed: () => _openGitSync(settings: true),
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
@@ -791,33 +802,17 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       );
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final crossAxisCount = width >= 900
-            ? 4
-            : width >= 620
-            ? 3
-            : 2;
-
-        return GridView.builder(
-          padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossAxisCount,
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 0.64,
-          ),
-          itemCount: books.length,
-          itemBuilder: (context, index) {
-            final book = books[index];
-            return _BookCard(
-              book: book,
-              einkMode: eink,
-              onOpen: () => _openBook(book),
-              onLongPress: () => _showBookActions(book),
-            );
-          },
+    return ShelfBookLayout(
+      count: books.length,
+      listMode: ctrl.settings.shelfListMode,
+      itemBuilder: (context, index) {
+        final book = books[index];
+        return ShelfBookCard(
+          book: book,
+          einkMode: eink,
+          listMode: ctrl.settings.shelfListMode,
+          onOpen: () => _openBook(book),
+          onLongPress: () => _showBookActions(book),
         );
       },
     );
@@ -860,6 +855,12 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       );
     }
 
+    if (ctrl.exactField == ExactSearchField.metadata &&
+        hits.every((hit) => hit.blockId == null)) {
+      final matches = {for (final hit in hits) hit.book.id: hit.book}.values
+          .toList();
+      return _buildBooksGrid(ctrl, matches, palette, eink);
+    }
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
       itemCount: hits.length + 1,
@@ -1136,118 +1137,6 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       case ExactSearchField.content:
         return '正文';
     }
-  }
-}
-
-class _BookCard extends StatelessWidget {
-  const _BookCard({
-    required this.book,
-    required this.einkMode,
-    required this.onOpen,
-    required this.onLongPress,
-  });
-
-  final BookSummary book;
-  final bool einkMode;
-  final VoidCallback onOpen;
-  final VoidCallback? onLongPress;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = OpenBookPalette.resolve(context, einkMode: einkMode);
-
-    final textStyle = TextStyle(fontSize: 11.5, color: palette.inkSecondary);
-    final hiddenCount = book.translationLanguageLabels.length - 2;
-    final languages = book.languageSummary(maxTranslations: 2);
-    return GestureDetector(
-      key: Key('book_card_${book.id}'),
-      onTap: onOpen,
-      onLongPress: onLongPress,
-      child: Container(
-        decoration: BoxDecoration(
-          color: palette.surface,
-          borderRadius: einkMode
-              ? BorderRadius.zero
-              : BorderRadius.circular(12),
-          border: Border.all(color: palette.border, width: 1),
-        ),
-        padding: const EdgeInsets.all(9),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: Center(
-                child: BookCoverWidget(book: book, einkMode: einkMode),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              book.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                color: palette.ink,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    [
-                      book.author.isNotEmpty ? book.author : '佚名',
-                      ?book.catalogSource,
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textStyle,
-                  ),
-                ),
-                if (languages.isNotEmpty) ...[
-                  const SizedBox(width: 4),
-                  Flexible(
-                    flex: 3,
-                    child: Text(
-                      languages,
-                      key: Key('book_languages_${book.id}'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textStyle,
-                    ),
-                  ),
-                ],
-                if (hiddenCount > 0)
-                  InkWell(
-                    key: Key('book_more_languages_${book.id}'),
-                    onTap: () => showDialog<void>(
-                      context: context,
-                      builder: (context) => AlertDialog(
-                        title: Text(book.title),
-                        content: Text(book.languageSummary()),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.of(context).pop(),
-                            child: const Text('关闭'),
-                          ),
-                        ],
-                      ),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 3,
-                        vertical: 4,
-                      ),
-                      child: Text('+$hiddenCount', style: textStyle),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }
 
