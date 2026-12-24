@@ -20,21 +20,33 @@ def record(book, version):
 
 
 def reader_chain(book, version, info):
-    """Same-language numeric fallback, without changing the working book."""
+    """Materialize only a chain with identical Rust and native interpretation."""
     number = re.fullmatch(r"[vV]([0-9]+)", version)
-    if not number or int(number[1]) <= 1 or record(book, version).is_file():
+    if not number or record(book, version).is_file():
         return [version]
     language = edition_language(info, version)
+    current = int(number[1])
     older = []
+    equal = []
     for name, folder in versions(book):
         match = re.fullmatch(r"[vV]([0-9]+)", name)
-        if (match and int(match[1]) < int(number[1]) and
-                edition_language(info, name) == language):
+        if not match or edition_language(info, name) != language or name == version:
+            continue
+        rank = int(match[1])
+        if rank == current:
+            equal.append(name)
+        if rank < current:
             if folder.is_symlink() or folder.resolve() != folder:
                 raise ValueError("译本目录不能是链接")
-            older.append((int(match[1]), name))
-    if len({n for n, _ in older}) != len(older):
-        raise ValueError("同语言数字版次存在等价编号，无法确定回退顺序")
+            older.append((rank, name))
+    # Rust recognizes ^V and Flutter recognizes ^[vV]. A lowercase numeric
+    # predecessor, or equal ranks like V02/V2, may yield conflicting readers.
+    # Do not silently select one: create an explicit independent snapshot first.
+    if (equal or len({n for n, _ in older}) != len(older) or
+            (older and (version.startswith("v") or any(name.startswith("v") for _, name in older)))):
+        raise ValueError("数字版次回退存在大小写或等价编号歧义；请先明确独立快照，不会擅自物化")
+    if current <= 1 or version.startswith("v"):
+        return [version]
     return [version] + [name for _, name in sorted(older, reverse=True)]
 
 

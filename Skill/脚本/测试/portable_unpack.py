@@ -143,6 +143,25 @@ class Portable(unittest.TestCase):
         self.assertEqual(json.loads((ja/"数据/V3/C001.json").read_bytes()),{"a":"日本語"})
         self.assertFalse((ja/"数据/V3/C002.json").exists())
 
+    def test_ambiguous_numeric_rank_or_lowercase_parent_is_not_materialized(self):
+        meta=json.loads((self.data/"项目.json").read_bytes())
+        meta["edition_languages"]["v0"]="zh"
+        write(self.data/"项目.json",meta)
+        write(self.data/"v0/C001.json",{"a":"歧义"})
+        with self.assertRaisesRegex(ValueError,"歧义"):
+            export(self.book,"V2",self.root/"lowercase",materialize=True)
+        shutil.rmtree(self.data/"v0")
+        meta["edition_languages"]["V02"]="zh"
+        write(self.data/"项目.json",meta)
+        write(self.data/"V02/C001.json",{"a":"等价"})
+        with self.assertRaisesRegex(ValueError,"歧义"):
+            export(self.book,"V2",self.root/"equal",materialize=True)
+        # Once an explicit standalone snapshot exists, both readers ignore older versions.
+        write(self.data/"参考/版本继承/V2.json",{"base":"source","pending":{}})
+        out=self.root/"safe-snapshot"
+        export(self.book,"V2",out,materialize=True)
+        self.assertEqual(json.loads((out/"数据/V2/C001.json").read_bytes()),{"a":"新一","b":""})
+
 
 if __name__=="__main__":
     unittest.main()
