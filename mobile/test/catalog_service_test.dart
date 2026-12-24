@@ -12,6 +12,56 @@ import 'package:openbook_mobile/services/git_sync_service.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('registry verification timestamp preserves newer withdrawal and does not renew reads', () async {
+    final root=await Directory.systemTemp.createTemp('registered-timestamps-');
+    addTearDown(()=>root.deleteSync(recursive:true));
+    final site=Uri.parse('https://site.example/api/public-sources'),git=Uri.parse(CatalogService.registryUrl);
+    const url='https://books.example/catalog.json';
+    final row={'id':sha256.convert(utf8.encode(url)).toString(),'url':url,'kind':'community',
+      'name':'Old community','category':'','description':'','status':'active'};
+    final cache=File(p.join(root.path,'registered-sources-v1.json'));
+    final now=DateTime.now().millisecondsSinceEpoch;
+    final older=now-30000,newer=now-10000;
+    final calls=<Uri>[];
+    var phase=0;
+    final client=MockClient((r) async {
+      calls.add(r.url);
+      if(r.url==site){
+        if(phase==0)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'$older'});
+        if(phase==1)return http.Response('[]',200,headers:{'x-openbook-registry':'cache','x-openbook-registry-time':'$newer'});
+        if(phase==2)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'$older'});
+        if(phase==3)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'cache','x-openbook-registry-time':'$older'});
+        if(phase==4)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git','x-openbook-registry-time':'${now+999999}'});
+        if(phase==5)return http.Response(jsonEncode([row]),200,headers:{'x-openbook-registry':'git'});
+        if(phase==7)return http.Response('[]',200,headers:{'x-openbook-registry':'configured'});
+      }
+      if(r.url==git&&phase==6)return http.Response(jsonEncode({'schema':1,'revision':'direct','sources':[row]}),200);
+      return http.Response('unavailable',503);
+    });
+    final service=CatalogService(defaultClient:client);
+    Future<RegisteredCatalogs> load()=>service.loadRegistered(siteCatalogUrl:'https://site.example/catalog.json',cacheDir:root);
+    Future<int> stamp() async => (jsonDecode(await cache.readAsString()) as Map)['at'] as int;
+    final first=await load();expect(first.sources.length,1);expect(first.stale,isFalse);expect(await stamp(),older);expect(calls,[site]);
+    // Backend stale snapshot is newer and includes a withdrawal; fixed Git is
+    // still tried first. Preserve its actual verification time, not read time.
+    phase=1;calls.clear();final withdrawn=await load();
+    expect(calls,[site,git]);expect(withdrawn.stale,isTrue);expect(withdrawn.sources,isEmpty);expect(await stamp(),newer);
+    for(final stage in [2,3,4,5]){
+      phase=stage;calls.clear();final old=await load();
+      expect(calls,[site,git]);expect(old.stale,isTrue);expect(old.sources,isEmpty);expect(await stamp(),newer);
+    }
+    // Direct fixed root success establishes a new verified timestamp.
+    phase=6;calls.clear();final before=DateTime.now().millisecondsSinceEpoch;
+    final direct=await load();expect(calls,[site,git]);expect(direct.sources.length,1);expect(direct.stale,isFalse);
+    expect(await stamp(),inInclusiveRange(before,DateTime.now().millisecondsSinceEpoch));
+    phase=7;calls.clear();final configured=await load();expect(configured.sources,isEmpty);expect(configured.stale,isFalse);expect(calls,[site]);
+    // A legacy cache without a verification timestamp must not gain one by
+    // being opened offline, or revive a community source as current.
+    await cache.writeAsString(jsonEncode({'schema':1,'revision':'legacy','sources':[row]}));
+    phase=8;calls.clear();final legacy=await load();
+    expect(calls,[site,git]);expect(legacy.sources,isEmpty);expect((jsonDecode(await cache.readAsString()) as Map).containsKey('at'),isFalse);
+  });
+
   test('fixed public registry honors configured emptiness, strict Git rows, and cached read-only directory', () async {
     final root=await Directory.systemTemp.createTemp('registered-sources-');
     addTearDown(()=>root.deleteSync(recursive:true));
