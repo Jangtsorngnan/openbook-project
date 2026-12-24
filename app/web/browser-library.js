@@ -237,8 +237,12 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   }
 
   async function saveBook({id,summary={},files}){
-    const result=await prepare(id,summary,files);await writeDirectory(result);const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);
-    tx.objectStore('books').put(result.record);putFiles(tx.objectStore('files'),id,result.files);await completion;return result.record.summary;
+    const result=await prepare(id,summary,files);const tx=db.transaction(['books','files'],'readwrite'),completion=done(tx);
+    tx.objectStore('books').put(result.record);putFiles(tx.objectStore('files'),id,result.files);await completion;
+    // If filesystem authorization/write fails, the already verified browser
+    // copy remains available. Report the alternate destination to the caller.
+    let directoryWarning='';try{await writeDirectory(result);}catch(error){directoryWarning='已保存在浏览器，但未写入所选文件夹：'+error.message;}
+    return directoryWarning?{...result.record.summary,directoryWarning}:result.record.summary;
   }
   async function prepareImportGroup(name,g){
     const signature=await Promise.all([...g.files].sort(([a],[b])=>a.localeCompare(b)).map(async([p,b])=>[p,await sha(b)]));
