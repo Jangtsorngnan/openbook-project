@@ -233,7 +233,8 @@ function bookCard(b,{catalog=false,coverUrl}={}){
   }else fallback();
   const meta=el('div',null,'meta');
   if(b.author){const author=el('span',b.author,'book-author');author.title=b.author;meta.append(author);}
-  const condensed=BookLanguages.cardText(b,2);
+  const preferred=$('#advancedSearch').open?$('#searchLanguage').value||'zh':'zh';
+  const condensed=BookLanguages.cardText(b,2,preferred);
   if(condensed.text){
     const langs=el('span',null,'book-languages');
     const label=el('span',condensed.text,'language-label');
@@ -246,7 +247,7 @@ function bookCard(b,{catalog=false,coverUrl}={}){
       toggle.onclick=()=>{
         const open=toggle.getAttribute('aria-expanded')==='true';
         toggle.setAttribute('aria-expanded',String(!open));langs.classList.toggle('expanded',!open);
-        label.textContent=open?condensed.text:BookLanguages.cardText(b,Infinity).text;
+        label.textContent=open?condensed.text:BookLanguages.cardText(b,Infinity,preferred).text;
         toggle.textContent=open?'+'+condensed.extra:'收起';
         toggle.setAttribute('aria-label',open?'展开语言：'+condensed.full:'收起语言');
       };
