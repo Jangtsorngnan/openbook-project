@@ -4,7 +4,7 @@
 
 - 沿用 `数据/项目.json`，区分作品简介、实际原文底本、当前译本说明与参考版本；ISBN 只归属于实际对应的版本，缺值省略。Web 和 App 将详情放入阅读目录中的可展开区域，书架默认不增加显示列。旧书无需迁移，不借用参考 ISBN，也不增加正文请求。
 - Skill 的单版发布和 Git 投稿工具仅保留所选译本及明确公开的书目字段；词条类型、长度、ISBN 校验与网址边界统一。`catalog.json` 仅派生作品短简介，清单照旧校验原始文件。Rust 站内导入、公开 API 与 CLI 导出采用同一公开边界；不修改真实书稿或公共书库。
-- 6 项本地 Git 投稿测试、Skill smoke、17 项 Node 回归通过。独立监工复查了未选版隔离、书号验证、旧书兼容及 Flutter 保留书目字段。已配置真实 Rust HTTP 书目测试、单 Linux x64 Chromium 阅读器测试（320/390/1440 px）及既有跨平台 CI，结果待验。云端无 Rust、Flutter 或实际 Chromium 二进制；实机、真实公网书库与 Word/WPS 另验。
+- 6 项本地 Git 投稿测试、Skill smoke、17 项 Node 回归通过。独立监工复查了未选版隔离、书号验证、旧书兼容及 Flutter 保留书目字段。真实 Rust HTTP 书目测试、Linux x64 Chromium 阅读器测试（320/390/1440 px）通过；Windows、Linux x64/ARM64、Flutter 分析/测试、Android APK、iOS 无签名归档六项 CI 全通过（Android 首次 Maven 下载限流，重试成功）。[PR #17](https://github.com/Jangtsorngnan/openbook-project/pull/17) 已合入。实机、真实公网书库与 Word/WPS 另验。
 
 ## 0.2.1-dev.5 · 独立运行与 Git 投稿
 
