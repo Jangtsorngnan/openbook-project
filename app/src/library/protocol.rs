@@ -42,15 +42,21 @@ pub fn catalog_url(input: &str) -> Result<Url, ApiError> {
             "请输入无查询参数、凭据或片段的公开 HTTPS 目录地址",
         ));
     }
-    if url.host_str() == Some("github.com") {
+    if matches!(url.host_str(), Some("github.com" | "gitee.com")) {
         let repo: Vec<_> = url.path().trim_matches('/').split('/').collect();
         if repo.len() == 2 && repo.iter().all(|part| simple_id(part)) {
-            return Url::parse(&format!(
-                "https://raw.githubusercontent.com/{}/{}/main/catalog.json",
-                repo[0].to_ascii_lowercase(),
-                repo[1].trim_end_matches(".git").to_ascii_lowercase()
-            ))
-            .map_err(|_| ApiError::bad_request("GitHub 书库地址无效"));
+            let name = repo[1].trim_end_matches(".git");
+            if !simple_id(name) {
+                return Err(ApiError::bad_request("书库仓库名无效"));
+            }
+            let address = if url.host_str() == Some("github.com") {
+                format!("https://raw.githubusercontent.com/{}/{}/main/catalog.json",
+                        repo[0].to_ascii_lowercase(), name.to_ascii_lowercase())
+            } else {
+                format!("https://gitee.com/{}/{}/raw/main/catalog.json", repo[0], name)
+            };
+            return Url::parse(&address)
+                .map_err(|_| ApiError::bad_request("书库地址无效"));
         }
     }
     if url.path_segments().and_then(|mut parts| parts.next_back()) != Some("catalog.json") {

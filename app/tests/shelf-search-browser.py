@@ -171,6 +171,7 @@ def exercise_favorites(browser, origin):
             json={"admin": False, "books": downloaded, "library_downloads": True},
         ))
         page.goto(origin)
+        page.locator('#shelves [data-shelf="local"]').click()
         page.get_by_role("button", name="暂存书 · 收藏", exact=True).click()
         downloaded.clear()
         page.reload()
@@ -182,7 +183,8 @@ def exercise_favorites(browser, origin):
         expect(card).to_contain_text("副本暂不可用")
         expect(card.get_by_role("button", name="已下载")).to_have_count(0)
         card.get_by_role("button", name="暂存书 · 取消收藏", exact=True).click()
-        expect(page.locator("#shelves")).not_to_be_visible()
+        expect(page.locator('#shelves [data-shelf="catalog"]')).to_be_visible()
+        expect(card).to_have_count(0)
     finally:
         page.close()
 

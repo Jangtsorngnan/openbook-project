@@ -317,6 +317,22 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
 }
 
 #[test]
+fn source_links_match_shared_client_contract() {
+    let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/source-links.json")).unwrap();
+    assert_eq!(
+        catalog_url(OFFICIAL_URL).unwrap().as_str(),
+        fixture["official_url"].as_str().unwrap()
+    );
+    for case in fixture["cases"].as_array().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        match case["expected"].as_str() {
+            Some(expected) => assert_eq!(catalog_url(input).unwrap().as_str(), expected, "{input}"),
+            None => assert!(catalog_url(input).is_err(), "{input}"),
+        }
+    }
+}
+
+#[test]
 fn rejects_invalid_catalog_locations() {
     let unsafe_locations = [
         "https://user:secret@example.com/catalog.json",

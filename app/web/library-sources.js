@@ -1,5 +1,7 @@
 (() => {
   const dialog = $('#sourcesDialog');
+  const originalParent = dialog.parentNode;
+  let inline = false;
   const picker = $('#sourcePicker');
   const status = $('#sourcesStatus');
   const results = $('#catalogBooks');
@@ -68,7 +70,7 @@
   }
 
   function read(id) {
-    dialog.close();
+    if(dialog.open) dialog.close();
     shelf = 'local';
     const book = library.find(book=>book.id===id);
     if(book) location.hash = url(id,pref('obl.chapter.'+id)||book.start);
@@ -120,7 +122,7 @@
       $('#nextCatalogPage').disabled = page+1>=pages;
       $('#catalogPage').textContent = (page+1)+' / '+pages;
     }catch(error) {
-      if(current===generation) status.textContent = error.message;
+      if(current===generation) {results.replaceChildren(el('li','目录暂不可用'));$('#catalogPages').hidden=true;status.textContent = error.message;}
     }
   }
 
@@ -158,11 +160,15 @@
     $('#sourceSearch').value='';
     status.textContent='';
     const selected=sources.find(source=>source.id===picker.value);
+    // Never display another source's results while the selection changes.
+    ++generation;results.replaceChildren();$('#catalogPages').hidden=true;
     if(selected&&!selected.cached) {
-      results.replaceChildren();
       $('#catalogPages').hidden=true;
       await refresh();
-    }else await drawCatalog();
+    }else {
+      await drawCatalog();
+      if(selected?.cached&&!status.textContent)status.textContent='已缓存目录 · 可刷新获取最新书目';
+    }
   }
 
   async function refresh() {
@@ -176,9 +182,14 @@
     },'目录已更新');
   }
 
-  async function open(copiesTab=false) {
+  async function open(copiesTab=false, asShelf=false) {
+    if(dialog.open&&inline!==asShelf)dialog.close();
+    inline=asShelf;
+    dialog.classList.toggle('inline-catalog',inline);
+    if(inline)$('#publicCatalog').append(dialog);
+    else if(dialog.parentNode!==originalParent)originalParent.append(dialog);
     setTab(copiesTab);
-    if(!dialog.open) dialog.showModal();
+    if(!dialog.open){if(inline)dialog.show();else dialog.showModal();}
     status.textContent='';
     try {
       await loadSources();
@@ -187,7 +198,9 @@
     }catch(error) {status.textContent=error.message}
   }
   window.openLibrarySources=open;
-  $('#sourcesButton').onclick=()=>open();
+  window.showLibraryCatalog=()=>{if(!inline||!dialog.open)open(false,true)};
+  window.hideLibraryCatalog=()=>{if(inline){if(dialog.open)dialog.close();inline=false;dialog.classList.remove('inline-catalog');originalParent.append(dialog)}};
+  $('#sourcesButton').onclick=()=>{if(libraryDownloadEnabled){shelf='catalog';searchShelf();}};
   $('#closeSources').onclick=()=>dialog.close();
   $('#browseSources').onclick=()=>{setTab(false);readCatalog()};
   $('#manageCopies').onclick=()=>{setTab(true);status.textContent='';drawCopies()};

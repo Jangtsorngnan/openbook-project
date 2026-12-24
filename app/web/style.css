@@ -194,3 +194,10 @@ html.eink-mode #notice{
   #sourcesButton{font-size:12px;padding-inline:6px}
   #shelves button{min-width:38px;padding-inline:6px}
 }
+
+/* Public discovery and private storage remain separate shelves. */
+#sourcesDialog.inline-catalog{position:static;width:100%;max-width:none;max-height:none;overflow:visible;border:none;background:transparent;margin:0;padding:0;color:inherit;box-shadow:none;border-radius:0}
+#sourcesDialog.inline-catalog .sources-body{padding:0;gap:12px}
+#sourcesDialog.inline-catalog .dlgTitle,#sourcesDialog.inline-catalog #libraryTabs{display:none}
+#sourcesDialog.inline-catalog #sourceOptions{border:0;border-bottom:1px solid var(--line);padding:4px 0 8px}
+#sourcesDialog.inline-catalog #sourceSearch{font-size:inherit;padding:9px 12px}
