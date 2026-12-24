@@ -135,7 +135,7 @@ function searchShelf(){
   semanticIds=[];
   drawShelf();
   const query=$('#search').value.trim();
-  if(!query||query.length>500||shelf!=='site'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
+  if(publicRead||!query||query.length>500||shelf!=='site'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
   searchTimer=setTimeout(async()=>{
     try{
       const status=await api('search/status');
@@ -301,6 +301,7 @@ async function route(){
     $('#account').hidden=shelfOffline||publicRead;
     $('#publicShelf').hidden=publicRead||shelfOffline||libraryDownloadEnabled;
     $('#returnSite').hidden=!publicRead;
+    if(publicRead){$('#semanticSearch').disabled=true;$('#semanticSearch').closest('label').hidden=true;}
     if(!publicRead&&OpenBookOffline.available&&(!directView||navigator.serviceWorker.controller)){
       // A changed deployment must not offer a previous site’s cached shelf as direct books.
       const ids=directView?[]:library.filter(book=>!book.local&&book.public===true).map(book=>book.id);

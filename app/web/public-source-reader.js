@@ -44,6 +44,9 @@ function filesFor(m,b){
   return files;
 }
 const mapOf=v=>{valid(plain(v)&&Object.values(v).every(s=>typeof s==='string'));return v};
+const languageTag=v=>typeof v==='string'&&v.length<=64?v.trim():'';
+const languageMap=v=>Object.fromEntries(plain(v)?Object.entries(v).filter(([k,x])=>safePart(k)&&!reserved.has(k)&&languageTag(x)).map(([k,x])=>[k,languageTag(x)]):[]);
+const languageList=v=>Array.isArray(v)?[...new Set(v.map(languageTag).filter(Boolean))]:[];
 const raster={'png':'image/png','jpg':'image/jpeg','jpeg':'image/jpeg','gif':'image/gif','webp':'image/webp'};
 const reserved=new Set(['原文','参考','资源','术语','__proto__','constructor','prototype']);
 async function openBook(source,b,summary){
@@ -63,8 +66,8 @@ async function openBook(source,b,summary){
     return temp.get(path);
   }
   const project=files.has('数据/项目.json')?await get('数据/项目.json'):{};
-  valid(plain(project));const langs=plain(project.edition_languages)?project.edition_languages:plain(m.edition_languages)?m.edition_languages:{};
-  const language=e=>BookLanguages.code(Object.hasOwn(langs,e)?langs[e]:project.target_language);
+  valid(plain(project));const langs=languageMap(plain(project.edition_languages)?project.edition_languages:m.edition_languages);
+  const language=e=>BookLanguages.code(Object.hasOwn(langs,e)?langs[e]:languageTag(project.target_language));
   const chain=e=>{
     const n=/^V(\d+)$/.exec(e);
     if(!n||files.has('数据/参考/版本继承/'+e+'.json'))return [e];
@@ -89,12 +92,17 @@ async function openBook(source,b,summary){
         const path=String(block.asset??block.file??'').replace(/^\.\//,'');
         const ext=path.split('.').pop().toLowerCase();
         if(path.startsWith('数据/资源/')&&files.has(path)&&Object.hasOwn(raster,ext)){
-          if(!images.has(path))images.set(path,URL.createObjectURL(new Blob([await bytes(path)],{type:raster[ext]})));
+          if(!images.has(path)){
+            const blob=new Blob([await bytes(path)],{type:raster[ext]});
+            const bitmap=await createImageBitmap(blob).catch(()=>null);valid(bitmap,'书稿插图无法读取');
+            bitmap.close();images.set(path,URL.createObjectURL(blob));
+          }
           row.image=path;row.publicImageUrl=images.get(path);
         }
       }
       out.push(row);
     }
+    valid(out.some(x=>x.kind!=='gap'&&(x.text.trim()||x.publicImageUrl)),'书稿章节没有可读正文或插图');
     const title=out.find(x=>x.kind==='heading');
     if(title)info.toc.find(x=>x.id===code).title=(title.translated||title.text).slice(0,110);
     return out;
@@ -116,8 +124,8 @@ export async function openPublicShelf(){
   valid(source,'来源已撤回，请返回书架选择其他来源');select.value=source.id;
   const books=entries(json(await read(source.url,4*MiB)));
   const details=new Map(), summaries=books.map((b,i)=>{
-    const id='p'+source.id+'-'+b.id;
-    const s={id,title:b.title,author:typeof b.author==='string'?b.author:'',color:i%4,local:false,public:true,cover:false,start:'first',edition:b.edition||'V1',editions:Object.keys(b.edition_languages||{}),source_language:b.source_language,translation_languages:b.translation_languages||[],edition_languages:b.edition_languages||{},public_tags:Array.isArray(b.tags)?b.tags.filter(v=>typeof v==='string'):[],public_source:source.name};
+    const id='p'+source.id+'-'+b.id,langs=languageMap(b.edition_languages);
+    const s={id,title:b.title,author:typeof b.author==='string'?b.author:'',color:i%4,local:false,public:true,cover:false,start:'first',edition:safePart(b.edition)?b.edition:'V1',editions:Object.keys(langs),source_language:languageTag(b.source_language),translation_languages:languageList(b.translation_languages),edition_languages:langs,public_tags:Array.isArray(b.tags)?b.tags.filter(v=>typeof v==='string'):[],public_source:source.name};
     details.set(id,{b,s});return s;
   });
   let active;
