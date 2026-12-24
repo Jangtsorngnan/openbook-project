@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 from book_records import NOTE_REF, TRANSLATABLE, read_chapters, read_json, unique_object
 from book_layout import versions
@@ -14,7 +15,21 @@ from editions import reader_chain, reader_translation, record
 from prepare_book_pr import MIB, digest, encode, git, restore_public_book, safe_path
 
 
-def reviewed_changes(bundle, key, edition, chapter):
+def bundle_id(key, source_catalog_url):
+    if source_catalog_url is None:
+        return key
+    # Match the public reader's exact canonical catalog URL and SHA identity.
+    # Never guess/mutate the source URL or accept a transport mirror as identity.
+    uri = urlsplit(source_catalog_url)
+    if (not source_catalog_url.isascii() or source_catalog_url.strip() != source_catalog_url
+            or uri.scheme != "https" or not uri.hostname or uri.username or uri.password
+            or uri.query or uri.fragment or not uri.path.endswith("/catalog.json")
+            or any(part in (".","..") for part in uri.path.split("/"))):
+        raise ValueError("请填写读者所示的确切 canonical HTTPS catalog.json URL")
+    return "r" + digest((digest(source_catalog_url.encode()) + ":" + key).encode())
+
+
+def reviewed_changes(bundle, key, edition, chapter, source_catalog_url=None):
     if bundle.stat().st_size > 16*MIB:
         raise ValueError("改稿包超过 16 MiB")
     payload = json.loads(bundle.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)
@@ -25,7 +40,7 @@ def reviewed_changes(bundle, key, edition, chapter):
         raise ValueError("仅接受已审阅的纯文字改稿包；图片或未知字段请单独处理")
     book = payload.get("book")
     if (not isinstance(book, dict) or set(book) - {"id", "edition", "title"}
-            or book.get("id") != key or book.get("edition") != edition
+            or book.get("id") != bundle_id(key, source_catalog_url) or book.get("edition") != edition
             or ("title" in book and not isinstance(book["title"], str))
             or ("target" in payload and not isinstance(payload["target"], str))):
         raise ValueError("改稿包书号或版次不匹配")
@@ -45,7 +60,7 @@ def reviewed_changes(bundle, key, edition, chapter):
     return changes
 
 
-def prepare(bundle, repo, key, edition, chapter, base_head, base_manifest, patch, confirmed):
+def prepare(bundle, repo, key, edition, chapter, base_head, base_manifest, patch, confirmed, source_catalog_url=None):
     if not confirmed:
         raise ValueError("请明确确认改稿具备公开分享权利")
     repo, patch = repo.resolve(), patch.absolute()
@@ -63,7 +78,11 @@ def prepare(bundle, repo, key, edition, chapter, base_head, base_manifest, patch
     head = git(repo,"rev-parse","--verify","HEAD").decode().strip()
     if head != base_head:
         raise ValueError("目标 HEAD 已变化，请重新核对改稿和底本")
-    changes = reviewed_changes(bundle, key, edition, chapter)
+    changes = reviewed_changes(bundle, key, edition, chapter, source_catalog_url)
+    catalog_entry = git(repo,"ls-tree","-z",head,"--","catalog.json").split(b"\0")
+    if len(catalog_entry) != 2 or catalog_entry[1] or not re.fullmatch(
+            rb"(?:100644|100755) blob [0-9a-f]+\tcatalog\.json",catalog_entry[0]):
+        raise ValueError("书库目录必须为已提交普通文件")
     if int(git(repo,"cat-file","-s",head+":catalog.json")) > 4*MIB:
         raise ValueError("书库目录超过 4 MiB")
     raw = git(repo,"show",head+":catalog.json")
@@ -179,8 +198,9 @@ if __name__ == "__main__":
     p.add_argument("--base-manifest",required=True)
     p.add_argument("--patch",type=Path,required=True)
     p.add_argument("--confirm-public-rights",action="store_true")
+    p.add_argument("--source-catalog-url",help="公共读者改稿包的确切 canonical catalog.json URL（非中转镜像）")
     a=p.parse_args()
     try:
-        prepare(a.bundle,a.repo,a.id,a.edition,a.chapter,a.base_head,a.base_manifest,a.patch,a.confirm_public_rights)
+        prepare(a.bundle,a.repo,a.id,a.edition,a.chapter,a.base_head,a.base_manifest,a.patch,a.confirm_public_rights,a.source_catalog_url)
     except (ValueError,TypeError,OSError,KeyError,AttributeError,subprocess.CalledProcessError) as exc:
         p.exit(2,f"未生成段落投稿补丁：{exc}\n")
