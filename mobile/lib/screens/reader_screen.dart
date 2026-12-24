@@ -368,12 +368,13 @@ class _ReaderScreenState extends State<ReaderScreen>
       _showBriefMessage('无法读取本版底本，未改动书稿');
       return;
     }
-    final input = TextEditingController(
-      text: existing?.text ?? base.translatedText ?? '',
-    );
+    // TextFormField owns its controller until the dialog's exit animation
+    // completes. Capture the submitted text before the route is dismissed.
+    final initialText = existing?.text ?? base.translatedText ?? '';
+    var draftText = initialText;
     _settingsOpen = true;
     _syncVolumeKeyChannel();
-    final action = await showDialog<String>(
+    final result = await showDialog<({String action, String text})>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(conflicting ? '个人改稿冲突' : '校订译文'),
@@ -385,9 +386,10 @@ class _ReaderScreenState extends State<ReaderScreen>
               if (conflicting) const Text('底本已变化，旧草稿未覆盖现译。可恢复当前底本，或取消保留草稿。'),
               if (conflicting)
                 SelectableText('当前底本：${base.translatedText ?? ""}'),
-              TextField(
+              TextFormField(
                 key: const Key('draft_text_input'),
-                controller: input,
+                initialValue: initialText,
+                onChanged: (value) => draftText = value,
                 readOnly: conflicting,
                 minLines: 3,
                 maxLines: 8,
@@ -400,7 +402,7 @@ class _ReaderScreenState extends State<ReaderScreen>
           if (existing != null)
             TextButton(
               key: const Key('restore_text_draft'),
-              onPressed: () => Navigator.pop(ctx, 'restore'),
+              onPressed: () => Navigator.pop(ctx, (action: 'restore', text: '')),
               child: const Text('恢复原译'),
             ),
           TextButton(
@@ -410,25 +412,26 @@ class _ReaderScreenState extends State<ReaderScreen>
           if (!conflicting)
             TextButton(
               key: const Key('save_text_draft'),
-              onPressed: () => Navigator.pop(ctx, 'save'),
+              onPressed: () => Navigator.pop(
+                ctx,
+                (action: 'save', text: draftText),
+              ),
               child: const Text('保存'),
             ),
         ],
       ),
     );
-    final text = input.text;
-    input.dispose();
     _settingsOpen = false;
     if (!mounted) return;
     _syncVolumeKeyChannel();
-    if (action == null || _edition != edition || _chapterId != chapterId) {
+    if (result == null || _edition != edition || _chapterId != chapterId) {
       return;
     }
     try {
-      if (action == 'restore') {
+      if (result.action == 'restore') {
         store.restore(chapterId, block.id, expected: existing);
       } else {
-        store.save(chapterId, base, text, existing: existing);
+        store.save(chapterId, base, result.text, existing: existing);
       }
       _rememberReaderAnchor();
       setState(() {
@@ -437,7 +440,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         _loadChapterWithDrafts();
       });
       _scheduleScrollSync();
-      _showBriefMessage(action == 'restore' ? '已恢复底本译文' : '已保存个人改稿');
+      _showBriefMessage(result.action == 'restore' ? '已恢复底本译文' : '已保存个人改稿');
     } catch (error) {
       _showBriefMessage(error.toString());
     }
@@ -521,7 +524,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       return;
     }
     final store = _draftStore, edition = _edition;
-    final id = TextEditingController();
+    var stationId = '';
     final target = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -531,9 +534,9 @@ class _ReaderScreenState extends State<ReaderScreen>
             mainAxisSize: MainAxisSize.min,
             children: [
               Text('请核对目标站内书号及译本 $edition。设备书号不是站内投稿书号，未核对不要导出。'),
-              TextField(
+              TextFormField(
                 key: const Key('draft_station_id'),
-                controller: id,
+                onChanged: (value) => stationId = value,
                 decoration: const InputDecoration(labelText: '目标站内书号'),
                 autocorrect: false,
                 enableSuggestions: false,
@@ -548,13 +551,12 @@ class _ReaderScreenState extends State<ReaderScreen>
           ),
           TextButton(
             key: const Key('confirm_draft_export'),
-            onPressed: () => Navigator.pop(ctx, id.text.trim()),
+            onPressed: () => Navigator.pop(ctx, stationId.trim()),
             child: const Text('已核对，导出'),
           ),
         ],
       ),
     );
-    id.dispose();
     if (!mounted || target == null || _edition != edition) return;
     try {
       final data = store.exportBundle(stationId: target, confirmed: true);

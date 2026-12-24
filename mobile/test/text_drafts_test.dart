@@ -267,14 +267,44 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('block_edit_draft_action')));
       await tester.pumpAndSettle();
+      // Cancel must retain the old text and complete the closing animation
+      // before the same dialog can be opened again.
+      await tester.enterText(
+        find.byKey(const Key('draft_text_input')),
+        '取消的文本',
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text(old), findsOneWidget);
+      expect(TextDraftStore(storage.stateDir, book, 'V1').list(), isEmpty);
+      await tester.longPress(find.text(old));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('block_edit_draft_action')));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const Key('draft_text_input')),
         '本地校订文本',
       );
       await tester.tap(find.byKey(const Key('save_text_draft')));
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
       expect(find.text('本地校订文本'), findsOneWidget);
       expect(sha256.convert(file.readAsBytesSync()).toString(), hash);
+      // The export ID dialog formerly had the same early-disposal bug.
+      await tester.tap(find.byKey(const Key('reader_settings_button')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('export_text_drafts')));
+      await tester.tap(find.byKey(const Key('export_text_drafts')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('draft_station_id')),
+        'checked-target',
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('本地校订文本'), findsOneWidget);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
       await tester.pumpAndSettle();
       await tester.pumpWidget(reader());
@@ -289,6 +319,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('restore_text_draft')));
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
       expect(find.text(old), findsOneWidget);
       expect(TextDraftStore(storage.stateDir, book, 'V1').list(), isEmpty);
       expect(sha256.convert(file.readAsBytesSync()).toString(), hash);
