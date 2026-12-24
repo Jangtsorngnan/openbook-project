@@ -178,7 +178,10 @@ void main() {
     expect(service.covers,1,reason:'second queued cover must not start after registration expires');
     expect(service.downloads,0);
     final acquire=find.text('获取');
-    for(final button in tester.widgetList<TextButton>(find.ancestor(of:acquire,matching:find.byType(TextButton)))) {
+    expect(acquire,findsNWidgets(2));
+    final actions=find.ancestor(of:acquire,matching:find.byType(TextButton));
+    expect(actions,findsNWidgets(2));
+    for(final button in tester.widgetList<TextButton>(actions)) {
       expect(button.onPressed,isNull);
     }
   });
