@@ -17,18 +17,17 @@ class LocalImportService {
   static final _busy = <String>{};
 
   Future<Uint8List?> pickArchive() async {
-    final files = await FilePicker.pickFiles(
+    final selected = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['zip'],
     );
-    if (files.isEmpty) return null;
-    final selected = files.single;
+    if (selected == null) return null;
     final length = await selected.length();
     if (length != null && length > GitSyncService.maxLocalZipBytes) {
       throw const GitSyncException('ZIP 超过 32 MiB，请分批导入');
     }
     final bytes = BytesBuilder(copy: false);
-    await for (final chunk in selected.openRead()) {
+    await for (final chunk in selected.readAsByteStream()) {
       if (bytes.length + chunk.length > GitSyncService.maxLocalZipBytes) {
         throw const GitSyncException('ZIP 超过 32 MiB，请分批导入');
       }
@@ -55,6 +54,19 @@ class LocalImportService {
       final candidates = zipService.discoverBookDirectories(staging);
       if (candidates.isEmpty) {
         throw const GitSyncException('ZIP 内没有标准 OpenBook 书稿');
+      }
+      final candidatePaths = candidates
+          .map((f) => p.canonicalize(f.path))
+          .toSet();
+      for (final file
+          in staging
+              .listSync(recursive: true, followLinks: false)
+              .whereType<File>()) {
+        if (p.basename(file.path) == '项目.json' &&
+            p.basename(file.parent.path) == '数据' &&
+            !candidatePaths.contains(p.canonicalize(file.parent.parent.path))) {
+          throw const GitSyncException('ZIP 含不完整的书稿，未导入任何书籍');
+        }
       }
       final names = <String>{};
       final localIdentities = <String>{};
