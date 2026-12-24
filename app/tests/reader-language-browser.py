@@ -56,7 +56,7 @@ def exercise(binary,automation,root):
                 expect(page.locator('#grid select')).to_have_count(0)
                 card=lambda title:page.locator('#grid .card').filter(has=page.get_by_role('heading',name=title,exact=True))
                 multi=card('多语书')
-                expect(multi.locator('.language-label')).to_contain_text('原 英 · 译 中')
+                expect(multi.locator('.language-label')).to_have_text('原 英 · 译 中 德')
                 expect(multi.locator('.language-more')).to_have_text('+2')
                 expect(card('同语书').locator('.language-label')).to_have_text('原/译 中')
                 expect(card('待译书').locator('.language-label')).to_have_text('原 英')
@@ -82,6 +82,7 @@ def exercise(binary,automation,root):
                 assert set(page.locator('#grid .card h3').all_text_contents())=={'多语书','待译书'}
                 language_filter.select_option('ja')
                 expect(page.locator('#grid .card h3')).to_have_text('多语书')
+                expect(multi.locator('.language-label')).to_have_text('原 英 · 译 日 中')
                 page.locator('#search').fill('旧书')
                 expect(page.locator('#grid .card')).to_have_count(0)
                 page.locator('#advancedSearch > summary').click()
@@ -99,7 +100,7 @@ def exercise(binary,automation,root):
                 multi.locator('.language-more').click()
                 expect(multi.locator('.language-more')).to_have_attribute('aria-expanded','true')
                 expanded=multi.locator('.language-label').inner_text()
-                assert all(x in expanded for x in ('中','日','德','西')) and '法' not in expanded,expanded
+                assert expanded=='原 英 · 译 中 德 西 日',expanded
                 assert page.evaluate('location.hash')==hash_before
                 multi.locator('.language-more').click()
                 expect(multi.locator('.language-more')).to_have_attribute('aria-expanded','false')
