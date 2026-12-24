@@ -297,11 +297,39 @@ class BookSummary {
   List<String> editionsForLanguage(String language) =>
       editions.where((ed) => (editionLanguages[ed] ?? '') == language).toList();
 
-  List<String> get translationLanguageLabels =>
-      translationLanguages.map(bookLanguageLabel).toSet().toList();
+  /// Shelf display only: explicit filter, then the Chinese UI fallback,
+  /// then a readable default edition, then the remaining language codes.
+  List<String> orderedTranslationLanguages({String? preferredLanguage}) {
+    final remaining = translationLanguages.toList();
+    final ordered = <String>[];
+    bool prioritize(String? preference) {
+      final language = normalizeBookLanguage(preference);
+      if (language == null) return false;
+      final exact = remaining.indexOf(language);
+      final index = exact >= 0
+          ? exact
+          : remaining.indexWhere((code) =>
+              code.split('-').first == language.split('-').first);
+      if (index < 0) return false;
+      ordered.add(remaining.removeAt(index));
+      return true;
+    }
 
-  String languageSummary({int? maxTranslations}) {
-    final labels = translationLanguageLabels;
+    if (!prioritize(preferredLanguage)) prioritize('zh');
+    final defaultLanguage = editionLanguages[defaultEdition];
+    if ((readableEditions ?? editions).contains(defaultEdition) &&
+        remaining.remove(defaultLanguage)) {
+      ordered.add(defaultLanguage!);
+    }
+    return [...ordered, ...remaining];
+  }
+
+  List<String> get translationLanguageLabels =>
+      orderedTranslationLanguages().map(bookLanguageLabel).toSet().toList();
+
+  String languageSummary({int? maxTranslations, String? preferredLanguage}) {
+    final labels = orderedTranslationLanguages(preferredLanguage: preferredLanguage)
+        .map(bookLanguageLabel).toSet().toList();
     final source = sourceLanguage == null
         ? null
         : bookLanguageLabel(sourceLanguage);
