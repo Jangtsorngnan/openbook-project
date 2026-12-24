@@ -28,7 +28,7 @@ class MirrorTest(unittest.TestCase):
         return subprocess.check_output(["git", "-c", "user.name=Fixture", "-c", "user.email=test@invalid",
                                         "-c", "core.autocrlf=false", *args], cwd=cwd, stderr=subprocess.PIPE)
 
-    def publish(self, content=b"first", damage=None):
+    def publish(self, content=b"first", damage=None, edition=None, rights=None):
         def dump(name, value):
             path = self.w / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,9 +43,24 @@ class MirrorTest(unittest.TestCase):
             files[0]["sha256"] = "0"*64
         if damage == "path":
             files[0]["path"] = "数据/../outside"
+        if edition:
+            dump("sample/数据/项目.json", {"edition_languages": {edition: "ja"}})
+            dump(f"sample/数据/{edition}/C001.json", {"1": "訳"})
+            dump(f"sample/数据/参考/版本继承/{edition}.json", {"base": "source", "pending": {}})
+            for p in (self.w / "sample" / "数据").rglob("*.json"):
+                local = p.relative_to(self.w / "sample").as_posix()
+                if local != rel:
+                    payload = p.read_bytes()
+                    files.append({"path": local, "bytes": len(payload),
+                                  "sha256": hashlib.sha256(payload).hexdigest()})
+        if rights:
+            path = self.w / "sample" / "RIGHTS" / rights[0]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(rights[1])
+        total = sum(f["bytes"] for f in files)
         manifest = dump("sample/manifest.json", dict(schema=1, id="sam", edition="V1", chapters=["C001"],
-                                                      bytes=len(content), files=files))
-        dump("catalog.json", dict(schema=1, books=[dict(id="sam", path="sample", title="书", bytes=len(content),
+                                                      bytes=total, files=files))
+        dump("catalog.json", dict(schema=1, books=[dict(id="sam", path="sample", title="书", bytes=total,
              locator=dict(kind="repo-relative", manifest="sample/manifest.json",
                           sha256=None if damage == "missing" else manifest))]))
         self.git("add", "--all", cwd=self.w)
@@ -104,6 +119,20 @@ class MirrorTest(unittest.TestCase):
         old = self.refs()
         self.assertEqual(self.run_cli("--apply")[0], 1)
         self.assertEqual(self.refs(), old)
+
+    def test_appended_edition_notice(self):
+        self.assertEqual(self.run_cli("--apply")[0], 0)
+        # Same files created by the append-edition contribution workflow.
+        tip = self.publish(edition="JA", rights=("JA.md", "公版翻译来源".encode()))
+        self.assertEqual(self.run_cli("--apply")[0], 0)
+        self.assertEqual(self.refs(), b"refs/heads/main " + tip + b"\n")
+        for bad in (("other.md", b"unregistered"), ("JA.md", b"z" * (32*1024+1)),
+                    ("JA.md", b"\xff"), ("JA.md", b"\x00")):
+            self.publish(edition="JA", rights=bad)
+            self.assertEqual(self.run_cli("--apply")[0], 1)
+            self.assertEqual(self.refs(), b"refs/heads/main " + tip + b"\n")
+            if bad[0] == "other.md":
+                (self.w / "sample" / "RIGHTS" / bad[0]).unlink()
 
     def test_endpoints_are_explicit_and_public_only(self):
         for bad in ("file:///tmp/x", "https://github.com/test/books.git", "https://gitee.com/a/b.git?token=x",

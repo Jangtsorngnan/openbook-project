@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Skill" / "脚本"))
+from book_layout import valid_version
 from book_records import unique_object
 from prepare_book_pr import MIB, safe_path
 
@@ -118,7 +119,8 @@ def validate(repo, head):
                 and safe_path(man["edition"]) and "/" not in man["edition"]
                 and isinstance(fs, list) and 0 < len(fs) <= 2500
                 and isinstance(ch, list) and 0 < len(ch) <= 2500, "书目与单书清单不一致")
-        paths, total = set(), 0
+        paths, exact_paths, total = set(), set(), 0
+        metadata = None
         for f in fs:
             p = f["path"]
             require(safe_path(p) and p.startswith("数据/") and p.casefold() not in paths,
@@ -127,12 +129,29 @@ def validate(repo, head):
                     isinstance(f["sha256"], str), "文件大小或摘要无效")
             total += f["bytes"]
             require(total <= b["bytes"], "书目总大小不符")
-            blob(f"{folder}/{p}", 32*MIB, f["sha256"], f["bytes"])
+            payload = blob(f"{folder}/{p}", 32*MIB, f["sha256"], f["bytes"])
+            if p == "数据/项目.json":
+                metadata = document(payload)
+            exact_paths.add(p)
             paths.add(p.casefold())
         require(total == b["bytes"] and len({c.casefold() for c in ch}) == len(ch)
                 and all(re.fullmatch(r"[\w-]+", c) and f"{folder}/数据/原文/{c}.json" in allowed
                         for c in ch), "章节或书目总大小不符")
         allowed.update([f"{folder}/RIGHTS.md", f"{folder}/.gitattributes"])
+        # Appended translations record one separate rights notice outside the manifest.
+        # Only admit a notice for an exact edition in hashed metadata and actual chapters.
+        if isinstance(metadata, dict) and isinstance(metadata.get("edition_languages"), dict):
+            for edition in metadata["edition_languages"]:
+                notice = f"{folder}/RIGHTS/{edition}.md"
+                if notice not in entries:
+                    continue
+                require(valid_version(edition) and safe_path(edition) and "/" not in edition
+                        and safe_path(f"RIGHTS/{edition}.md")
+                        and all(f"数据/{edition}/{chapter}.json" in exact_paths for chapter in ch),
+                        "版次授权说明不对应清单中的完整译本")
+                raw = blob(notice, 32*1024)
+                require(raw.decode("utf-8-sig").strip() and b"\x00" not in raw,
+                        "版次授权说明无效")
     require(entries.keys() <= allowed, "含清单外文件，请先审核公版仓库")
     return len(books)
 

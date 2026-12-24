@@ -92,6 +92,6 @@ python3 tools/mirror_public_library.py --target https://gitee.com/OWNER/REPO.git
 python3 tools/mirror_public_library.py --target https://gitee.com/OWNER/REPO.git --apply
 ~~~
 
-只同步固定官方公版仓的 `main` 及其可达历史，不同步分支、标签或私人书架。工具先匿名确认两仓公开，再核对目录、单书清单、文件路径、大小和 SHA-256；校验失败、目标有独立改动或网络异常时不强推。不改官网、设备的默认订阅或缓存；如需启用镜像，在书库来源中添加经测试可访问的 Gitee 目录地址。此操作不创建仓库或定时任务。推送凭据用本机 Git 凭据管理器或部署环境提供，不要写在 URL、脚本或仓库中。断网时若推送结果不明，重新预检核对目标提交。
+只同步固定官方公版仓的 `main` 及其可达历史，不同步其他分支、标签或私人书架。已撤下的文件可能仍存在于历史中；首次同步前维护者须另行审核可达历史。工具先匿名确认两仓公开，再核对当前 `main` 提交的目录、单书清单、文件路径、大小和 SHA-256，不审核旧提交或版权；校验失败、目标有独立改动或网络异常时不强推。不改官网、设备的默认订阅或缓存；如需启用镜像，在书库来源中添加经测试可访问的 Gitee 目录地址。此操作不创建仓库或定时任务。推送凭据用本机 Git 凭据管理器或部署环境提供，不要写在 URL、脚本或仓库中。断网时若推送结果不明，重新预检核对目标提交。
 
 离线验收：`python3 -m unittest discover -s tools -p test_mirror_public_library.py`。
