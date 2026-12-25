@@ -15,6 +15,7 @@ import ipaddress
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import tempfile
 import time
@@ -248,7 +249,7 @@ def unused_port(host="127.0.0.1"):
 
 @contextmanager
 def server(root, data, binary, direct=None, site_only_flag=True, workspace=None,
-           host="127.0.0.1", shared=None):
+           host="127.0.0.1", shared=None, shared_env=False):
     port = unused_port(host)
     env = {k: v for k,v in os.environ.items() if not k.startswith("OBL_")}
     env["OBL_DATA"] = str(data)
@@ -257,7 +258,10 @@ def server(root, data, binary, direct=None, site_only_flag=True, workspace=None,
         env["OBL_BOOKS_DIR"] = str(direct)
     command = [str(binary), "serve", "--host", host, "--port", str(port)]
     if shared:
-        command += ["--shared-library-dir", str(shared)]
+        if shared_env:
+            env["OBL_SHARED_LIBRARY_DIR"] = str(shared)
+        else:
+            command += ["--shared-library-dir", str(shared)]
     elif workspace:
         command += ["--library-dir", str(workspace)]
     elif not direct and site_only_flag:
@@ -476,8 +480,88 @@ def lan_interface():
     return None
 
 
+def check_shared_startup(root, binary, books):
+    """Invalid/conflicting configurations fail before binding or touching site data."""
+    blank = root / "invalid-shared-site"
+    env = {k: v for k,v in os.environ.items() if not k.startswith("OBL_")}
+    env.update(OBL_DATA=str(blank), OBL_WEB_DIR=str(ROOT / "app/web"))
+    share = ["--shared-library-dir", str(books)]
+    private_host = lan_interface() or "192.168.253.253"
+    cases = [
+        ("wildcard", "0.0.0.0", share, {}),
+        ("loopback", "127.0.0.1", share, {}),
+        ("public", "8.8.8.8", share, {}),
+        ("missing shared directory", private_host,
+         ["--shared-library-dir", str(root / "missing-shared")], {}),
+        ("site-only conflict", private_host, share + ["--site-only"], {}),
+        ("personal library conflict", private_host,
+         share + ["--library-dir", str(books)], {}),
+        ("existing direct mode conflict", private_host, share, {"OBL_BOOKS_DIR": str(books)}),
+    ]
+    for label, host, flags, extra_env in cases:
+        args = [str(binary), "serve", "--host", host, "--port", str(unused_port()), *flags]
+        result = subprocess.run(args, cwd=ROOT/"app", env=env | extra_env, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=12)
+        assert result.returncode != 0 and not blank.exists(), (label, result.stdout, result.stderr)
+        print("  PASS shared startup rejection:", label)
+
+
+def browser_shared_shelf(host, port):
+    """Actual Chromium, actual LAN service, with every official remote transport blocked."""
+    chromium = (shutil.which("google-chrome") or shutil.which("chromium")
+                or shutil.which("chromium-browser"))
+    try:
+        from playwright.sync_api import sync_playwright, expect
+    except ImportError:
+        print("SKIP LAN browser: Playwright unavailable (covered on Linux x64 CI)")
+        return
+    if not chromium:
+        print("SKIP LAN browser: system Chromium unavailable (covered on Linux x64 CI)")
+        return
+    origin = f"http://{host}:{port}"
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch(executable_path=chromium, headless=True,
+                                          args=["--no-proxy-server"])
+        try:
+            page = browser.new_page(viewport={"width":390,"height":844}, service_workers="block")
+            remote_attempts = []
+            def network(route):
+                url = route.request.url
+                if not url.startswith(origin + "/") or url.startswith(origin + "/api/public-"):
+                    remote_attempts.append(url)
+                    return route.abort()
+                route.continue_()
+            page.route("**/*", network)
+            page.goto(origin + "/", wait_until="domcontentloaded")
+            grid = page.locator("#grid")
+            expect(page.locator("#shelfName")).to_have_text("公共书架", timeout=20000)
+            expect(grid.get_by_text("双语书", exact=True)).to_be_visible(timeout=20000)
+            expect(grid.get_by_text("Original only", exact=True)).to_be_visible()
+            expect(page.locator("#account")).to_be_hidden()
+            expect(page.locator(".search-semantic")).to_be_hidden()
+            assert not remote_attempts, remote_attempts
+            page.locator('#shelves [data-shelf="local"]').click()
+            expect(page.locator("#shelfName")).to_have_text("私人书架")
+            expect(grid.get_by_text("双语书", exact=True)).to_have_count(0)
+            page.locator('#shelves [data-shelf="catalog"]').click()
+            expect(grid.get_by_text("双语书", exact=True)).to_be_visible()
+            assert not remote_attempts, remote_attempts
+            # Keep the existing advanced source switch, but remote access is explicit.
+            page.locator("#advancedSearch > summary").click()
+            expect(page.locator("#publicSourcePicker")).to_have_value("local-shared")
+            page.locator("#publicSourcePicker").select_option("remote-shared")
+            page.wait_for_url(origin+"/public-read?shared=1",timeout=15000)
+            page.go_back(wait_until="domcontentloaded")
+            expect(grid.get_by_text("双语书", exact=True)).to_be_visible(timeout=20000)
+            page.close()
+        finally:
+            browser.close()
+    print("  PASS Chromium mobile public books survive unavailable official transport, private shelf stays empty")
+
+
 def check_lan_share(root, data, binary, books, key, image):
     """The explicitly mounted shelf is read-only, never the visitor's private shelf."""
+    check_shared_startup(root, binary, books)
     host = lan_interface()
     if not host:
         print("SKIP LAN transport: no bindable RFC1918 IPv4 interface on runner")
@@ -509,7 +593,8 @@ def check_lan_share(root, data, binary, books, key, image):
                            headers, host)
         status, _, payload = call("/api/books")
         shelf = json.loads(payload)
-        assert status == 200 and shelf["personal_local"] is False
+        assert status == 200 and shelf["personal_local"] is False and shelf["shared_library"] is True
+        assert shelf["admin"] is False
         assert shelf["library_downloads"] is False
         assert {b["id"] for b in shelf["books"]} == {key, "b999999999999"}
         assert all(b["public"] is True and b["local"] is False for b in shelf["books"])
@@ -520,6 +605,9 @@ def check_lan_share(root, data, binary, books, key, image):
         assert call("/api/book/b888888888888")[0] == 404
         assert call("/api/book/private-book")[0] == 404
         assert call("/api/offline/book/" + key)[0] == 404
+        status, _, payload = call("/api/search/status")
+        assert status == 200 and json.loads(payload) == {"enabled":False,"ready":False,"indexing":False,"readonly":True}
+        assert call("/api/search?mode=semantic&q=book")[0] == 403
 
         # A caller-supplied proxy or mismatched Host/Origin must not grant
         # access to even metadata, covers or images.
@@ -558,6 +646,13 @@ def check_lan_share(root, data, binary, books, key, image):
             assert call(path, method, obj, headers)[0] == 403, (method, path)
         assert call("/api/login", "POST", {"password": PASSWORD}, headers)[0] == 403
         assert call("/api/ai/chat", "POST", {}, headers)[0] == 403
+        assert call("/api/public-sources/manage")[0] == 403
+        assert call("/api/ai/download/" + "0"*32)[0] == 403
+        browser_shared_shelf(host, port)
+    with server(root, data, binary, host=host, shared=books, shared_env=True) as port:
+        status, _, payload = request(port, "/api/books", host=host)
+        assert status == 200 and {b["id"] for b in json.loads(payload)["books"]} == {key, "b999999999999"}
+        print("  PASS environment-selected shared directory has same public shelf")
     assert snapshot(books) == before, "LAN share unexpectedly modified book files"
     assert snapshot(data) == site_before, "LAN share unexpectedly modified site data"
     print("  PASS LAN shelf/read/search, origin and proxy denials, private isolation, read-only snapshots")
