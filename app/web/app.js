@@ -58,7 +58,7 @@ function message(text){
 const publicRead = location.pathname === '/public-read';
 const fromShared = publicRead && new URLSearchParams(location.search).get('shared')==='1';
 let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
-let remoteError=null,directCatalogFallback=false,remoteLiveOnly=false;
+let remoteError=null,directCatalogFallback=false,remoteLiveOnly=fromShared;
 const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=4').then(m=>m.openBrowserLibrary()).catch(()=>null);
 const readerApi=()=>{
   if(!remoteReader){
@@ -114,11 +114,25 @@ function sharedSourcePicker(local){
 async function browserCopies(){
   return ((await (await browserApi())?.books().catch(()=>[]))||[]).map(b=>({...b,local:true,browser:true}));
 }
+function validShelf(data){return data&&Array.isArray(data.books)&&data.books.every(b=>b&&typeof b.id==='string'&&typeof b.title==='string');}
+async function returnToSharedIfAvailable(){
+  if(!fromShared)return [];
+  try{
+    const state=await serverApi('books');
+    // A valid empty shared shelf is reachable. Preserve it rather than
+    // recursively retrying a failed remote preference.
+    if(validShelf(state)){
+      if(state.shared_library===true&&state.offline!==true)location.replace('/');
+      else if(state.offline===true)return state.books.filter(b=>!b.local).map(b=>({...b,offlineSaved:true}));
+    }
+  }catch{/* The server is also unavailable; keep the private shelf. */}
+  return [];
+}
 async function getState(){
   let serverUnavailable=false;
   try{
     serverState=publicRead?{books:[],personal_local:false}:await serverApi('books');
-    if(!serverState||!Array.isArray(serverState.books)||!serverState.books.every(b=>b&&typeof b.id==='string'&&typeof b.title==='string'))throw Error('书架目录无效');
+    if(!validShelf(serverState))throw Error('书架目录无效');
     serverUnavailable=!publicRead&&serverState.offline===true;
   }catch{serverUnavailable=true;serverState={books:[],personal_local:false,offline:true}}
   // Only live public data qualifies as a fallback. SW responses contain saved
@@ -135,7 +149,8 @@ async function getState(){
       return {...serverState,direct_view:true,books:[...offlineCopies,...state.books.filter(b=>!remoteError||b.local).map(b=>({...b,browser:true}))]};
     }catch(e){remoteError=e;remoteReader=null;sharedSourcePicker(true);return {...serverState,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
   }
-  if(remoteLiveOnly){remoteReader=null;remoteLiveOnly=false;}
+  if(remoteLiveOnly!==fromShared){remoteReader=null;remoteLiveOnly=fromShared;}
+  if(fromShared&&!location.hash.startsWith('#/read/'))remoteReader=null;
   const local=serverState.personal_local===true||(serverState.personal_local===undefined&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)&&(serverState.library_downloads===true||serverState.direct_view===true));
   browserMode=publicRead||!serverState.library_downloads||directCatalogFallback;
   let personal=serverState.books.filter(b=>local?b.local:!b.local&&(b.public||serverState.admin));
@@ -152,10 +167,16 @@ async function getState(){
   }
   try{
     const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
-    const fromBrowser=state.books.map(b=>({...b,browser:true}));
+    let offlineCopies=[];
+    if(fromShared&&remoteError){remoteReader=null;offlineCopies=await returnToSharedIfAvailable();}
+    const fromBrowser=state.books.filter(b=>!fromShared||!remoteError||b.local).map(b=>({...b,browser:true}));
     sharedSourcePicker(false);
-    return {...serverState,direct_view:true,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...fromBrowser]};
-  }catch(e){remoteError=e;sharedSourcePicker(false);return {...serverState,direct_view:true,books:personal};}
+    return {...serverState,direct_view:true,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...offlineCopies,...fromBrowser]};
+  }catch(e){
+    remoteError=e;sharedSourcePicker(false);
+    if(fromShared){remoteReader=null;const offlineCopies=await returnToSharedIfAvailable();return {...serverState,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
+    return {...serverState,direct_view:true,books:personal};
+  }
 }
 window.openDirectCatalogFallback=async()=>{if(directCatalogFallback)return;directCatalogFallback=true;await route();};
 function art(index){
