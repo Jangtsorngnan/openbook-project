@@ -1,6 +1,6 @@
 # Rust 阅读器安装包
 
-主仓 `main` 更新程序后，GitHub Actions 的 **Build OpenBook Reader (Rust)** 会运行 Rust 测试、阅读器 JS 测试，并实际启动打包后的示例书做 HTTP 检查。通过后，可以在该运行的 **Artifacts** 下载适合自己的安装包（需登录 GitHub）。正式版本标签 `v<版本号>` 必须与 Cargo 版本完全一致，并在全部平台通过检查后才会产生 [Release](https://github.com/Jangtsorngnan/openbook-project/releases)。
+优先从 [最新版预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) 或 [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases) 下载对应平台安装包。标签 `v<版本号>` 与 Cargo 版本一致，发布前需通过全部平台构建、测试及安装包校验；当前是预览版（prerelease），真实设备与部署仍待验收。尚未发布的开发构建可在 [GitHub Actions](https://github.com/Jangtsorngnan/openbook-project/actions/workflows/build-reader.yml) 的 **Artifacts** 中下载（需登录，安装包工件保留 30 天）。
 
 | 平台 | 安装包 |
 | --- | --- |

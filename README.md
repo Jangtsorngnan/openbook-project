@@ -2,7 +2,7 @@
 <h1 align="center">OpenBook Project</h1>
 <p align="center">打开一本书，读译文，随时对照原文。不满意译文？我们一起来改。</p>
 <p align="center">
-  <a href="https://github.com/Jangtsorngnan/openbook-project/actions/runs/51672666179"><strong>下载程序</strong></a>
+  <a href="https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16"><strong>下载程序</strong></a>
   · <a href="https://github.com/Jangtsorngnan/openbook-public-library">公版书库</a>
   · <a href="Skill/SKILL.md">Skill</a>
   · <a href="https://github.com/Jangtsorngnan/openbook-project/archive/refs/heads/main.zip">源码</a>
@@ -23,7 +23,7 @@
 
 ## 开始使用
 
-1. **下载程序**：从 [最新版预览构建](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51672666179) 下载对应平台安装包（需登录 GitHub，工件保留 30 天）；Windows 解压后双击「启动.bat」。[安装说明](app/RELEASE.md)
+1. **下载程序**：从 [最新版预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) 下载对应平台安装包；Windows 解压后双击「启动.bat」。[开发构建](https://github.com/Jangtsorngnan/openbook-project/actions/workflows/build-reader.yml) · [安装说明](app/RELEASE.md)
 2. **找书（可选）**：程序内置示例书。打开「公共」找书，获取到私人书架即可离线读；需要自己的书源时，在「私人」导入或添加订阅。搜索旁的「更多」可切换封面与列表。[部署与书库选择](app/README.md)
 3. **制作译本（可选）**：让自己的 Agent 读取本项目 [Skill](Skill/SKILL.md)，即可按统一格式整理、翻译和校订书籍。
 
