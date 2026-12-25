@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import hashlib
 import http.client
 import json
+import ipaddress
 import os
 from pathlib import Path
 import socket
@@ -229,8 +230,8 @@ def direct_cases(key, image_name):
     ]
 
 
-def request(port, path, method="GET", body=None, headers=None):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+def request(port, path, method="GET", body=None, headers=None, host="127.0.0.1"):
+    conn = http.client.HTTPConnection(host, port, timeout=5)
     try:
         conn.request(method, path, body=body, headers=headers or {})
         response = conn.getresponse()
@@ -239,22 +240,25 @@ def request(port, path, method="GET", body=None, headers=None):
         conn.close()
 
 
-def unused_port():
+def unused_port(host="127.0.0.1"):
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
+        sock.bind((host, 0))
         return sock.getsockname()[1]
 
 
 @contextmanager
-def server(root, data, binary, direct=None, site_only_flag=True, workspace=None):
-    port = unused_port()
+def server(root, data, binary, direct=None, site_only_flag=True, workspace=None,
+           host="127.0.0.1", shared=None):
+    port = unused_port(host)
     env = {k: v for k,v in os.environ.items() if not k.startswith("OBL_")}
     env["OBL_DATA"] = str(data)
     env["OBL_WEB_DIR"] = str(ROOT / "app/web")
     if direct:
         env["OBL_BOOKS_DIR"] = str(direct)
-    command = [str(binary), "serve", "--host", "127.0.0.1", "--port", str(port)]
-    if workspace:
+    command = [str(binary), "serve", "--host", host, "--port", str(port)]
+    if shared:
+        command += ["--shared-library-dir", str(shared)]
+    elif workspace:
         command += ["--library-dir", str(workspace)]
     elif not direct and site_only_flag:
         command += ["--site-only"]
@@ -268,7 +272,7 @@ def server(root, data, binary, direct=None, site_only_flag=True, workspace=None)
                     log.seek(0)
                     raise RuntimeError(log.read())
                 try:
-                    if request(port, "/")[0] == 200:
+                    if request(port, "/", host=host)[0] == 200:
                         break
                 except OSError:
                     pass
@@ -295,9 +299,9 @@ def mime_type(headers):
     return "text/javascript" if mime == "application/javascript" else mime
 
 
-def execute(port, cases):
+def execute(port, cases, host="127.0.0.1"):
     for case in cases:
-        status, headers, body = request(port, case.path)
+        status, headers, body = request(port, case.path, host=host)
         assert status == case.status, f"{case.name}: expected {case.status}, got {status} {body[:300]}"
         if case.path == "/offline-worker.js":
             assert headers.get("content-type", "").split(";")[0] == "text/javascript", "service worker must preserve exact media type"
@@ -444,6 +448,121 @@ def check_auth_offline(port):
     print("  PASS offline manifest matches response bytes")
 
 
+def lan_interface():
+    """Choose an actual RFC1918 bind address without external network traffic."""
+    candidates = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            # UDP connect only chooses the local route; no packet is transmitted.
+            sock.connect(("192.0.2.1", 9))
+            candidates.append(sock.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        candidates.extend(result[4][0] for result in socket.getaddrinfo(
+            socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM))
+    except OSError:
+        pass
+    private = tuple(ipaddress.ip_network(net) for net in
+                    ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    for address in candidates:
+        if not any(ipaddress.ip_address(address) in net for net in private):
+            continue
+        try:
+            unused_port(address)
+            return address
+        except OSError:
+            pass
+    return None
+
+
+def check_lan_share(root, data, binary, books, key, image):
+    """The explicitly mounted shelf is read-only, never the visitor's private shelf."""
+    host = lan_interface()
+    if not host:
+        print("SKIP LAN transport: no bindable RFC1918 IPv4 interface on runner")
+        return
+    outside = root / "not-mapped"
+    write_json(outside / "数据/项目.json", {
+        "reader_id": "b888888888888", "title": SECRET,
+    })
+    write_json(outside / "数据/原文/C001.json", [
+        {"id": "a", "kind": "paragraph", "text": SECRET},
+    ])
+    (books / "symlink-outside").symlink_to(outside, target_is_directory=True)
+    before, site_before = snapshot(books), snapshot(data)
+    prefix = "/api/book/" + key
+    denied_paths = [prefix, prefix + "/chapter/C002", prefix + "/cover",
+                    prefix + "/image/" + image]
+    with server(root, data, binary, direct=books, host=host) as port:
+        status, _, body = request(port, "/api/books", host=host)
+        assert status == 200 and json.loads(body)["books"] == [], body
+        for path in denied_paths:
+            assert request(port, path, host=host)[0] == 404, path
+    print("  PASS existing direct mode does not expose private books through LAN")
+
+    with server(root, data, binary, host=host, shared=books) as port:
+        execute(port, direct_cases(key, image), host=host)
+        def call(path, method="GET", payload=None, headers=None):
+            return request(port, path, method,
+                           json.dumps(payload) if payload is not None else None,
+                           headers, host)
+        status, _, payload = call("/api/books")
+        shelf = json.loads(payload)
+        assert status == 200 and shelf["personal_local"] is False
+        assert shelf["library_downloads"] is False
+        assert {b["id"] for b in shelf["books"]} == {key, "b999999999999"}
+        assert all(b["public"] is True and b["local"] is False for b in shelf["books"])
+        assert SECRET.encode() not in payload
+        search = "/api/search?mode=exact&field=title&q=" + quote("双语书")
+        status, _, payload = call(search)
+        assert status == 200 and key in payload.decode(), payload
+        assert call("/api/book/b888888888888")[0] == 404
+        assert call("/api/book/private-book")[0] == 404
+        assert call("/api/offline/book/" + key)[0] == 404
+
+        # A caller-supplied proxy or mismatched Host/Origin must not grant
+        # access to even metadata, covers or images.
+        for blocked in [
+            {"Host": "localhost:" + str(port)},
+            {"Host": host + ":" + str(port + 1)},
+            {"Host": "openbook.invalid:" + str(port)},
+            {"Forwarded": "for=127.0.0.1"},
+            {"X-Forwarded-For": "127.0.0.1"},
+            {"X-Forwarded-Host": host},
+            {"X-Forwarded-Proto": "https"},
+            {"X-Forwarded-Port": str(port)},
+            {"X-Real-IP": "127.0.0.1"},
+            {"Sec-Fetch-Site": "cross-site"},
+            {"Sec-Fetch-Site": "same-site"},
+            {"Origin": "http://other.invalid"},
+        ]:
+            status, _, payload = call("/api/books", headers=blocked)
+            assert status == 404 and SECRET.encode() not in payload, (blocked, status, payload)
+            for path in denied_paths:
+                assert call(path, headers=blocked)[0] == 404, (blocked, path)
+            status, _, payload = call(search, headers=blocked)
+            assert status == 404 and SECRET.encode() not in payload, (blocked, status, payload)
+        same_origin = {"Origin": f"http://{host}:{port}", "Sec-Fetch-Site": "same-origin"}
+        assert call(prefix, headers=same_origin)[0] == 200
+        writes = [
+            ("PUT", prefix, {"public":False}),
+            ("PATCH", prefix + "/chapter/C002", {"id":"d", "previous":"", "text":"MUTATE"}),
+            ("PATCH", prefix + "/chapter/C002/contributions", {
+                "edition":"V2", "selected":[{"id":"d", "previous":"", "text":"MUTATE"}]}),
+            ("PATCH", prefix + "/chapter/C002/contributions/undo", {
+                "edition":"V2", "transaction":"1"*32}),
+        ]
+        headers = {"Content-Type":"application/json", "X-OBL":"1", **same_origin}
+        for method, path, obj in writes:
+            assert call(path, method, obj, headers)[0] == 403, (method, path)
+        assert call("/api/login", "POST", {"password": PASSWORD}, headers)[0] == 403
+        assert call("/api/ai/chat", "POST", {}, headers)[0] == 403
+    assert snapshot(books) == before, "LAN share unexpectedly modified book files"
+    assert snapshot(data) == site_before, "LAN share unexpectedly modified site data"
+    print("  PASS LAN shelf/read/search, origin and proxy denials, private isolation, read-only snapshots")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rust-bin", type=Path, required=True)
@@ -478,6 +597,8 @@ def main():
                 if args.auth_offline and not direct:
                     check_auth_offline(port)
                 rust_security(port, data, direct, args.read_only)
+        if args.direct:
+            check_lan_share(root, dataset, binary, book_root, key, image_name)
     print("Contract checks completed.")
 
 
