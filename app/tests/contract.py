@@ -535,24 +535,36 @@ def browser_shared_shelf(host, port):
             page.goto(origin + "/", wait_until="domcontentloaded")
             grid = page.locator("#grid")
             expect(page.locator("#shelfName")).to_have_text("公共书架", timeout=20000)
-            expect(grid.get_by_text("双语书", exact=True)).to_be_visible(timeout=20000)
-            expect(grid.get_by_text("Original only", exact=True)).to_be_visible()
+            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_be_visible(timeout=20000)
+            expect(grid.get_by_role("heading", name="Original only", exact=True)).to_have_count(1)
+            expect(grid.get_by_role("heading", name="Original only", exact=True)).to_be_visible()
+            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_have_count(1)
+            expect(grid.locator(".card")).to_have_count(2)
             expect(page.locator("#account")).to_be_hidden()
             expect(page.locator(".search-semantic")).to_be_hidden()
             assert not remote_attempts, remote_attempts
             page.locator('#shelves [data-shelf="local"]').click()
             expect(page.locator("#shelfName")).to_have_text("私人书架")
-            expect(grid.get_by_text("双语书", exact=True)).to_have_count(0)
+            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_have_count(0)
             page.locator('#shelves [data-shelf="catalog"]').click()
-            expect(grid.get_by_text("双语书", exact=True)).to_be_visible()
+            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_be_visible()
             assert not remote_attempts, remote_attempts
             # Keep the existing advanced source switch, but remote access is explicit.
             page.locator("#advancedSearch > summary").click()
             expect(page.locator("#publicSourcePicker")).to_have_value("local-shared")
             page.locator("#publicSourcePicker").select_option("remote-shared")
             page.wait_for_url(origin+"/public-read?shared=1",timeout=15000)
-            page.go_back(wait_until="domcontentloaded")
-            expect(grid.get_by_text("双语书", exact=True)).to_be_visible(timeout=20000)
+            # Use the actual return option, not browser history. The remote
+            # catalog may be unavailable, but the route still offers local return.
+            page.locator('#shelves [data-shelf="catalog"]').click(timeout=20000)
+            advanced = page.locator("#advancedSearch")
+            if not advanced.evaluate("(node) => node.open"):
+                advanced.locator("summary").first.click()
+            selector = page.locator("#publicSourcePicker")
+            expect(selector.locator('option[value="local-shared"]')).to_have_count(1)
+            selector.select_option("local-shared")
+            page.wait_for_url(origin+"/",timeout=15000)
+            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_be_visible(timeout=20000)
             page.close()
         finally:
             browser.close()
