@@ -58,10 +58,17 @@ function message(text){
 const publicRead = location.pathname === '/public-read';
 const fromShared = publicRead && new URLSearchParams(location.search).get('shared')==='1';
 let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
-let remoteError=null,directCatalogFallback=false;
+let remoteError=null,directCatalogFallback=false,remoteLiveOnly=false;
 const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=3').then(m=>m.openBrowserLibrary()).catch(()=>null);
-const readerApi=()=>remoteReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=7')).openPublicShelf(local)).catch(e=>{remoteReader=null;throw e});
-const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=7')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
+const readerApi=()=>{
+  if(!remoteReader){
+    const liveOnly=remoteLiveOnly;
+    const pending=browserApi().then(async local=>(await import('/web/public-source-reader.js?v=8')).openPublicShelf(local,{liveOnly})).catch(e=>{if(remoteReader===pending)remoteReader=null;throw e});
+    remoteReader=pending;
+  }
+  return remoteReader;
+};
+const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=8')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
 const readerFor=id=>library.some(b=>b.id===id&&b.browser&&b.local)?localReaderApi():readerApi();
 const previewObserver=new IntersectionObserver(entries=>{
   for(const {target:img,isIntersecting} of entries){
@@ -75,10 +82,14 @@ const previewObserver=new IntersectionObserver(entries=>{
   }
 });
 async function serverApi(path,method='GET',data){
-  const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store'});
-  const result=await resp.json().catch(()=>({}));
-  if(!resp.ok)throw Error(typeof result.detail==='string'?result.detail:'请求失败，请刷新重试');
-  return result;
+  const controller=path==='books'&&method==='GET'?new AbortController():null;
+  const timeout=controller&&setTimeout(()=>controller.abort(),8000);
+  try{
+    const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store',signal:controller?.signal});
+    const result=await resp.json().catch(()=>({}));
+    if(!resp.ok)throw Error(typeof result.detail==='string'?result.detail:'请求失败，请刷新重试');
+    return result;
+  }finally{if(timeout)clearTimeout(timeout);}
 }
 async function api(path,method='GET',data){
   if(method==='GET'&&path.startsWith('book/')){
@@ -100,22 +111,39 @@ function sharedSourcePicker(local){
     select.onchange=event=>{if(select.value==='local-shared')location.assign('/');else previous?.call(select,event)};
   }
 }
+async function browserCopies(){
+  return ((await (await browserApi())?.books().catch(()=>[]))||[]).map(b=>({...b,local:true,browser:true}));
+}
 async function getState(){
-  try{serverState=publicRead?{books:[],personal_local:false}:await serverApi('books')}
-  catch{serverState={books:[],personal_local:false,offline:true}}
+  let serverUnavailable=false;
+  try{
+    serverState=publicRead?{books:[],personal_local:false}:await serverApi('books');
+    if(!serverState||!Array.isArray(serverState.books)||!serverState.books.every(b=>b&&typeof b.id==='string'&&typeof b.title==='string'))throw Error('书架目录无效');
+    serverUnavailable=!publicRead&&serverState.offline===true;
+  }catch{serverUnavailable=true;serverState={books:[],personal_local:false,offline:true}}
+  // Only live public data qualifies as a fallback. SW responses contain saved
+  // snapshots, not a reachable public source, and remain visible in private.
+  if(serverUnavailable){
+    const offlineCopies=serverState.books.filter(b=>!b.local).map(b=>({...b,offlineSaved:true}));
+    if(!remoteLiveOnly||!location.hash.startsWith('#/read/'))remoteReader=null;
+    remoteLiveOnly=true;
+    browserMode=true;serverState={...serverState,admin:false,offline:true,library_downloads:false,personal_local:false};
+    try{
+      const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
+      if(remoteError)remoteReader=null;
+      return {...serverState,direct_view:true,books:[...offlineCopies,...state.books.filter(b=>!remoteError||b.local).map(b=>({...b,browser:true}))]};
+    }catch(e){remoteError=e;remoteReader=null;return {...serverState,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
+  }
+  if(remoteLiveOnly){remoteReader=null;remoteLiveOnly=false;}
   const local=serverState.personal_local===true||(serverState.personal_local===undefined&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)&&(serverState.library_downloads===true||serverState.direct_view===true));
   browserMode=publicRead||!serverState.library_downloads||directCatalogFallback;
   let personal=serverState.books.filter(b=>local?b.local:!b.local&&(b.public||serverState.admin));
-  // Direct local mode is private. Previously saved public service worker snapshots
-  // are personal only when the worker reports an offline response.
-  if(serverState.offline)personal=serverState.books.filter(b=>!b.local);
   const siteBooks=serverState.books.filter(b=>!b.local&&(b.public||serverState.admin));
   // An explicitly mounted LAN site has its own public shelf. Keep the
   // visitor's browser library private and do not fetch the official catalog.
   if(serverState.shared_library===true){
     browserMode=true;remoteError=null;sharedSourcePicker(true);
-    const localBooks=await (await browserApi())?.books().catch(()=>[])||[];
-    return {...serverState,books:[...siteBooks.filter(b=>b.public===true),...localBooks.map(b=>({...b,browser:true}))]};
+    return {...serverState,books:[...siteBooks.filter(b=>b.public===true),...await browserCopies()]};
   }
   if(!browserMode){
     const localBooks=await (await browserApi())?.books().catch(()=>[])||[];
@@ -285,7 +313,7 @@ function privateShelf(){
   // book can be saved, starred and downloaded, but only earns one card.
   const books=new Map();
   for(const book of library){
-    if(book.local||savedBooks.has(book.id)||isFavorite(book.id)){if(!books.has(book.id)||book.local)books.set(book.id,book);}
+    if(book.local||book.offlineSaved||savedBooks.has(book.id)||isFavorite(book.id)){if(!books.has(book.id)||book.local)books.set(book.id,book);}
   }
   {
     for(const b of Object.values(favorites)){
@@ -313,7 +341,7 @@ function drawShelf(){
     if(!library.some(b=>!b.local)){return;}
     $('#grid').hidden=false;
   }else window.hideLibraryCatalog();
-  const available=shelf==='local'?personal:library.filter(book=>!book.local);
+  const available=shelf==='local'?personal:library.filter(book=>!book.local&&!book.offlineSaved);
   const language=catalogView?($('#advancedSearch').open?$('#searchLanguage').value:''):syncLanguageFilter(available);
   const books=available.filter(book=>BookLanguages.matches(book,language));
   const query=normalizeTerm($('#search').value),grid=$('#grid');
@@ -394,7 +422,7 @@ async function route(){
     directView=state.direct_view===true;
     libraryDownloadEnabled=state.library_downloads===true;
     if(!shelfInitialized){
-      shelf=browserMode&&remoteError&&!library.some(b=>!b.local)?'local':'catalog';
+      shelf='catalog';
       shelfInitialized=true;
     }
     $('#account').hidden=shelfOffline||publicRead||serverState.shared_library===true;
@@ -419,8 +447,9 @@ async function route(){
       $('#shelf').hidden=false;document.title='OpenBook Project';searchShelf();notifyAiState();scrollTo(0,0);return;
     }
     window.hideLibraryCatalog?.();
-    if(shelf!=='local'||(!active.local&&!isFavorite(id)&&!savedBooks.has(id)))shelf=active.local?'local':'catalog';
-    directView=!!(active.browser||serverState.direct_view);
+    if(active.offlineSaved)shelf='local';
+    else if(shelf!=='local'||(!active.local&&!isFavorite(id)&&!savedBooks.has(id)))shelf=active.local?'local':'catalog';
+    directView=!active.offlineSaved&&!!(active.browser||serverState.direct_view);
     const next=await api('book/'+id+((active.local||directView)?'?edition='+encodeURIComponent(editionOf(active)):''));
     if(current!==ticket)return;
     if(!next.toc.some(c=>c.id===cid)){redirecting=true;location.replace(url(id,next.start));return}
