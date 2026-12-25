@@ -1,6 +1,6 @@
 [package]
 name = "openbook-server"
-version = "0.2.1-dev.16"
+version = "0.2.1-dev.17"
 edition = "2024"
 description = "Rust backend for OpenBook Project"
 

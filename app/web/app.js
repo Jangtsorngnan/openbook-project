@@ -56,6 +56,7 @@ function message(text){
 // Only this explicit route reads registered external sources. The normal
 // authenticated reader keeps its original API and CSP.
 const publicRead = location.pathname === '/public-read';
+const fromShared = publicRead && new URLSearchParams(location.search).get('shared')==='1';
 let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
 let remoteError=null,directCatalogFallback=false;
 const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=3').then(m=>m.openBrowserLibrary()).catch(()=>null);
@@ -87,6 +88,18 @@ async function api(path,method='GET',data){
   if(publicRead&&method!=='GET')throw Error('公开书库只读');
   return serverApi(path,method,data);
 }
+function sharedSourcePicker(local){
+  const select=$('#publicSourcePicker');
+  if(local){
+    select.replaceChildren(new Option('本地共享书库','local-shared'),new Option('远程书库与订阅','remote-shared'));
+    select.onchange=()=>{if(select.value==='remote-shared')location.assign('/public-read?shared=1')};
+  }else if(fromShared&&!Array.from(select.options).some(o=>o.value==='local-shared')){
+    if(!select.options.length)select.append(new Option('远程书库',''));
+    const previous=select.onchange;
+    select.append(new Option('本地共享书库','local-shared'));
+    select.onchange=event=>{if(select.value==='local-shared')location.assign('/');else previous?.call(select,event)};
+  }
+}
 async function getState(){
   try{serverState=publicRead?{books:[],personal_local:false}:await serverApi('books')}
   catch{serverState={books:[],personal_local:false,offline:true}}
@@ -97,6 +110,13 @@ async function getState(){
   // are personal only when the worker reports an offline response.
   if(serverState.offline)personal=serverState.books.filter(b=>!b.local);
   const siteBooks=serverState.books.filter(b=>!b.local&&(b.public||serverState.admin));
+  // An explicitly mounted LAN site has its own public shelf. Keep the
+  // visitor's browser library private and do not fetch the official catalog.
+  if(serverState.shared_library===true){
+    browserMode=true;remoteError=null;sharedSourcePicker(true);
+    const localBooks=await (await browserApi())?.books().catch(()=>[])||[];
+    return {...serverState,books:[...siteBooks.filter(b=>b.public===true),...localBooks.map(b=>({...b,browser:true}))]};
+  }
   if(!browserMode){
     const localBooks=await (await browserApi())?.books().catch(()=>[])||[];
     return {...serverState,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...localBooks.map(b=>({...b,browser:true}))]};
@@ -104,8 +124,9 @@ async function getState(){
   try{
     const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
     const fromBrowser=state.books.map(b=>({...b,browser:true}));
+    sharedSourcePicker(false);
     return {...serverState,direct_view:true,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...fromBrowser]};
-  }catch(e){remoteError=e;return {...serverState,direct_view:true,books:personal};}
+  }catch(e){remoteError=e;sharedSourcePicker(false);return {...serverState,direct_view:true,books:personal};}
 }
 window.openDirectCatalogFallback=async()=>{if(directCatalogFallback)return;directCatalogFallback=true;await route();};
 function art(index){
@@ -175,7 +196,7 @@ function searchShelf(){
   semanticIds=[];
   drawShelf();
   const query=$('#search').value.trim();
-  if(publicRead||!serverState.books?.some(b=>!b.local)||!query||query.length>500||shelf!=='catalog'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
+  if(publicRead||serverState.shared_library===true||!serverState.books?.some(b=>!b.local)||!query||query.length>500||shelf!=='catalog'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
   searchTimer=setTimeout(async()=>{
     try{
       const status=await api('search/status');
@@ -283,7 +304,7 @@ function drawShelf(){
   $('#sourcesButton').hidden=shelf!=='local';
   $('#sourceBrowse').hidden=!catalogView;
   $('#publicSourcePicker').hidden=shelf!=='catalog'||!browserMode||$('#publicSourcePicker').options.length<2;
-  $('.search-semantic').hidden=publicRead||!serverState.books?.some(b=>!b.local)||shelf!=='catalog'||shelfOffline;
+  $('.search-semantic').hidden=publicRead||serverState.shared_library===true||!serverState.books?.some(b=>!b.local)||shelf!=='catalog'||shelfOffline;
   $('#grid').hidden=catalogView;$('#publicCatalog').hidden=!catalogView;
   previewObserver.disconnect();
   if(catalogView){
@@ -376,7 +397,7 @@ async function route(){
       shelf=browserMode&&remoteError&&!library.some(b=>!b.local)?'local':'catalog';
       shelfInitialized=true;
     }
-    $('#account').hidden=shelfOffline||publicRead;
+    $('#account').hidden=shelfOffline||publicRead||serverState.shared_library===true;
     if(publicRead){$('#semanticSearch').disabled=true;$('#semanticSearch').closest('label').hidden=true;}
     if(!publicRead&&OpenBookOffline.available&&(!serverState.direct_view||navigator.serviceWorker.controller)){
       // A changed deployment must not offer a previous site’s cached shelf as direct books.
