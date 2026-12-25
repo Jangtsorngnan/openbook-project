@@ -6,7 +6,7 @@ const hash=x=>createHash('sha256').update(x).digest('hex'), encode=JSON.stringif
 const ROOT='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/sources.json';
 const BUILTIN='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json';
 function fixture(books,{blocks,catalogFields={},canonical=false}={}){
-  const routes=new Map(),calls=[],sources=[],cache=new Map();
+  const routes=new Map(),calls=[],timers=[],sources=[],cache=new Map();
   for(const [i,title] of books.entries()){
     const raw='https://source'+i+'.example/目录/catalog.json',url=canonical?new URL(raw).href:raw,id=hash(url);sources.push({id,url,name:title,kind:'community'});
     const content={'数据/原文/C001.json':blocks??[{id:'B1',kind:'paragraph',text:'hello'}],'数据/V1/C001.json':{B1:title},'数据/V2/C001.json':{B1:''},'数据/JA/C001.json':{B1:'こんにちは'},'数据/参考/版本继承/V2.json':{},'数据/项目.json':{edition_languages:{V1:'zh',V2:'zh',JA:'ja'}}};
@@ -17,11 +17,11 @@ function fixture(books,{blocks,catalogFields={},canonical=false}={}){
     routes.set(url,encode({schema:1,books:[{id:'same',title,path:'书',edition:'V1',edition_languages:{V1:'zh',V2:'zh',JA:'ja'},...catalogFields,bytes,locator:{kind:'repo-relative',manifest:'书/manifest.json',sha256:hash(manifest)}}]}));
   }
   routes.set('/api/public-sources',encode(sources));
-  return {sources,routes,calls,cache,open(i=0,local=null,options={}){
+  return {sources,routes,calls,timers,cache,open(i=0,local=null,options={}){
     function node(tag){return {tag,children:[],replaceChildren(){this.children=[]},append(...children){this.children.push(...children)}}}
     const pick=node('select'),loc={search:i==null?'':'?source='+sources[i].id,origin:'https://reader.example'};
     this.lastPicker=pick;
-    const context={URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,setTimeout,clearTimeout,crypto:options.forceSoftware?{}:webcrypto,BookLanguages:{code:x=>x||''},location:loc,
+    const context={URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,setTimeout:(fn,ms)=>{timers.push(ms);return setTimeout(fn,ms);},clearTimeout,crypto:options.forceSoftware?{}:webcrypto,BookLanguages:{code:x=>x||''},location:loc,
       document:{querySelector:()=>pick,createElement:node},local,options,
       localStorage:{getItem:k=>cache.get(k)??null,setItem:(k,v)=>cache.set(k,v),get length(){return cache.size},key:i=>[...cache.keys()][i]},
       fetch:async (u,opts)=>{calls.push(u);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');
@@ -307,4 +307,21 @@ test('no WebCrypto still validates identity, manifest and chapter hashes in the 
   assert.ok(key);f.routes.set(key,'{}');
   const b=await f.open(0,null,{forceSoftware:true});
   await assert.rejects(()=>b.request('book/'+id+'/chapter/C001?edition=V1'),/校验/);
+});
+
+test('automatic live catalog probes are bounded to eight seconds, ordinary files keep their normal timeout',async()=>{
+  const f=fixture(['Mirror'],{canonical:true});
+  f.sources[0].kind='official';
+  f.routes.set('/api/public-sources',site(f.sources));
+  const live=await f.open(null,null,{liveOnly:true});
+  assert.equal(live.source.url,f.sources[0].url);
+  assert.equal(f.timers[0],10000);  // registry trust policy unchanged
+  assert.equal(f.timers.length,3);  // registry + canonical + approved fallback
+  assert.ok(f.timers.slice(1).every(ms=>ms>0&&ms<=8000));
+  const id=(await live.request('books')).books[0].id;
+  await live.request('book/'+id+'/chapter/C001?edition=V1');
+  assert.ok(f.timers.slice(3).length>0&&f.timers.slice(3).every(ms=>ms===30000));
+  f.timers.length=0;
+  await f.open(0);
+  assert.deepEqual(f.timers,[10000,30000]); // established explicit/manual behavior
 });

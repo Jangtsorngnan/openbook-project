@@ -120,7 +120,14 @@ const registryCacheKey='obl.publicRegistry.v1',registryLimit=64*1024,registryMax
 async function defaultSource(){
   return {id:await sha(enc.encode(officialUrl)),name:'公版书库',url:officialUrl,kind:'official'};
 }
-async function sourceRead(source,path,limit,expected,validateBytes){
+async function sourceRead(source,path,limit,expected,validateBytes,{deadline}={}){
+  // Bound only live catalog probes; book files retain their normal timeout.
+  const requestOptions=()=>{
+    if(deadline===undefined)return {};
+    const remaining=deadline-Date.now();
+    valid(remaining>0,'公共书库回退已超时，请重试');
+    return {timeout:Math.min(8000,remaining)};
+  };
   // A stale registration is useful for browsing its previously validated
   // catalog, not for initiating new remote traffic from an unverified source.
   valid(!source.stale||source.url===officialUrl,'登记目录离线，仅显示已缓存书目和已下载副本；重新联网或主动私人订阅后再获取');
@@ -128,16 +135,16 @@ async function sourceRead(source,path,limit,expected,validateBytes){
   if(source.kind==='official'&&source.url===officialUrl&&source.transport_url){
     const proxy=new URL(source.transport_url,location.origin);
     if(proxy.origin===location.origin&&proxy.pathname==='/api/public-library/catalog.json'){
-      try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected);validateBytes?.(bytes);return bytes}
+      try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected,requestOptions());validateBytes?.(bytes);return bytes}
       catch{/* A failed optional transport must never change canonical source identity. */}
     }
   }
-  const bytes=await read(direct,limit,expected);validateBytes?.(bytes);return bytes;
+  const bytes=await read(direct,limit,expected,requestOptions());validateBytes?.(bytes);return bytes;
 }
-async function catalog(source,{liveOnly=false}={}){
+async function catalog(source,{liveOnly=false,deadline}={}){
   const key='obl.catalog.v1.'+source.id;
   try {
-    const bytes=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>entries(json(bytes))),data=json(bytes);
+    const bytes=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>entries(json(bytes)),{deadline:liveOnly?deadline:undefined}),data=json(bytes);
     const list=entries(data);
     try{localStorage.setItem(key,JSON.stringify(data))}catch{}
     return list;
@@ -342,9 +349,13 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false}={})
     // Automatic default fallback only considers verified active official sources.
     // Every independently registered source keeps its own book identity.
     const candidates=liveOnly&&!chosen?[source,...sources.filter(s=>s.id!==source.id&&s.autoFallback===true)]:[source];
+    // Catalog probes share a finite budget after registry resolution. A slow
+    // proxy, GitHub and an approved backup each get at most eight seconds.
+    const deadline=liveOnly?Date.now()+24000:undefined;
     for(const candidate of candidates){
       if(liveOnly&&candidate.stale)continue;
-      try{books=await catalog(candidate,{liveOnly});source=candidate;error=null;break;}
+      if(deadline!==undefined&&Date.now()>=deadline)break;
+      try{books=await catalog(candidate,{liveOnly,deadline});source=candidate;error=null;break;}
       catch(e){error=e;}
     }
     if(liveOnly&&source.stale&&!error)error=Error('公共目录暂不可用');
