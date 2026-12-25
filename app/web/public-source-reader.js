@@ -6,7 +6,7 @@ const valid=(condition,message='公开书库数据格式无效')=>{if(!condition
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const size=(v,max)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
 const enc=new TextEncoder(), utf8=new TextDecoder('utf-8',{fatal:true});
-const sha=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
+import {sha256 as sha} from './sha256.js?v=1';
 const safePart=p=>typeof p==='string'&&p.length>0&&enc.encode(p).length<=180&&!p.startsWith('.')&&!/[. ]$/.test(p)&&!/[\u0000-\u001f\u007f<>:"\\|?*%#/]/.test(p);
 const safePath=p=>typeof p==='string'&&enc.encode(p).length<=600&&p.split('/').length<=12&&p.split('/').every(safePart);
 const here=(base,path)=>{valid(safePath(path));return new URL(path.split('/').map(encodeURIComponent).join('/'),base).href};
@@ -120,7 +120,14 @@ const registryCacheKey='obl.publicRegistry.v1',registryLimit=64*1024,registryMax
 async function defaultSource(){
   return {id:await sha(enc.encode(officialUrl)),name:'公版书库',url:officialUrl,kind:'official'};
 }
-async function sourceRead(source,path,limit,expected,validateBytes){
+async function sourceRead(source,path,limit,expected,validateBytes,{deadline}={}){
+  // Bound only live catalog probes; book files retain their normal timeout.
+  const requestOptions=()=>{
+    if(deadline===undefined)return {};
+    const remaining=deadline-Date.now();
+    valid(remaining>0,'公共书库回退已超时，请重试');
+    return {timeout:Math.min(8000,remaining)};
+  };
   // A stale registration is useful for browsing its previously validated
   // catalog, not for initiating new remote traffic from an unverified source.
   valid(!source.stale||source.url===officialUrl,'登记目录离线，仅显示已缓存书目和已下载副本；重新联网或主动私人订阅后再获取');
@@ -128,20 +135,21 @@ async function sourceRead(source,path,limit,expected,validateBytes){
   if(source.kind==='official'&&source.url===officialUrl&&source.transport_url){
     const proxy=new URL(source.transport_url,location.origin);
     if(proxy.origin===location.origin&&proxy.pathname==='/api/public-library/catalog.json'){
-      try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected);validateBytes?.(bytes);return bytes}
+      try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected,requestOptions());validateBytes?.(bytes);return bytes}
       catch{/* A failed optional transport must never change canonical source identity. */}
     }
   }
-  const bytes=await read(direct,limit,expected);validateBytes?.(bytes);return bytes;
+  const bytes=await read(direct,limit,expected,requestOptions());validateBytes?.(bytes);return bytes;
 }
-async function catalog(source){
+async function catalog(source,{liveOnly=false,deadline}={}){
   const key='obl.catalog.v1.'+source.id;
   try {
-    const bytes=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>entries(json(bytes))),data=json(bytes);
+    const bytes=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>entries(json(bytes)),{deadline:liveOnly?deadline:undefined}),data=json(bytes);
     const list=entries(data);
     try{localStorage.setItem(key,JSON.stringify(data))}catch{}
     return list;
   }catch(error){
+    if(liveOnly)throw error;
     try{return entries(JSON.parse(localStorage.getItem(key)))}catch{throw error}
   }
 }
@@ -250,11 +258,14 @@ async function sourceRegistry(local){
     // Even when a stale optional index is used, the builtin is always usable.
     Object.assign(found,fallback,{stale:false});
   }else results.unshift(fallback);
+  // Only live entries approved in the public registry can be automatic backups.
+  // A private subscription is never promoted, even if its data claims official.
+  results=results.map(s=>({...s,autoFallback:s.kind==='official'&&!s.stale}));
   if(local)for(const s of await local.subscriptions()){
     if(!validSource(s)||s.id!==await sha(enc.encode(s.url)))continue;
     const index=results.findIndex(x=>x.id===s.id);
-    if(index<0)results.push(s);
-    else if(results[index].stale&&s.kind==='custom')results[index]=s;
+    if(index<0)results.push({...s,autoFallback:false});
+    else if(results[index].stale&&s.kind==='custom')results[index]={...s,autoFallback:false};
   }
   return results;
 }
@@ -311,7 +322,7 @@ async function migrateIdentities(aliases){
 export async function migrateCatalogIdentity(sourceId,books){
   return migrateIdentities(new Map(books.filter(b=>b.book_id&&b.id).map(b=>['p'+sourceId+'-'+b.book_id,b.id])));
 }
-export async function openPublicShelf(local,{onlyLocal=false}={}){
+export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false}={}){
   const sources=onlyLocal?[]:await sourceRegistry(local);
   const params=new URLSearchParams(location.search), chosen=params.get('source'), select=document.querySelector('#publicSourcePicker');
   if(!onlyLocal)select.replaceChildren();let source,sourceCount=0;
@@ -335,9 +346,21 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
   const details=new Map();let error=null,books=[];
   if(!source)error=Error('来源已撤回，请选择其他来源');
   else {
+    // Automatic default fallback only considers verified active official sources.
+    // Every independently registered source keeps its own book identity.
+    const candidates=liveOnly&&!chosen?[source,...sources.filter(s=>s.id!==source.id&&s.autoFallback===true)]:[source];
+    // Catalog probes share a finite budget after registry resolution. A slow
+    // proxy, GitHub and an approved backup each get at most eight seconds.
+    const deadline=liveOnly?Date.now()+24000:undefined;
+    for(const candidate of candidates){
+      if(liveOnly&&candidate.stale)continue;
+      if(deadline!==undefined&&Date.now()>=deadline)break;
+      try{books=await catalog(candidate,{liveOnly,deadline});source=candidate;error=null;break;}
+      catch(e){error=e;}
+    }
+    if(liveOnly&&source.stale&&!error)error=Error('公共目录暂不可用');
     select.value=source.id;
     select.title=(typeof source.description==='string'?source.description.slice(0,160):'')+(source.stale?' · 登记缓存 '+(source.cacheAt===null?'时间未知':new Date(source.cacheAt).toLocaleDateString()):'');
-    try{books=await catalog(source)}catch(e){error=e;}
   }
   const aliases=new Map();
   const summaries=await Promise.all(books.map(async(b,i)=>{
