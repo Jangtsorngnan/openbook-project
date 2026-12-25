@@ -442,6 +442,14 @@ pub async fn post_logout(State(state): State<Arc<AppState>>, headers: HeaderMap)
 
 // ---------- Books & Reader Routes ----------
 
+// A readable empty directory is a valid public catalog, but an unavailable
+// shared root must be distinguishable from it so clients can try another source.
+fn check_shared_library_root(root: &Path) -> Result<(), ApiError> {
+    fs::read_dir(root)
+        .map(|_| ())
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "共享书库目录暂不可用"))
+}
+
 pub async fn get_books(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -452,6 +460,9 @@ pub async fn get_books(
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
         let _downloads = st.library.as_ref().and_then(|library| library.files.read().ok());
+        if st.shared_library_addr.is_some() && direct_access_allowed(&st, peer, &headers) {
+            check_shared_library_root(&st.books_dir)?;
+        }
         let (admin, items) = collect_visible_books(&st, peer, &headers, false);
         let source_names = if personal {
             st.library.as_ref().map(|library| library.copy_sources()).unwrap_or_default()
@@ -465,10 +476,10 @@ pub async fn get_books(
             }
             book
         }).collect();
-        (admin, books)
+        Ok::<_, ApiError>((admin, books))
     }).await;
     match res {
-        Ok((admin, books)) => {
+        Ok(Ok((admin, books))) => {
             (
                 StatusCode::OK,
                 Json(json!({
@@ -482,6 +493,7 @@ pub async fn get_books(
             )
                 .into_response()
         }
+        Ok(Err(error)) => api_error_response(error),
         Err(_) => api_error_response(ApiError::internal("读取书架失败")),
     }
 }
@@ -1299,6 +1311,26 @@ mod shared_library_access_tests {
         h.insert(header::HOST, HeaderValue::from_static(host));
         h
     }
+    #[test]
+    fn shared_library_root_distinguishes_empty_from_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let empty = root.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(check_shared_library_root(&empty).is_ok());
+        let file = root.path().join("not-a-directory");
+        fs::write(&file, b"test").unwrap();
+        let missing = root.path().join("missing");
+        for path in [&file, &missing] {
+            match check_shared_library_root(path) {
+                Err(error) => {
+                    assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+                    assert_eq!(error.detail, "共享书库目录暂不可用");
+                }
+                Ok(_) => panic!("unavailable shared root returned healthy"),
+            }
+        }
+    }
+
     #[test]
     fn shared_library_is_direct_same_origin_same_subnet_only() {
         let listener = addr("192.168.10.1:8787");
