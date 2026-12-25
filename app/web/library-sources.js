@@ -84,7 +84,7 @@
         if((await store?.directoryStatus())?.configured){
           const descriptor=sources.find(item=>item.id===source);
           if(!descriptor)throw Error('请先刷新书库来源');
-          const {saveCatalogBookToFolder}=await import('/web/public-source-reader.js?v=8');
+          const {saveCatalogBookToFolder}=await import('/web/public-source-reader.js?v=9');
           await saveCatalogBookToFolder(store,descriptor,book);
           localReader=null;
         }else await api(path,'POST',{revision:book.revision});
@@ -139,7 +139,7 @@
       return;
     }
     if(current!==generation||!visible)return;
-    await import('/web/public-source-reader.js?v=8').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
+    await import('/web/public-source-reader.js?v=9').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
     syncLanguageFilter([],data.languages||[]);
     results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));

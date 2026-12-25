@@ -58,14 +58,19 @@ systemctl --user daemon-reload
 systemctl --user enable --now openbook.service
 ~~~
 
-模板默认回环监听。需要让局域网用户访问时，用 `systemctl --user edit openbook.service` 创建本地覆盖，将 `OPENBOOK_HOST` 设置为设备实际局域网 IP（不要提交个人网络配置）：
+模板默认回环监听；旧 `OBL_BOOKS_DIR` 直读模式只允许设备自身访问。需要让局域网内的其他设备读取指定书库时，使用下述独立共享模式。直读书库和站内可编辑副本仍是独立模式。
 
-~~~ini
-[Service]
-Environment=OPENBOOK_HOST=192.168.x.x
+## 局域网设备共享书库
+
+自托管设备可以直接把选定的本地书库作为该站公共书架，手机和其他局域网设备打开站点即可读，不必上传 Git、创建副本或逐本上架。默认自动优先本站，本站失效转 GitHub 或已配置的 Gitee 公共源，Git 失效回本站；双方不可用公共为空。可在「更多」切换远程或自动来源。读者自己的私人书架仍留在其设备；完全失联时，已运行程序或可用的网页壳才可执行回退，不保证首次打开失效站点 URL 能加载网页。官网与普通本机模式不变。
+
+~~~sh
+./app/openbook-server serve --host 192.168.1.20 --port 8787 --shared-library-dir /path/to/shared-books
 ~~~
 
-保存后重启服务，核验有效的书库和数据路径；以未登录用户打开书架和章节，确认只展示预期公开的内容。外部代理使用 HTTPS。直读书库和站内可编辑副本是独立模式。
+将 IP 和目录替换为实际值（源码构建可用 `app/target/release/openbook-server`）。共享模式只读，要求绑定明确的 RFC1918 私有 IPv4、同一 `/24` 的直接客户端及准确 Host；不支持所有接口监听或转发代理，不启用服务端管理、AI/语义检索。书目与章节直读不依赖 GitHub。仅选择确实希望同一受信任局域网读者看到的目录；确认防火墙，不将该服务经 FRP、反向代理或路由器端口转发暴露到公网。
+
+使用 systemd 时，在本地覆盖中清除原 `OBL_BOOKS_DIR`，设置 `OBL_SHARED_LIBRARY_DIR`、`OPENBOOK_HOST`，并按实际目录配置 `ReadOnlyPaths`；若旧模板的 `InaccessiblePaths` 恰好挡住这个明确授权的共享目录，只调整必要的本地规则，保留其余私人目录隔离；不可同时设置私人书库路径或 `--site-only`。重启后用另一台局域网设备核对公共书架、章节及图片，访客私人目录不得串入站点公共书库。
 
 <details><summary>从旧公开部署迁移</summary>
 

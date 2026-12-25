@@ -131,12 +131,54 @@ pub fn is_personal_request(peer: SocketAddr, headers: &HeaderMap) -> bool {
     !forwarded
 }
 
+/// Direct sharing is an explicit LAN-only read surface. Unlike the personal
+/// path, a private listener may serve peers from the same conservative /24,
+/// but never loopback proxies, public peers, or forwarded browser requests.
+pub(crate) fn is_shared_library_request(addr: SocketAddr, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    let (IpAddr::V4(local), IpAddr::V4(remote)) = (addr.ip(), peer.ip()) else {
+        return false;
+    };
+    if !local.is_private() || !remote.is_private()
+        || local.octets()[..3] != remote.octets()[..3] {
+        return false;
+    }
+    let authority = addr.to_string();
+    let bare = local.to_string();
+    let host_ok = headers.get(header::HOST).and_then(|v| v.to_str().ok())
+        .is_some_and(|host| host == authority || (addr.port() == 80 && host == bare));
+    if !host_ok { return false; }
+    if headers.keys().any(|key| {
+        let name = key.as_str();
+        name == "forwarded" || name.starts_with("x-forwarded-") || name == "x-real-ip"
+    }) {
+        return false;
+    }
+    match headers.get("sec-fetch-site") {
+        None => (),
+        Some(v) if matches!(v.to_str(), Ok("none" | "same-origin")) => (),
+        _ => return false,
+    }
+    let origin_ok = headers.get(header::ORIGIN).is_none_or(|v| {
+        v.to_str().is_ok_and(|origin|
+            origin == format!("http://{authority}")
+                || (addr.port() == 80 && origin == format!("http://{bare}")))
+    });
+    origin_ok
+}
+
+fn direct_access_allowed(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    match state.shared_library_addr {
+        Some(addr) => is_shared_library_request(addr, peer, headers),
+        None => is_personal_request(peer, headers),
+    }
+}
+
 fn cookie_header_str(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::COOKIE).and_then(|v| v.to_str().ok())
 }
 
 fn is_admin_req(state: &AppState, headers: &HeaderMap) -> bool {
-    state.auth.is_admin(cookie_header_str(headers))
+    state.shared_library_addr.is_none() && state.auth.is_admin(cookie_header_str(headers))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,8 +219,11 @@ pub fn resolve_book(
         return library.book(state, key, edition);
     }
 
-    if state.direct && !is_personal_request(peer, headers) {
+    if state.direct && !direct_access_allowed(state, peer, headers) {
         return Err(ApiError::not_found("未找到书籍"));
+    }
+    if state.shared_library_addr.is_some() && action != Action::Read {
+        return Err(ApiError::forbidden("局域网共享书库只读"));
     }
     if state.direct || (local_req && re_local_key().is_match(key)) {
         let root = if state.direct {
@@ -233,7 +278,7 @@ fn collect_visible_books(
         items.extend(library.summaries());
     }
 
-    if state.direct && !is_personal_request(peer, headers) { return (admin, items); }
+    if state.direct && !direct_access_allowed(state, peer, headers) { return (admin, items); }
     if state.direct || local_req {
         let root = if state.direct {
             Some(state.books_dir.as_path())
@@ -397,6 +442,14 @@ pub async fn post_logout(State(state): State<Arc<AppState>>, headers: HeaderMap)
 
 // ---------- Books & Reader Routes ----------
 
+// A readable empty directory is a valid public catalog, but an unavailable
+// shared root must be distinguishable from it so clients can try another source.
+fn check_shared_library_root(root: &Path) -> Result<(), ApiError> {
+    fs::read_dir(root)
+        .map(|_| ())
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "共享书库目录暂不可用"))
+}
+
 pub async fn get_books(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -407,6 +460,9 @@ pub async fn get_books(
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
         let _downloads = st.library.as_ref().and_then(|library| library.files.read().ok());
+        if st.shared_library_addr.is_some() && direct_access_allowed(&st, peer, &headers) {
+            check_shared_library_root(&st.books_dir)?;
+        }
         let (admin, items) = collect_visible_books(&st, peer, &headers, false);
         let source_names = if personal {
             st.library.as_ref().map(|library| library.copy_sources()).unwrap_or_default()
@@ -420,15 +476,16 @@ pub async fn get_books(
             }
             book
         }).collect();
-        (admin, books)
+        Ok::<_, ApiError>((admin, books))
     }).await;
     match res {
-        Ok((admin, books)) => {
+        Ok(Ok((admin, books))) => {
             (
                 StatusCode::OK,
                 Json(json!({
                     "admin": admin,
                     "direct_view": state.direct,
+                    "shared_library": state.shared_library_addr.is_some(),
                     "library_downloads": personal,
                     "personal_local": personal_local,
                     "books": books
@@ -436,6 +493,7 @@ pub async fn get_books(
             )
                 .into_response()
         }
+        Ok(Err(error)) => api_error_response(error),
         Err(_) => api_error_response(ApiError::internal("读取书架失败")),
     }
 }
@@ -839,6 +897,11 @@ pub struct SearchQuery {
 }
 
 pub async fn get_search_status(State(state): State<Arc<AppState>>) -> Response {
+    if state.shared_library_addr.is_some() {
+        return (StatusCode::OK, Json(json!({
+            "enabled": false, "ready": false, "indexing": false, "readonly": true
+        }))).into_response();
+    }
     let status = state.vector_engine.status();
     // Never return configuration, paths or provider error text to an anonymous caller.
     (StatusCode::OK, Json(json!({
@@ -865,6 +928,9 @@ pub async fn get_search(
         return api_error_response(ApiError::bad_request(
             "不支持的搜索模式，请使用 semantic 或 exact",
         ));
+    }
+    if state.shared_library_addr.is_some() && mode == "semantic" {
+        return api_error_response(ApiError::forbidden("局域网共享书库仅支持精确检索"));
     }
     if query.q.chars().count() > 500 {
         return api_error_response(ApiError::bad_request("搜索词过长"));
@@ -1234,4 +1300,64 @@ pub async fn post_ai_deep_research(
     resp.headers_mut()
         .insert("x-accel-buffering", HeaderValue::from_static("no"));
     resp
+}
+
+#[cfg(test)]
+mod shared_library_access_tests {
+    use super::*;
+    fn addr(s: &str) -> SocketAddr { s.parse().unwrap() }
+    fn headers(host: &'static str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static(host));
+        h
+    }
+    #[test]
+    fn shared_library_root_distinguishes_empty_from_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let empty = root.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(check_shared_library_root(&empty).is_ok());
+        let file = root.path().join("not-a-directory");
+        fs::write(&file, b"test").unwrap();
+        let missing = root.path().join("missing");
+        for path in [&file, &missing] {
+            match check_shared_library_root(path) {
+                Err(error) => {
+                    assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+                    assert_eq!(error.detail, "共享书库目录暂不可用");
+                }
+                Ok(_) => panic!("unavailable shared root returned healthy"),
+            }
+        }
+    }
+
+    #[test]
+    fn shared_library_is_direct_same_origin_same_subnet_only() {
+        let listener = addr("10.42.17.1:8787");
+        let peer = addr("10.42.17.42:50000");
+        let valid = headers("10.42.17.1:8787");
+        assert!(is_shared_library_request(listener, peer, &valid));
+        for other in ["10.42.18.42:50000", "8.8.8.8:50000", "127.0.0.1:50000", "[::1]:50000"] {
+            assert!(!is_shared_library_request(listener, addr(other), &valid));
+        }
+        assert!(!is_shared_library_request(addr("0.0.0.0:8787"), peer, &valid));
+        assert!(!is_shared_library_request(listener, peer, &headers("10.42.17.1")));
+        assert!(!is_shared_library_request(listener, peer, &headers("localhost:8787")));
+        for key in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip"] {
+            let mut h = valid.clone();
+            h.insert(key, HeaderValue::from_static("ignored"));
+            assert!(!is_shared_library_request(listener, peer, &h));
+        }
+        for site in ["cross-site", "same-site"] {
+            let mut h = valid.clone();
+            h.insert("sec-fetch-site", HeaderValue::from_static(site));
+            assert!(!is_shared_library_request(listener, peer, &h));
+        }
+        let mut origin = valid.clone();
+        origin.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        origin.insert(header::ORIGIN, HeaderValue::from_static("http://10.42.17.1:8787"));
+        assert!(is_shared_library_request(listener, peer, &origin));
+        origin.insert(header::ORIGIN, HeaderValue::from_static("https://example.org"));
+        assert!(!is_shared_library_request(listener, peer, &origin));
+    }
 }

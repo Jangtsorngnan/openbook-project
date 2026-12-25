@@ -51,6 +51,7 @@ pub struct AppState {
     pub books_dir: PathBuf,
     pub workspace: Option<PathBuf>,
     pub direct: bool,
+    pub shared_library_addr: Option<std::net::SocketAddr>,
     pub auth: AuthManager,
     pub library: Option<library::Library>,
     pub toc_cache: TocCache,
@@ -81,6 +82,7 @@ impl AppState {
             books_dir: cfg.books_dir,
             workspace: cfg.workspace,
             direct: cfg.direct,
+            shared_library_addr: None,
             auth: AuthManager::new(account_path),
             library: None,
             toc_cache: RwLock::new(HashMap::new()),
@@ -150,6 +152,18 @@ fn origin_matches_host(origin: &str, host: &str) -> bool {
 
 async fn security_guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let mut req = req;
+    if let Some(addr) = state.shared_library_addr {
+        let allowed = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .is_some_and(|peer| routes::is_shared_library_request(addr, peer.0, req.headers()));
+        if !allowed {
+            return with_security_headers(api_error_response(ApiError::not_found("未找到资源")));
+        }
+        if (req.method() != Method::GET && req.method() != Method::HEAD)
+            || req.uri().path().starts_with("/api/ai/")
+            || req.uri().path() == "/api/public-sources/manage" {
+            return with_security_headers(api_error_response(ApiError::forbidden("局域网共享书库只读")));
+        }
+    }
     if req.uri().path().starts_with("/api/ai/") && !state.ai_enabled {
         return with_security_headers(api_error_response(ApiError::forbidden("AI 伴读未在此部署启用")));
     }
