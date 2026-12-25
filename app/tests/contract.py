@@ -506,8 +506,8 @@ def check_shared_startup(root, binary, books):
         print("  PASS shared startup rejection:", label)
 
 
-def browser_shared_shelf(host, port):
-    """Actual Chromium, actual LAN service, with every official remote transport blocked."""
+def browser_shared_shelf(host, port, books):
+    """Actual insecure LAN Chromium and controlled Git fixture, no external traffic."""
     chromium = (shutil.which("google-chrome") or shutil.which("chromium")
                 or shutil.which("chromium-browser"))
     try:
@@ -518,6 +518,10 @@ def browser_shared_shelf(host, port):
     if not chromium:
         print("SKIP LAN browser: system Chromium unavailable (covered on Linux x64 CI)")
         return
+    from runpy import run_path
+    from urllib.parse import unquote, urlsplit
+    git_fixture = run_path(str(ROOT/"app/tests/public-source-browser.py"))["fixture"]("远端样本")
+    official = "https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/"
     origin = f"http://{host}:{port}"
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(executable_path=chromium, headless=True,
@@ -525,50 +529,143 @@ def browser_shared_shelf(host, port):
         try:
             page = browser.new_page(viewport={"width":390,"height":844}, service_workers="block")
             remote_attempts = []
+            available = False
+            corrupt = False
             def network(route):
                 url = route.request.url
-                if not url.startswith(origin + "/") or url.startswith(origin + "/api/public-"):
+                if url.startswith(origin+"/api/public-"):
                     remote_attempts.append(url)
+                    return route.abort()
+                if not url.startswith(origin + "/"):
+                    remote_attempts.append(url)
+                    if available and url.startswith(official):
+                        path = unquote(urlsplit(url[len(official):]).path)
+                        body = (json.dumps({"schema":1,"revision":"test","sources":[]}).encode()
+                                if path=="sources.json" else git_fixture.get(path))
+                        if corrupt and path.endswith("V1/C001.json"):
+                            body = b"{}"
+                        return route.fulfill(status=200 if body is not None else 404,
+                                             headers={"Content-Type":"application/json",
+                                                      "Access-Control-Allow-Origin":"*"},body=body or b"")
                     return route.abort()
                 route.continue_()
             page.route("**/*", network)
             page.goto(origin + "/", wait_until="domcontentloaded")
+            assert page.evaluate("window.isSecureContext === false && !crypto.subtle")
             grid = page.locator("#grid")
-            expect(page.locator("#shelfName")).to_have_text("公共书架", timeout=20000)
-            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_be_visible(timeout=20000)
-            expect(grid.get_by_role("heading", name="Original only", exact=True)).to_have_count(1)
-            expect(grid.get_by_role("heading", name="Original only", exact=True)).to_be_visible()
-            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_have_count(1)
-            expect(grid.locator(".card")).to_have_count(2)
+            selector = page.locator("#publicSourcePicker")
+            def public():
+                page.locator('#shelves [data-shelf="catalog"]').click()
+                expect(page.locator("#shelfName")).to_have_text("公共书架")
+            def private():
+                page.locator('#shelves [data-shelf="local"]').click()
+                expect(page.locator("#shelfName")).to_have_text("私人书架")
+            def title(name):
+                return grid.get_by_role("heading", name=name, exact=True)
+            def shared_books():
+                expect(page.locator("#shelfName")).to_have_text("公共书架", timeout=20000)
+                expect(title("双语书")).to_be_visible(timeout=20000)
+                expect(title("Original only")).to_be_visible()
+                expect(title("双语书")).to_have_count(1)
+                expect(title("Original only")).to_have_count(1)
+                expect(grid.locator(".card")).to_have_count(2)
+            def show_selector():
+                if not page.locator("#advancedSearch").evaluate("(node) => node.open"):
+                    page.locator("#advancedSearch > summary").click()
+                expect(selector.locator('option[value="local-shared"]')).to_have_count(1)
+            shared_books()
             expect(page.locator("#account")).to_be_hidden()
             expect(page.locator(".search-semantic")).to_be_hidden()
             assert not remote_attempts, remote_attempts
-            page.locator('#shelves [data-shelf="local"]').click()
-            expect(page.locator("#shelfName")).to_have_text("私人书架")
-            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_have_count(0)
-            page.locator('#shelves [data-shelf="catalog"]').click()
-            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_be_visible()
+            private()
+            expect(title("双语书")).to_have_count(0)
+            public()
+            shared_books()
             assert not remote_attempts, remote_attempts
-            # Keep the existing advanced source switch, but remote access is explicit.
-            page.locator("#advancedSearch > summary").click()
-            expect(page.locator("#publicSourcePicker")).to_have_value("local-shared")
-            page.locator("#publicSourcePicker").select_option("remote-shared")
-            page.wait_for_url(origin+"/public-read?shared=1",timeout=15000)
-            # Use the actual return option, not browser history. The remote
-            # catalog may be unavailable, but the route still offers local return.
-            page.locator('#shelves [data-shelf="catalog"]').click(timeout=20000)
-            advanced = page.locator("#advancedSearch")
-            if not advanced.evaluate("(node) => node.open"):
-                advanced.locator("summary").first.click()
-            selector = page.locator("#publicSourcePicker")
-            expect(selector.locator('option[value="local-shared"]')).to_have_count(1)
+
+            # Explicit Git selection fails, so automatically return to the live site.
+            show_selector()
+            expect(selector).to_have_value("local-shared")
+            with page.expect_request(lambda req: req.url.startswith(origin+"/api/public-"),timeout=20000):
+                selector.select_option("remote-shared")
+            page.wait_for_url(origin+"/",timeout=20000)
+            shared_books()
+            assert remote_attempts, "remote selection never attempted Git"
+
+            # Explicit healthy Git remains selectable; use the actual return control.
+            available = True
+            show_selector()
+            selector.select_option("remote-shared")
+            page.wait_for_url(origin+"/public-read?shared=1",timeout=20000)
+            expect(title("远端样本")).to_be_visible(timeout=20000)
+            show_selector()
             selector.select_option("local-shared")
-            page.wait_for_url(origin+"/",timeout=15000)
-            expect(grid.get_by_role("heading", name="双语书", exact=True)).to_be_visible(timeout=20000)
+            page.wait_for_url(origin+"/",timeout=20000)
+            shared_books()
+
+            # Move only the synthetic fixture. An explicitly empty, reachable
+            # directory is healthy; a vanished directory is an actual failure.
+            held = books.with_name(books.name+"-temporarily-held")
+            assert not held.exists()
+            books.rename(held)
+            try:
+                books.mkdir()
+                status, _, payload = request(port, "/api/books", host=host)
+                assert status == 200 and json.loads(payload)["books"] == [], payload
+                remote_attempts.clear()
+                page.reload(wait_until="domcontentloaded")
+                expect(page.locator("#shelfName")).to_have_text("公共书架")
+                expect(page.locator("#empty")).to_have_text("暂无图书",timeout=20000)
+                expect(grid.locator(".card")).to_have_count(0)
+                assert not remote_attempts, remote_attempts
+                books.rmdir()
+                status, _, payload = request(port, "/api/books", host=host)
+                assert status == 503, (status,payload)
+                page.reload(wait_until="domcontentloaded")
+                expect(title("远端样本")).to_be_visible(timeout=20000)
+                expect(title("双语书")).to_have_count(0)
+                title("远端样本").click()
+                expect(page.locator("#content")).to_contain_text("远端样本译文",timeout=20000)
+
+                # Fresh reload avoids an already validated open-book cache.
+                corrupt = True
+                page.goto(origin+"/?contract=corrupt",wait_until="domcontentloaded")
+                expect(title("远端样本")).to_be_visible(timeout=20000)
+                title("远端样本").click()
+                expect(page.locator("#notice")).to_contain_text("校验",timeout=20000)
+                corrupt = False
+                page.goto(origin+"/",wait_until="domcontentloaded")
+                expect(title("远端样本")).to_be_visible(timeout=20000)
+                grid.get_by_role("button",name="远端样本 · 获取").click()
+                expect(page.locator("#notice")).to_contain_text("已保存",timeout=20000)
+                private()
+                expect(title("远端样本")).to_be_visible(timeout=20000)
+
+                # With both sources unreachable the old public catalog is not
+                # displayed, but the exact downloaded private copy still reads.
+                available = False
+                page.reload(wait_until="domcontentloaded")
+                expect(page.locator("#shelfName")).to_have_text("公共书架")
+                expect(page.locator("#empty")).to_have_text("公共目录暂不可用，可继续使用私人书架。",timeout=20000)
+                expect(grid.locator(".card")).to_have_count(0)
+                private()
+                expect(title("远端样本")).to_be_visible(timeout=20000)
+                title("远端样本").click()
+                expect(page.locator("#content")).to_contain_text("远端样本译文",timeout=20000)
+            finally:
+                if books.exists():
+                    books.rmdir()
+                held.rename(books)
+            remote_attempts.clear()
+            page.goto(origin + "/", wait_until="domcontentloaded")
+            shared_books()
+            assert not remote_attempts, remote_attempts
+            private()
+            expect(title("远端样本")).to_be_visible(timeout=20000)
             page.close()
         finally:
             browser.close()
-    print("  PASS Chromium mobile public books survive unavailable official transport, private shelf stays empty")
+    print("  PASS Chromium LAN shared/Git automatic fallback, valid empty, SHA validation, private copy and recovery")
 
 
 def check_lan_share(root, data, binary, books, key, image):
@@ -660,7 +757,7 @@ def check_lan_share(root, data, binary, books, key, image):
         assert call("/api/ai/chat", "POST", {}, headers)[0] == 403
         assert call("/api/public-sources/manage")[0] == 403
         assert call("/api/ai/download/" + "0"*32)[0] == 403
-        browser_shared_shelf(host, port)
+        browser_shared_shelf(host, port, books)
     with server(root, data, binary, host=host, shared=books, shared_env=True) as port:
         status, _, payload = request(port, "/api/books", host=host)
         assert status == 200 and {b["id"] for b in json.loads(payload)["books"]} == {key, "b999999999999"}
