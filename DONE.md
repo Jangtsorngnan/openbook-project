@@ -4,7 +4,8 @@
 
 - 自托管可明确指定本机只读公共书库；自动优先有效本站（含合法空书库），失联回退 GitHub 或已配置的可信 Gitee。双方失联公共为空，私人副本仍可读；「更多」可切换来源，不混合不同来源书籍。
 - 合入私人目录直读、按需载入、指定目录导入与下载、目录授权和书架浮层的本机改动；保留原稿与既有私人副本。未修改真实书库或部署配置。
-- [PR #29](https://github.com/Jangtsorngnan/openbook-project/pull/29) 精确 `5390c6b` 的 [Rust 三平台、Node 32 项、Git 11 项、Chromium 320/390/1440 与局域网来源故障/恢复及目录读写](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51767568425)、[独立性能基准](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51767568399) 均通过。实际部署和物理目录、原生自托管独立源及共享站点书籍包下载仍待验收或开发。
+- [PR #29](https://github.com/Jangtsorngnan/openbook-project/pull/29) 精确 `5390c6b` 的 [Rust 三平台、Node 32 项、Git 11 项、Chromium 320/390/1440 与局域网来源故障/恢复及目录读写](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51767568425)、[独立性能基准](https://github.com/Jangtsorngnan/openbook-project/actions/runs/51767568399) 均通过。真实公网、物理目录、原生自托管独立源及共享站点书籍包下载仍待验收或开发。
+- ARM64 GNU/Linux 局域网实体设备已升级并使用明确指定的只读共享目录；设备与独立 Windows 客户端实际验证目录、章节读取、新网页资源、拒绝转发头及访客私人书架隔离标志，保留旧程序备份。未修改书稿；实地断源回退、手机浏览器、图片及物理目录授权仍待验。
 
 ## 私人书库目录（Slop 186）
 
