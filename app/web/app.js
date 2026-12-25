@@ -59,7 +59,7 @@ const publicRead = location.pathname === '/public-read';
 const fromShared = publicRead && new URLSearchParams(location.search).get('shared')==='1';
 let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
 let remoteError=null,directCatalogFallback=false,remoteLiveOnly=false;
-const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=3').then(m=>m.openBrowserLibrary()).catch(()=>null);
+const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=4').then(m=>m.openBrowserLibrary()).catch(()=>null);
 const readerApi=()=>{
   if(!remoteReader){
     const liveOnly=remoteLiveOnly;
@@ -102,12 +102,12 @@ async function api(path,method='GET',data){
 function sharedSourcePicker(local){
   const select=$('#publicSourcePicker');
   if(local){
-    select.replaceChildren(new Option('本地共享书库','local-shared'),new Option('远程书库与订阅','remote-shared'));
+    select.replaceChildren(new Option('自动（本站优先）','local-shared'),new Option('Git／订阅书库','remote-shared'));
     select.onchange=()=>{if(select.value==='remote-shared')location.assign('/public-read?shared=1')};
   }else if(fromShared&&!Array.from(select.options).some(o=>o.value==='local-shared')){
     if(!select.options.length)select.append(new Option('远程书库',''));
     const previous=select.onchange;
-    select.append(new Option('本地共享书库','local-shared'));
+    select.append(new Option('自动（本站优先）','local-shared'));
     select.onchange=event=>{if(select.value==='local-shared')location.assign('/');else previous?.call(select,event)};
   }
 }
@@ -130,9 +130,10 @@ async function getState(){
     browserMode=true;serverState={...serverState,admin:false,offline:true,library_downloads:false,personal_local:false};
     try{
       const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
+      sharedSourcePicker(true);
       if(remoteError)remoteReader=null;
       return {...serverState,direct_view:true,books:[...offlineCopies,...state.books.filter(b=>!remoteError||b.local).map(b=>({...b,browser:true}))]};
-    }catch(e){remoteError=e;remoteReader=null;return {...serverState,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
+    }catch(e){remoteError=e;remoteReader=null;sharedSourcePicker(true);return {...serverState,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
   }
   if(remoteLiveOnly){remoteReader=null;remoteLiveOnly=false;}
   const local=serverState.personal_local===true||(serverState.personal_local===undefined&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)&&(serverState.library_downloads===true||serverState.direct_view===true));
