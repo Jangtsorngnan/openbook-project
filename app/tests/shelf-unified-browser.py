@@ -263,6 +263,24 @@ def more_panel(page,expect):
     return details
 
 
+def close_more_panel(page,expect,book_card):
+    # More is an anchored floating panel, not an in-flow toolbar. A visible
+    # card may still be underneath it, so dismiss it as a reader would.
+    details=page.locator("#advancedSearch")
+    expect(book_card).to_be_visible()
+    position=lambda:book_card.evaluate("""node=>{
+        const r=node.getBoundingClientRect();
+        return [r.x+scrollX,r.y+scrollY,r.width,r.height];
+    }""")
+    before=position()
+    if details.evaluate("d=>d.open"):
+        details.locator(":scope > summary").click()
+    expect(details.locator(".search-options")).not_to_be_visible()
+    expect(book_card).to_be_visible()
+    after=position()
+    assert all(abs(a-b)<=1 for a,b in zip(before,after)),(before,after)
+
+
 def local_shelf(browser,width,screenshots):
     from playwright.sync_api import expect
     fixture=Fixture();server=serve(fixture)
@@ -319,6 +337,7 @@ def local_shelf(browser,width,screenshots):
         public.click()
         expect(card(page,SHARED)).to_have_count(1)
         # Download must use the chosen source and exact revision; no unrelated book is fetched.
+        close_more_panel(page,expect,public_card)
         page.get_by_role("button",name=re.compile(f"{SHARED}.*获取")).click()
         expect(public_card.get_by_role("button",name=re.compile("阅读|已下载"))).to_be_visible()
         assert book_reader_id("A","shared") in fixture.downloaded
@@ -338,6 +357,7 @@ def local_shelf(browser,width,screenshots):
         expect(source_picker.locator('optgroup[label="官方 · 艺术"] option')).to_have_count(1)
         source_picker.select_option(SOURCE_ID["B"])
         expect(card(page,SHARED)).to_contain_text("作者B")
+        close_more_panel(page,expect,card(page,SHARED))
         page.get_by_role("button",name=re.compile(f"{SHARED}.*获取")).click()
         expect(card(page,SHARED).get_by_role("button",name=re.compile("阅读|已下载"))).to_be_visible()
         assert set(fixture.downloaded)=={book_reader_id("A","shared"),book_reader_id("B","shared")}
