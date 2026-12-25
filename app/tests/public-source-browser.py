@@ -84,6 +84,34 @@ def main():
             broken=True;page.goto(base+'/public-read?source='+REGISTRY[1]['id']);page.locator('#grid .card a').first.click()
             expect(page.locator('#notice')).to_contain_text('校验');expect(page.locator('#reader')).to_have_attribute('hidden','')
             browser.close()
-        print('PASS: real shelf→reader; catalog first; selected book only; same-id source isolation; corrupt content rejected; no site proxy')
+            # Exercise the production resolver in real Chromium on a secure
+            # localhost origin. A failed fresh official catalog must not revive
+            # a stale public list, and only a registered official source may back it up.
+            REGISTRY[0]['kind']='official'
+            broken=False
+            browser=p.chromium.launch(executable_path=os.environ.get('OPENBOOK_TEST_CHROMIUM') or shutil.which('chromium'),args=['--no-sandbox'])
+            page=browser.new_page(viewport={'width':390,'height':844})
+            OFFICIAL='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json'
+            page.route('https://raw.githubusercontent.com/**',lambda route:route.abort())
+            page.route('https://registered-*.example/**',respond)
+            if len(sys.argv)>1:
+                page.route('**/api/public-sources',lambda route:route.fulfill(json=REGISTRY))
+            page.goto(base+'/public-read')
+            page.wait_for_load_state('networkidle')
+            async_result="""async () => {
+              const {openPublicShelf}=await import('/web/public-source-reader.js?live-test');
+              const reader=await openPublicShelf(null,{liveOnly:true});
+              return {source:reader.source?.url,error:reader.error?.message||null, titles:(await reader.request('books')).books.map(b=>b.title)};
+            }"""
+            requests.clear()
+            available=page.evaluate(async_result)
+            assert available=={'source':URLS[0],'error':None,'titles':['甲书','不应下载']},available
+            assert requests==[(0,'catalog.json')],requests
+            page.unroute('https://registered-*.example/**')
+            page.route('https://registered-*.example/**',lambda route:route.abort())
+            unavailable=page.evaluate(async_result)
+            assert unavailable['error'] and unavailable['titles']==[],unavailable
+            browser.close()
+        print('PASS: real shelf→reader; catalog first; selected book only; same-id source isolation; corrupt content rejected; no site proxy; fresh official backup and empty on failure')
     finally:server.shutdown()
 if __name__=='__main__':main()

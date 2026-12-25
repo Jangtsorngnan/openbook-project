@@ -134,7 +134,7 @@ async function sourceRead(source,path,limit,expected,validateBytes){
   }
   const bytes=await read(direct,limit,expected);validateBytes?.(bytes);return bytes;
 }
-async function catalog(source){
+async function catalog(source,{liveOnly=false}={}){
   const key='obl.catalog.v1.'+source.id;
   try {
     const bytes=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>entries(json(bytes))),data=json(bytes);
@@ -142,6 +142,7 @@ async function catalog(source){
     try{localStorage.setItem(key,JSON.stringify(data))}catch{}
     return list;
   }catch(error){
+    if(liveOnly)throw error;
     try{return entries(JSON.parse(localStorage.getItem(key)))}catch{throw error}
   }
 }
@@ -250,11 +251,14 @@ async function sourceRegistry(local){
     // Even when a stale optional index is used, the builtin is always usable.
     Object.assign(found,fallback,{stale:false});
   }else results.unshift(fallback);
+  // Only live entries approved in the public registry can be automatic backups.
+  // A private subscription is never promoted, even if its data claims official.
+  results=results.map(s=>({...s,autoFallback:s.kind==='official'&&!s.stale}));
   if(local)for(const s of await local.subscriptions()){
     if(!validSource(s)||s.id!==await sha(enc.encode(s.url)))continue;
     const index=results.findIndex(x=>x.id===s.id);
-    if(index<0)results.push(s);
-    else if(results[index].stale&&s.kind==='custom')results[index]=s;
+    if(index<0)results.push({...s,autoFallback:false});
+    else if(results[index].stale&&s.kind==='custom')results[index]={...s,autoFallback:false};
   }
   return results;
 }
@@ -311,7 +315,7 @@ async function migrateIdentities(aliases){
 export async function migrateCatalogIdentity(sourceId,books){
   return migrateIdentities(new Map(books.filter(b=>b.book_id&&b.id).map(b=>['p'+sourceId+'-'+b.book_id,b.id])));
 }
-export async function openPublicShelf(local,{onlyLocal=false}={}){
+export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false}={}){
   const sources=onlyLocal?[]:await sourceRegistry(local);
   const params=new URLSearchParams(location.search), chosen=params.get('source'), select=document.querySelector('#publicSourcePicker');
   if(!onlyLocal)select.replaceChildren();let source,sourceCount=0;
@@ -335,9 +339,17 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
   const details=new Map();let error=null,books=[];
   if(!source)error=Error('来源已撤回，请选择其他来源');
   else {
+    // Automatic default fallback only considers verified active official sources.
+    // Every independently registered source keeps its own book identity.
+    const candidates=liveOnly&&!chosen?[source,...sources.filter(s=>s.id!==source.id&&s.autoFallback===true)]:[source];
+    for(const candidate of candidates){
+      if(liveOnly&&candidate.stale)continue;
+      try{books=await catalog(candidate,{liveOnly});source=candidate;error=null;break;}
+      catch(e){error=e;}
+    }
+    if(liveOnly&&source.stale&&!error)error=Error('公共目录暂不可用');
     select.value=source.id;
     select.title=(typeof source.description==='string'?source.description.slice(0,160):'')+(source.stale?' · 登记缓存 '+(source.cacheAt===null?'时间未知':new Date(source.cacheAt).toLocaleDateString()):'');
-    try{books=await catalog(source)}catch(e){error=e;}
   }
   const aliases=new Map();
   const summaries=await Promise.all(books.map(async(b,i)=>{
