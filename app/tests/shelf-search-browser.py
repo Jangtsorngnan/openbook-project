@@ -99,6 +99,7 @@ def exercise(browser, origin, width, screenshots=None):
         assert search.evaluate("(el) => el.getBoundingClientRect().right") < summary.bounding_box()["x"] + 1
         if screenshots:
             page.screenshot(path=screenshots / f"shelf-{width}-closed.png")
+        initial_grid_y = grid.bounding_box()["y"]
         summary.focus()
         page.keyboard.press("Enter")
         expect(panel).to_be_visible()
@@ -106,8 +107,14 @@ def exercise(browser, origin, width, screenshots=None):
         filters = panel.bounding_box()
         cover = grid.bounding_box()
         assert abs(filters["x"] - area["x"]) <= 1 and abs(filters["width"] - area["width"]) <= 1
-        assert filters["y"] + filters["height"] <= cover["y"]
+        assert abs(cover["y"] - initial_grid_y) <= 1
+        assert filters["y"] >= 0 and filters["y"] + filters["height"] <= 800
+        assert filters["y"] + filters["height"] <= area["y"] or filters["y"] >= area["y"] + area["height"]
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.locator("#shelf").evaluate("(el) => { el.style.paddingTop = '340px'; window.dispatchEvent(new Event('resize')) }")
+        expect(page.locator("#advancedSearch")).to_have_attribute("data-placement", "above")
+        assert panel.bounding_box()["y"] + panel.bounding_box()["height"] <= summary.bounding_box()["y"]
+        page.locator("#shelf").evaluate("(el) => { el.style.paddingTop = ''; window.dispatchEvent(new Event('resize')) }")
         if screenshots:
             summary.blur()
             page.screenshot(path=screenshots / f"shelf-{width}-open.png")

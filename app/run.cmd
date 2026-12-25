@@ -2,6 +2,8 @@
 setlocal
 cd /d "%~dp0"
 chcp 65001 >nul
+rem Use the physical project root when launched through a directory junction.
+for /f "usebackq delims=" %%D in (`powershell.exe -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); $project=Get-Item -LiteralPath (Split-Path -Parent $PWD.Path); if ($project.LinkType -eq 'Junction') { Join-Path $project.Target[0] 'app' }"`) do cd /d "%%D"
 rem Source checkouts rebuild before launch; binary packages carry no Cargo.toml.
 if not exist "%~dp0Cargo.toml" goto packaged
 where cargo.exe >nul 2>&1
@@ -21,8 +23,9 @@ if exist "%EXE%" goto verify_version
 set "EXE=%~dp0target\release\openbook-server.exe"
 if not exist "%EXE%" goto toolchain_missing
 :verify_version
-"%EXE%" --version | findstr /e /c:" %EXPECTED%" >nul
-if errorlevel 1 (
+set "ACTUAL="
+for /f "delims=" %%L in ('""%EXE%" --version"') do for %%V in (%%L) do set "ACTUAL=%%V"
+if not "%ACTUAL%"=="%EXPECTED%" (
   echo 已有程序不是本次源码的版本，请下载匹配版本或安装 Rust 重新编译。
   exit /b 1
 )

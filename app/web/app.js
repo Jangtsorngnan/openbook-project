@@ -58,9 +58,9 @@ function message(text){
 const publicRead = location.pathname === '/public-read';
 let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
 let remoteError=null,directCatalogFallback=false;
-const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=3').then(m=>m.openBrowserLibrary()).catch(()=>null);
-const readerApi=()=>remoteReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=7')).openPublicShelf(local)).catch(e=>{remoteReader=null;throw e});
-const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=7')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
+const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=4').then(m=>m.openBrowserLibrary()).catch(()=>null);
+const readerApi=()=>remoteReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=8')).openPublicShelf(local)).catch(e=>{remoteReader=null;throw e});
+const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=8')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
 const readerFor=id=>library.some(b=>b.id===id&&b.browser&&b.local)?localReaderApi():readerApi();
 const previewObserver=new IntersectionObserver(entries=>{
   for(const {target:img,isIntersecting} of entries){
@@ -96,16 +96,20 @@ async function getState(){
   // Direct local mode is private. Previously saved public service worker snapshots
   // are personal only when the worker reports an offline response.
   if(serverState.offline)personal=serverState.books.filter(b=>!b.local);
+  const browser=await browserApi(),folder=await browser?.directoryStatus().catch(()=>null);
+  const selected=folder?.readable===true;
+  if(selected)personal=[];
   const siteBooks=serverState.books.filter(b=>!b.local&&(b.public||serverState.admin));
+  const fromThisDevice=books=>books.filter(b=>!selected||!b.local||b.storage==='folder').map(b=>({...b,browser:true}));
   if(!browserMode){
-    const localBooks=await (await browserApi())?.books().catch(()=>[])||[];
-    return {...serverState,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...localBooks.map(b=>({...b,browser:true}))]};
+    const localBooks=await browser?.books().catch(()=>[])||[];
+    return {...serverState,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...fromThisDevice(localBooks)]};
   }
   try{
     const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
-    const fromBrowser=state.books.map(b=>({...b,browser:true}));
+    const fromBrowser=fromThisDevice(state.books);
     return {...serverState,direct_view:true,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...fromBrowser]};
-  }catch(e){remoteError=e;return {...serverState,direct_view:true,books:personal};}
+  }catch(e){remoteError=e;const disk=await browser?.books().catch(()=>[])||[];return {...serverState,direct_view:true,books:[...personal,...fromThisDevice(disk)]};}
 }
 window.openDirectCatalogFallback=async()=>{if(directCatalogFallback)return;directCatalogFallback=true;await route();};
 function art(index){
@@ -323,7 +327,7 @@ function drawShelf(){
       const existing=library.some(x=>x.id===b.id&&x.local);
       const btn=el('button',existing?'阅读':'获取','offline-book');btn.type='button';btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
       btn.onclick=async()=>{if(existing){shelf='local';location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}btn.disabled=true;try{const saved=await (await readerApi()).save(b.id);await OpenBookOffline.send('shell').catch(()=>{});await route();message(saved.directoryWarning||'已保存到私人书架')}catch(e){message(e.message)}finally{btn.disabled=false}};card.append(btn);
-    }else if(b.browser&&b.local&&shelf==='local'){
+    }else if(b.browser&&b.local&&b.storage!=='folder'&&shelf==='local'){
       const btn=el('button','移除副本');btn.onclick=async()=>{if(confirm('移除此书的本地副本？')){await (await browserApi()).removeBook(b.id);localReader=null;await route()}};card.append(btn);
     }else if(!b.browser&&!directView&&!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
       const controls=el('div',null,'offline-controls');
@@ -461,13 +465,40 @@ shelfView.onchange=()=>{
 $('#search').oninput=searchShelf;
 $('#searchField').onchange=$('#searchLanguage').onchange=$('#semanticSearch').onchange=searchShelf;
 const advancedSearch=$('#advancedSearch');
+const shelfTools=advancedSearch.querySelector('.search-options');
+const shelfToolsAnchor=$('.shelf-search');
+function placeShelfTools(){
+  if(!advancedSearch.open||$('#shelf').hidden)return;
+  const rect=shelfToolsAnchor.getBoundingClientRect();
+  const viewport=window.visualViewport;
+  const top=Math.max(viewport?.offsetTop||0,$('#shelfBar').getBoundingClientRect().bottom);
+  const bottom=(viewport?.offsetTop||0)+(viewport?.height||window.innerHeight);
+  const above=Math.max(0,rect.top-top-12);
+  const below=Math.max(0,bottom-rect.bottom-12);
+  const fullHeight=shelfTools.scrollHeight+2;
+  const useAbove=above>=fullHeight||above>below;
+  advancedSearch.dataset.placement=useAbove?'above':'below';
+  shelfTools.style.setProperty('--shelf-tools-space',Math.floor(useAbove?above:below)+'px');
+}
 advancedSearch.open=pref('obl.shelfAdvanced')==='1';
 // The native toggle event can be coalesced past an immediate reload.
 // Persist the reflected state as soon as the attribute changes.
 new MutationObserver(()=>{
   rememberPref('obl.shelfAdvanced',advancedSearch.open?'1':'0');
   if(shelfInitialized)searchShelf();
+  placeShelfTools();
 }).observe(advancedSearch,{attributeFilter:['open']});
+new ResizeObserver(placeShelfTools).observe(shelfTools);
+window.addEventListener('resize',placeShelfTools);
+window.addEventListener('scroll',placeShelfTools,{passive:true});
+window.visualViewport?.addEventListener('resize',placeShelfTools);
+advancedSearch.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&advancedSearch.open){
+    advancedSearch.open=false;
+    advancedSearch.querySelector('summary').focus();
+    event.preventDefault();
+  }
+});
 $('#einkToggleReader')?.addEventListener('click',toggleEinkMode);
 $('#einkScrollToggle')?.addEventListener('click',toggleEinkPagination);
 window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());route()};

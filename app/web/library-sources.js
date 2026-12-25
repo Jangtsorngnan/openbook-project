@@ -1,6 +1,5 @@
 (() => {
   const dialog=$('#sourcesDialog'), picker=$('#sourcePicker'), privatePicker=$('#privateSourcePicker');
-  $('#privateSourceOptions').append($('#sourceOptions'));
   privatePicker.onchange=()=>{picker.value=privatePicker.value;const selected=sources.find(s=>s.id===picker.value);$('#sourceAddress').textContent=[selected?.url,selected?.description].filter(Boolean).join(' · ');$('#removeSource').disabled=!selected||selected.removable===false;};
   const status=$('#sourcesStatus'), results=$('#catalogBooks');
   const labels={official:'官方',community:'社区',custom:'自定义'};
@@ -77,10 +76,18 @@
     });
     const actions=el('div',null,'catalog-actions');
     if(local)actions.append(button('阅读',()=>read(book.id),book.title+' · 阅读'));
-    if(!local||book.update){
+    const update=local?.storage==='folder'?local.source_revision!==book.revision:book.update;
+    if(!local||update){
       const action=local?'更新':'获取';
       const download=button(action,()=>mutate('正在'+action+'《'+book.title+'》…',async()=>{
-        await api(path,'POST',{revision:book.revision});
+        const store=await browserApi();
+        if((await store?.directoryStatus())?.configured){
+          const descriptor=sources.find(item=>item.id===source);
+          if(!descriptor)throw Error('请先刷新书库来源');
+          const {saveCatalogBookToFolder}=await import('/web/public-source-reader.js?v=8');
+          await saveCatalogBookToFolder(store,descriptor,book);
+          localReader=null;
+        }else await api(path,'POST',{revision:book.revision});
         await route();
         await loadSources(source);
         if(visible)await drawCatalog();
@@ -132,7 +139,7 @@
       return;
     }
     if(current!==generation||!visible)return;
-    await import('/web/public-source-reader.js?v=7').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
+    await import('/web/public-source-reader.js?v=8').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
     syncLanguageFilter([],data.languages||[]);
     results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));
@@ -217,27 +224,27 @@
     $('#sourceAddress').textContent=sources[0]?.url||'';
     $('#removeSource').disabled=!sources.length;
     $('#downloadedBooks').replaceChildren();
-    for(const book of await local.books()){
+    for(const book of (await local.books()).filter(b=>b.storage!=='folder')){
       const row=el('li');row.append(el('span',book.title),button('移除副本',async()=>{await local.removeBook(book.id);await route();await browserSources()},book.title+' · 移除副本'));$('#downloadedBooks').append(row);
     }
   }
   async function browserImport(input){
     const local=await browserApi();
     if(!local)return;
-    try{const ids=await local.importFiles([...input.files]);await OpenBookOffline.send('shell').catch(()=>{});localReader=null;await route();if(browserMode)await browserSources();else{await loadSources();drawCopies()}$('#copiesStatus').textContent='已导入 '+ids.length+' 本'}
-    catch(e){$('#copiesStatus').textContent=e.message}finally{input.value=''}
+    try{const ids=await local.importFiles([...input.files]);await OpenBookOffline.send('shell').catch(()=>{});localReader=null;await route();if(browserMode)await browserSources();else{await loadSources();drawCopies()}$('#copiesStatus').textContent=ids.length+' 本已加入所选书库'}
+    catch(e){localReader=null;await route().catch(()=>{});$('#copiesStatus').textContent=e.message}finally{input.value=''}
   }
   async function refreshDirectoryUI(){
     const details=$('#privateDirectory'),supported=typeof window.showDirectoryPicker==='function';
-    details.hidden=!supported;if(!supported)return;
-    const local=await browserApi();if(!local){details.hidden=true;return;}
+    const local=supported?await browserApi():null;
+    details.hidden=!local;$('#directoryUnavailable').hidden=!!local;if(!local)return;
     const state=await local.directoryStatus();
     $('#directoryStatus').textContent=state.configured?state.name+(state.permission==='granted'?' · 已授权':' · 需要重新授权'):'尚未选择文件夹';
-    $('#directoryChoose').textContent=state.configured?'更换文件夹':'选择文件夹';
+    $('#directoryChoose').textContent=state.configured?'更换书库':'选择书库';
+    $('#importActions').hidden=state.permission!=='granted';
     $('#directoryAuthorize').hidden=!state.configured||state.permission==='granted';
     $('#directorySync').hidden=!state.configured||state.permission!=='granted';
     $('#directoryForget').hidden=!state.configured;
-    $('#directoryScope').textContent=browserMode?'仅访问授权目录。新获取的书另存为新文件夹，不覆盖原书；取消关联或移除浏览器副本不删除硬盘文件。':'仅访问授权目录、同步至私人书架；本机程序公共下载沿用原工作区。取消关联不删除硬盘文件。';
   }
   let choosingDirectory=false;
   async function updateDirectory(action){
@@ -248,10 +255,11 @@
     try{
       const local=await browserApi();if(!local)throw Error('当前浏览器存储不可用');
       const result=await action(local);
-      if(result?.ids){localReader=null;await OpenBookOffline.send('shell').catch(()=>{});await route();
-        if(browserMode)await browserSources();else{await loadSources();drawCopies();}
-        status.textContent='已同步 '+result.ids.length+' 本'+(result.skipped.length?'，跳过 '+result.skipped.length+' 本（'+result.skipped[0]+'）':'');}
-      else status.textContent='已更新文件夹设置';
+      localReader=null;await OpenBookOffline.send('shell').catch(()=>{});await route();
+      if(browserMode)await browserSources();else{await loadSources();drawCopies();}
+      status.textContent=result?.ids
+        ?result.ids.length+' 本'+(result.skipped.length?'，跳过 '+result.skipped.length+' 本（'+result.skipped[0]+'）':'')
+        :'已断开书库';
       await refreshDirectoryUI();
     }catch(e){status.textContent=e.message||String(e);await refreshDirectoryUI().catch(()=>{});}
     finally{choosingDirectory=false;details.querySelectorAll('button').forEach(b=>b.disabled=false);}
