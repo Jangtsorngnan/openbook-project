@@ -6,7 +6,7 @@ const valid=(condition,message='公开书库数据格式无效')=>{if(!condition
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const size=(v,max)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
 const enc=new TextEncoder(), utf8=new TextDecoder('utf-8',{fatal:true});
-const sha=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
+import {sha256 as sha} from './sha256.js?v=1';
 const safePart=p=>typeof p==='string'&&p.length>0&&enc.encode(p).length<=180&&!p.startsWith('.')&&!/[. ]$/.test(p)&&!/[\u0000-\u001f\u007f<>:"\\|?*%#/]/.test(p);
 const safePath=p=>typeof p==='string'&&enc.encode(p).length<=600&&p.split('/').length<=12&&p.split('/').every(safePart);
 const here=(base,path)=>{valid(safePath(path));return new URL(path.split('/').map(encodeURIComponent).join('/'),base).href};

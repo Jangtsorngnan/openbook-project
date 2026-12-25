@@ -8,7 +8,7 @@ const part=p=>typeof p==='string'&&p.length>0&&enc.encode(p).length<=180&&!p.sta
 const pathOK=p=>typeof p==='string'&&enc.encode(p).length<=600&&p.split('/').length<=12&&p.split('/').every(part);
 const chapter=/^[\p{L}\p{N}_-]+$/u;
 const reserved=new Set(['原文','资源','参考','术语','__proto__','constructor','prototype']);
-const sha=async b=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(v=>v.toString(16).padStart(2,'0')).join('');
+import {sha256 as sha} from './sha256.js?v=1';
 const json=b=>JSON.parse(utf8.decode(b));
 const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
 const done=tx=>new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=tx.onerror=()=>reject(tx.error||Error('本地存储失败'))});

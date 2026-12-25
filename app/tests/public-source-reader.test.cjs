@@ -1,6 +1,7 @@
 const test=require('node:test'), assert=require('node:assert/strict'), fs=require('node:fs'),path=require('node:path');
 const {createHash,webcrypto}=require('node:crypto'),vm=require('node:vm');
-const code=fs.readFileSync(path.join(__dirname,'../web/public-source-reader.js'),'utf8').replaceAll('export async function ','async function ');
+const shaCode=fs.readFileSync(path.join(__dirname,'../web/sha256.js'),'utf8').replaceAll('export async function ','async function ');
+const code=shaCode+'\n'+fs.readFileSync(path.join(__dirname,'../web/public-source-reader.js'),'utf8').replaceAll('export async function ','async function ').replace("import {sha256 as sha} from './sha256.js?v=1';",'const sha=sha256;');
 const hash=x=>createHash('sha256').update(x).digest('hex'), encode=JSON.stringify;
 const ROOT='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/sources.json';
 const BUILTIN='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json';
@@ -20,7 +21,7 @@ function fixture(books,{blocks,catalogFields={},canonical=false}={}){
     function node(tag){return {tag,children:[],replaceChildren(){this.children=[]},append(...children){this.children.push(...children)}}}
     const pick=node('select'),loc={search:i==null?'':'?source='+sources[i].id,origin:'https://reader.example'};
     this.lastPicker=pick;
-    const context={URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,setTimeout,clearTimeout,crypto:webcrypto,BookLanguages:{code:x=>x||''},location:loc,
+    const context={URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,setTimeout,clearTimeout,crypto:options.forceSoftware?{}:webcrypto,BookLanguages:{code:x=>x||''},location:loc,
       document:{querySelector:()=>pick,createElement:node},local,options,
       localStorage:{getItem:k=>cache.get(k)??null,setItem:(k,v)=>cache.set(k,v),get length(){return cache.size},key:i=>[...cache.keys()][i]},
       fetch:async (u,opts)=>{calls.push(u);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');
@@ -276,4 +277,34 @@ test('live default valid empty is authoritative and revoked cached official neve
   const stale=await f.open(null,null,{liveOnly:true});
   assert.ok(stale.error);assert.equal((await stale.request('books')).books.length,0);
   assert.deepEqual(f.calls,['/api/public-sources',ROOT,BUILTIN]);
+});
+
+test('SHA-256 fallback matches standard and native digest for empty, abc, multi-block, binary and offset views',async()=>{
+  const enc=new TextEncoder(), known=[
+    [enc.encode(''),'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
+    [enc.encode('abc'),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'],
+    [enc.encode('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'),'248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1'],
+    [enc.encode('a'.repeat(1000000)),'cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0'],
+    [Uint8Array.from([0,255,34,128]),'29958699d0dcfdae0e7cf3110ed9ce548d7932705a28d0c4b278ad6274eee832']
+  ];
+  for(const [input,expected] of known){
+    const actual=await vm.runInNewContext(shaCode+';sha256(input)',{input,crypto:{}});
+    assert.equal(actual,expected);assert.equal(actual,hash(input));
+  }
+  for(const n of [55,56,63,64,65,119,120,127,128,4097]){
+    const bytes=Uint8Array.from({length:n+3},(_,i)=>(i*53+n)%256),input=bytes.subarray(1,n+1);
+    const actual=await vm.runInNewContext(shaCode+';sha256(input)',{input,crypto:{}});
+    const native=await vm.runInNewContext(shaCode+';sha256(input)',{input,crypto:webcrypto});
+    assert.equal(actual,native);assert.equal(actual,hash(input));
+  }
+});
+test('no WebCrypto still validates identity, manifest and chapter hashes in the reader',async()=>{
+  const f=fixture(['A'],{canonical:true});
+  const a=await f.open(0,null,{forceSoftware:true});
+  const id=(await a.request('books')).books[0].id;
+  assert.equal((await a.request('book/'+id+'/chapter/C001?edition=V1'))[0].translated,'A');
+  const key=[...f.routes.keys()].find(k=>decodeURI(k).endsWith('/V1/C001.json'));
+  assert.ok(key);f.routes.set(key,'{}');
+  const b=await f.open(0,null,{forceSoftware:true});
+  await assert.rejects(()=>b.request('book/'+id+'/chapter/C001?edition=V1'),/校验/);
 });
