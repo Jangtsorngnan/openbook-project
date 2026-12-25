@@ -1333,15 +1333,15 @@ mod shared_library_access_tests {
 
     #[test]
     fn shared_library_is_direct_same_origin_same_subnet_only() {
-        let listener = addr("192.168.10.1:8787");
-        let peer = addr("192.168.10.42:50000");
-        let valid = headers("192.168.10.1:8787");
+        let listener = addr("10.42.17.1:8787");
+        let peer = addr("10.42.17.42:50000");
+        let valid = headers("10.42.17.1:8787");
         assert!(is_shared_library_request(listener, peer, &valid));
-        for other in ["192.168.11.42:50000", "8.8.8.8:50000", "127.0.0.1:50000", "[::1]:50000"] {
+        for other in ["10.42.18.42:50000", "8.8.8.8:50000", "127.0.0.1:50000", "[::1]:50000"] {
             assert!(!is_shared_library_request(listener, addr(other), &valid));
         }
         assert!(!is_shared_library_request(addr("0.0.0.0:8787"), peer, &valid));
-        assert!(!is_shared_library_request(listener, peer, &headers("192.168.10.1")));
+        assert!(!is_shared_library_request(listener, peer, &headers("10.42.17.1")));
         assert!(!is_shared_library_request(listener, peer, &headers("localhost:8787")));
         for key in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip"] {
             let mut h = valid.clone();
@@ -1355,7 +1355,7 @@ mod shared_library_access_tests {
         }
         let mut origin = valid.clone();
         origin.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-        origin.insert(header::ORIGIN, HeaderValue::from_static("http://192.168.10.1:8787"));
+        origin.insert(header::ORIGIN, HeaderValue::from_static("http://10.42.17.1:8787"));
         assert!(is_shared_library_request(listener, peer, &origin));
         origin.insert(header::ORIGIN, HeaderValue::from_static("https://example.org"));
         assert!(!is_shared_library_request(listener, peer, &origin));
