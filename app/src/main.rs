@@ -1,4 +1,6 @@
 mod cli;
+mod tls;
+
 use clap::{Parser, Subcommand};
 use openbook_server::auth::set_password;
 use openbook_server::store::import_site_book;
@@ -26,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// 启动本地 OpenBook HTTP 服务
+    /// 启动本地 OpenBook 服务
     Serve {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
@@ -41,6 +43,12 @@ enum Commands {
         /// 显式共享给同网段设备的只读书库；必须绑定实际私网 IPv4 地址
         #[arg(long)]
         shared_library_dir: Option<PathBuf>,
+        /// 局域网共享 HTTPS 证书链 PEM（与 --tls-key 同时使用）
+        #[arg(long)]
+        tls_cert: Option<PathBuf>,
+        /// 局域网共享 HTTPS 私钥 PEM
+        #[arg(long)]
+        tls_key: Option<PathBuf>,
         /// 启动后自动打开浏览器书架
         #[arg(long)]
         open: bool,
@@ -356,6 +364,8 @@ async fn main() {
         site_only: false,
         library_dir: None,
         shared_library_dir: None,
+        tls_cert: None,
+        tls_key: None,
         open: false,
         query_only_vector: false,
     });
@@ -407,6 +417,8 @@ async fn main() {
             site_only,
             library_dir,
             shared_library_dir,
+            tls_cert,
+            tls_key,
             open,
             query_only_vector,
         } => {
@@ -432,6 +444,14 @@ async fn main() {
                     std::process::exit(1);
                 }
             }
+            // Resolve and validate all TLS inputs before binding or accessing any data.
+            let tls_acceptor = match tls::configured_acceptor(tls_cert, tls_key, shared, &host) {
+                Ok(acceptor) => acceptor,
+                Err(error) => {
+                    eprintln!("HTTPS 配置无效：{error}");
+                    std::process::exit(1);
+                }
+            };
             let direct = shared || !direct_books.trim().is_empty();
             if site_only && direct {
                 eprintln!("站内模式与 OBL_BOOKS_DIR 不能同时使用");
@@ -466,7 +486,8 @@ async fn main() {
             } else {
                 "127.0.0.1"
             };
-            let url = format!("http://{}:{}/", if shared { host.as_str() } else { display_host }, port);
+            let scheme = if tls_acceptor.is_some() { "https" } else { "http" };
+            let url = format!("{scheme}://{}:{port}/", if shared { host.as_str() } else { display_host });
             if open && is_loopback_host(&host) && already_running(&host, port) {
                 println!("当前版本的 Rust 开放书库已在运行，正在打开书架。");
                 open_browser(&url);
@@ -486,6 +507,8 @@ async fn main() {
                 }
             };
 
+            let bound_addr = listener.local_addr().expect("bound listener");
+            let url = format!("{scheme}://{}:{}/", if shared { host.as_str() } else { display_host }, bound_addr.port());
             // Bind before any data operation so an occupied port never causes data writes.
             let _data_lock = if direct { None } else {
                 match lock_site_data(&data_dir) {
@@ -535,8 +558,9 @@ async fn main() {
                 vector_readonly,
             });
             if shared {
-                Arc::get_mut(&mut state).expect("new state").shared_library_addr =
-                    Some(listener.local_addr().expect("bound listener"));
+                let state = Arc::get_mut(&mut state).expect("new state");
+                state.shared_library_addr = Some(bound_addr);
+                state.shared_library_https = tls_acceptor.is_some();
             }
             // Indexing is lazy: never warm private books or download models at service startup.
             Arc::get_mut(&mut state).expect("new state").ai_private_local_mode = listener.local_addr().is_ok_and(|addr| addr.ip().is_loopback()) && env::var("OBL_AI_LOCAL_ONLY").is_ok_and(|v| v == "1");
@@ -565,12 +589,14 @@ async fn main() {
                 open_browser(&url);
             }
 
-            if let Err(e) = axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-            {
+            let result = match tls_acceptor {
+                Some(acceptor) => tls::serve(listener, router, acceptor).await,
+                None => axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<SocketAddr>(),
+                ).await,
+            };
+            if let Err(e) = result {
                 eprintln!("服务运行异常：{}", e);
                 std::process::exit(1);
             }

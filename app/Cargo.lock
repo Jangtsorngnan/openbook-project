@@ -1539,7 +1539,7 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "openbook-server"
-version = "0.2.1-dev.17"
+version = "0.2.1-dev.18"
 dependencies = [
  "axum",
  "bytes",
@@ -1550,6 +1550,8 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "lopdf",
  "ort",
  "pdf-writer",
@@ -1559,6 +1561,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rpassword",
+ "rustls",
  "scrypt",
  "serde",
  "serde_json",
@@ -1569,6 +1572,7 @@ dependencies = [
  "tempfile",
  "tokenizers",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tracing",
  "tracing-subscriber",

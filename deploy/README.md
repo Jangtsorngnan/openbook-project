@@ -78,6 +78,16 @@ systemctl --user enable --now openbook.service
 
 </details>
 
+### 可选 HTTPS（局域网）
+
+需要从共享站点关联访问者设备上的私人文件夹时，可使用浏览器认可的 HTTPS。仅为实际绑定的私网 IP 签发包含该 IP SAN 的证书；证书和私钥必须成对指定，私钥保留在设备的受限目录，不提交 Git。
+
+~~~sh
+./app/openbook-server serve --host 192.168.1.20 --port 8788 --shared-library-dir /path/to/shared-books --tls-cert /path/to/server.pem --tls-key /path/to/server-key.pem
+~~~
+
+也可在服务环境中成对设置 `OBL_TLS_CERT`、`OBL_TLS_KEY`。HTTPS 仍遵守相同的只读、同网段、准确 Host/Origin 及拒绝转发请求限制。局域网 IP 一般不可申请公信 CA 证书；若使用私有 CA，由访问设备的使用者明确核对并信任证书，不要绕过浏览器提示。先用独立端口验收并保留旧 HTTP 地址，以免旧浏览器缓存、进度、草稿和私人目录授权无法访问（HTTP 与 HTTPS 属于不同来源）。支持文件夹选择的浏览器需重新授权，其他浏览器继续使用文件或 ZIP 导入。
+
 ## 低功耗 ARM 设备
 
 在设备上确认 `uname -m`、`getconf LONG_BIT` 和 libc。64 位 ARM GNU/Linux 通常使用 `aarch64-unknown-linux-gnu`；32 位 Linux ARM 则需按实际 ABI 选择对应目标。Android/Termux 与普通 GNU/Linux 的 ABI 不同，不能混用二进制。可优先在同架构机器本地构建；例如 64 位 ARM GNU/Linux 交叉编译时（需先安装匹配 sysroot 和链接器）：
