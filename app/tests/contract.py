@@ -108,7 +108,13 @@ def direct_fixture(root):
     (resources / "封面.png").write_bytes(PNG)
     picture = resources / "direct.png"
     picture.write_bytes(PNG)
-    image_name = hashlib.sha256(str(picture.resolve()).encode()).hexdigest()[:32] + ".png"
+    canonical = str(picture.resolve())
+    if os.name == "nt" and not canonical.startswith("\\\\?\\"):
+        # Rust canonicalizes Windows file paths into the extended namespace.
+        # Python's pathlib returns the shorter spelling for the same file.
+        canonical = ("\\\\?\\UNC\\" + canonical[2:]
+                     if canonical.startswith("\\\\") else "\\\\?\\" + canonical)
+    image_name = hashlib.sha256(canonical.encode()).hexdigest()[:32] + ".png"
     return books, key, image_name
 
 
