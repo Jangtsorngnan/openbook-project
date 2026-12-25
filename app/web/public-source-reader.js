@@ -6,7 +6,7 @@ const valid=(condition,message='公开书库数据格式无效')=>{if(!condition
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const size=(v,max)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
 const enc=new TextEncoder(), utf8=new TextDecoder('utf-8',{fatal:true});
-const sha=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
+import {sha256 as sha} from './sha256.js?v=1';
 const safePart=p=>typeof p==='string'&&p.length>0&&enc.encode(p).length<=180&&!p.startsWith('.')&&!/[. ]$/.test(p)&&!/[\u0000-\u001f\u007f<>:"\\|?*%#/]/.test(p);
 const safePath=p=>typeof p==='string'&&enc.encode(p).length<=600&&p.split('/').length<=12&&p.split('/').every(safePart);
 const here=(base,path)=>{valid(safePath(path));return new URL(path.split('/').map(encodeURIComponent).join('/'),base).href};
@@ -55,27 +55,31 @@ const previewType=path=>{
 };
 const reserved=new Set(['原文','参考','资源','术语','__proto__','constructor','prototype']);
 async function openBook(source,b,summary,local){
-  const m=local?.m||json(await sourceRead(source,b.locator.manifest,MiB,b.locator.sha256)),files=filesFor(m,b);
+  const m=local?.m||json(await sourceRead(source,b.locator.manifest,MiB,b.locator.sha256));
+  const direct=local?.readFile,files=direct?null:filesFor(m,b);
   const temp=new Map(),images=new Map(),chapters=new Map(),editions=new Set([m.edition]);
-  for(const f of files.keys()){
+  if(direct){for(const e of summary.editions||[])if(safePart(e)&&!reserved.has(e))editions.add(e);}
+  else for(const f of files.keys()){
     const parts=f.split('/');
     if(parts.length===3&&!reserved.has(parts[1])&&m.chapters.includes(parts[2].slice(0,-5))&&parts[2].endsWith('.json'))editions.add(parts[1]);
   }
   valid(!reserved.has(m.edition));
   async function bytes(path){
+    if(direct)return direct(path);
     const f=files.get(path);valid(f);
     const data=local?await local.bytes(path):await sourceRead(source,b.path+'/'+path,f.bytes,f.sha256);valid(data.length===f.bytes&&(!local||await sha(data)===f.sha256),'书稿文件不完整');return data;
   }
   async function get(path){
-    if(!temp.has(path))temp.set(path,bytes(path).then(json).catch(e=>{temp.delete(path);throw e}));
+    if(!temp.has(path))temp.set(path,bytes(path).then(data=>data===null?null:json(data)).catch(e=>{temp.delete(path);throw e}));
     return temp.get(path);
   }
-  const project=files.has('数据/项目.json')?await get('数据/项目.json'):{};
+  const projectPath='数据/项目.json';
+  const project=(direct||files.has(projectPath)?await get(projectPath):null)||{};
   valid(plain(project));const langs=languageMap(plain(project.edition_languages)?project.edition_languages:m.edition_languages);
   const language=e=>BookLanguages.code(Object.hasOwn(langs,e)?langs[e]:languageTag(project.target_language));
-  const chain=e=>{
-    const n=/^V(\d+)$/.exec(e);
-    if(!n||files.has('数据/参考/版本继承/'+e+'.json'))return [e];
+  const chain=async e=>{
+    const n=/^V(\d+)$/.exec(e),path='数据/参考/版本继承/'+e+'.json';
+    if(!n||(direct?await direct(path):files.has(path)))return [e];
     return [e,...[...editions].filter(k=>/^V\d+$/.test(k)&&+k.slice(1)<+n[1]&&language(k)===language(e)).sort((a,b)=>+b.slice(1)-+a.slice(1))];
   };
   Object.assign(summary,{editions:[...editions],edition_languages:langs,start:m.chapters[0],edition:m.edition});
@@ -85,8 +89,11 @@ async function openBook(source,b,summary,local){
     const original=await get('数据/原文/'+code+'.json'), blocks=Array.isArray(original)?original:original?.blocks;
     valid(Array.isArray(blocks)&&blocks.length>0);
     const translation=Object.create(null),ids=new Set();
-    for(const v of chain(edition)){const path='数据/'+v+'/'+code+'.json';if(!files.has(path))continue;
-      for(const [id,s] of Object.entries(mapOf(await get(path))))if(!translation[id]?.trim())translation[id]=s;}
+    for(const v of await chain(edition)){
+      const path='数据/'+v+'/'+code+'.json';
+      const map=direct||files.has(path)?await get(path):null;if(!map)continue;
+      for(const [id,s] of Object.entries(mapOf(map)))if(!translation[id]?.trim())translation[id]=s;
+    }
     const out=[];
     for(const block of blocks){
       valid(plain(block)&&typeof block.id==='string'&&/^[\p{L}\p{N}_:.\-]{1,200}$/u.test(block.id)&&!ids.has(block.id));ids.add(block.id);
@@ -96,13 +103,16 @@ async function openBook(source,b,summary,local){
       if(block.kind==='figure'){
         const path=String(block.asset??block.file??'').replace(/^\.\//,'');
         const ext=path.split('.').pop().toLowerCase();
-        if(path.startsWith('数据/资源/')&&files.has(path)&&Object.hasOwn(raster,ext)){
+        if(path.startsWith('数据/资源/')&&safePath(path)&&(direct||files.has(path))&&Object.hasOwn(raster,ext)){
           if(!images.has(path)){
-            const blob=new Blob([await bytes(path)],{type:raster[ext]});
-            const bitmap=await createImageBitmap(blob).catch(()=>null);valid(bitmap,'书稿插图无法读取');
-            bitmap.close();images.set(path,URL.createObjectURL(blob));
+            const data=await bytes(path);
+            if(data){
+              const blob=new Blob([data],{type:raster[ext]});
+              const bitmap=await createImageBitmap(blob).catch(()=>null);valid(bitmap,'书稿插图无法读取');
+              bitmap.close();images.set(path,URL.createObjectURL(blob));
+            }
           }
-          row.image=path;row.publicImageUrl=images.get(path);
+          if(images.has(path)){row.image=path;row.publicImageUrl=images.get(path);}
         }
       }
       out.push(row);
@@ -120,7 +130,14 @@ const registryCacheKey='obl.publicRegistry.v1',registryLimit=64*1024,registryMax
 async function defaultSource(){
   return {id:await sha(enc.encode(officialUrl)),name:'公版书库',url:officialUrl,kind:'official'};
 }
-async function sourceRead(source,path,limit,expected,validateBytes){
+async function sourceRead(source,path,limit,expected,validateBytes,{deadline}={}){
+  // Bound only live catalog probes; book files retain their normal timeout.
+  const requestOptions=()=>{
+    if(deadline===undefined)return {};
+    const remaining=deadline-Date.now();
+    valid(remaining>0,'公共书库回退已超时，请重试');
+    return {timeout:Math.min(8000,remaining)};
+  };
   // A stale registration is useful for browsing its previously validated
   // catalog, not for initiating new remote traffic from an unverified source.
   valid(!source.stale||source.url===officialUrl,'登记目录离线，仅显示已缓存书目和已下载副本；重新联网或主动私人订阅后再获取');
@@ -128,20 +145,21 @@ async function sourceRead(source,path,limit,expected,validateBytes){
   if(source.kind==='official'&&source.url===officialUrl&&source.transport_url){
     const proxy=new URL(source.transport_url,location.origin);
     if(proxy.origin===location.origin&&proxy.pathname==='/api/public-library/catalog.json'){
-      try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected);validateBytes?.(bytes);return bytes}
+      try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected,requestOptions());validateBytes?.(bytes);return bytes}
       catch{/* A failed optional transport must never change canonical source identity. */}
     }
   }
-  const bytes=await read(direct,limit,expected);validateBytes?.(bytes);return bytes;
+  const bytes=await read(direct,limit,expected,requestOptions());validateBytes?.(bytes);return bytes;
 }
-async function catalog(source){
+async function catalog(source,{liveOnly=false,deadline}={}){
   const key='obl.catalog.v1.'+source.id;
   try {
-    const bytes=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>entries(json(bytes))),data=json(bytes);
+    const bytes=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>entries(json(bytes)),{deadline:liveOnly?deadline:undefined}),data=json(bytes);
     const list=entries(data);
     try{localStorage.setItem(key,JSON.stringify(data))}catch{}
     return list;
   }catch(error){
+    if(liveOnly)throw error;
     try{return entries(JSON.parse(localStorage.getItem(key)))}catch{throw error}
   }
 }
@@ -250,11 +268,14 @@ async function sourceRegistry(local){
     // Even when a stale optional index is used, the builtin is always usable.
     Object.assign(found,fallback,{stale:false});
   }else results.unshift(fallback);
+  // Only live entries approved in the public registry can be automatic backups.
+  // A private subscription is never promoted, even if its data claims official.
+  results=results.map(s=>({...s,autoFallback:s.kind==='official'&&!s.stale}));
   if(local)for(const s of await local.subscriptions()){
     if(!validSource(s)||s.id!==await sha(enc.encode(s.url)))continue;
     const index=results.findIndex(x=>x.id===s.id);
-    if(index<0)results.push(s);
-    else if(results[index].stale&&s.kind==='custom')results[index]=s;
+    if(index<0)results.push({...s,autoFallback:false});
+    else if(results[index].stale&&s.kind==='custom')results[index]={...s,autoFallback:false};
   }
   return results;
 }
@@ -311,7 +332,34 @@ async function migrateIdentities(aliases){
 export async function migrateCatalogIdentity(sourceId,books){
   return migrateIdentities(new Map(books.filter(b=>b.book_id&&b.id).map(b=>['p'+sourceId+'-'+b.book_id,b.id])));
 }
-export async function openPublicShelf(local,{onlyLocal=false}={}){
+async function saveFromSource(local,source,book,id,summary,destination){
+  const m=json(await sourceRead(source,book.locator.manifest,MiB,book.locator.sha256)),files=filesFor(m,book);
+  const bytes=new Map();
+  for(const [path,file] of files){
+    const data=await sourceRead(source,book.path+'/'+path,file.bytes,file.sha256);
+    valid(data.length===file.bytes,'书稿文件不完整');
+    bytes.set(path,data);
+  }
+  return local.saveBook({id,summary:{...summary,start:m.chapters[0],edition:m.edition,editions:[],
+    library_source:source.name,source_revision:book.locator.sha256},files:bytes,destination});
+}
+
+export async function saveCatalogBookToFolder(local,source,book){
+  const destination=local.captureDestination();
+  valid(destination.handle,'请先选择书库');
+  const state=await local.directoryStatus();
+  valid(state.permission==='granted','请重新授权书库文件夹');
+  valid(validSource(source)&&source.id===await sha(enc.encode(source.url)),'无效书库来源');
+  const official=await defaultSource();
+  valid(source.id!==official.id||source.url===official.url,'无效公版书库身份');
+  const transport=source.id===official.id?{...official,transport_url:'/api/public-library/catalog.json'}:source;
+  const entry=(await catalog(transport,{liveOnly:true,deadline:Date.now()+24000})).find(row=>row.id===book.book_id&&row.locator.sha256===book.revision);
+  valid(entry,'目录有变化，请先刷新');
+  const id='r'+await sha(enc.encode(source.id+':'+entry.id));
+  valid(id===book.id,'书籍标识与来源不匹配');
+  return saveFromSource(local,transport,entry,id,book,destination);
+}
+export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false}={}){
   const sources=onlyLocal?[]:await sourceRegistry(local);
   const params=new URLSearchParams(location.search), chosen=params.get('source'), select=document.querySelector('#publicSourcePicker');
   if(!onlyLocal)select.replaceChildren();let source,sourceCount=0;
@@ -335,9 +383,21 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
   const details=new Map();let error=null,books=[];
   if(!source)error=Error('来源已撤回，请选择其他来源');
   else {
+    // Automatic default fallback only considers verified active official sources.
+    // Every independently registered source keeps its own book identity.
+    const candidates=liveOnly&&!chosen?[source,...sources.filter(s=>s.id!==source.id&&s.autoFallback===true)]:[source];
+    // Catalog probes share a finite budget after registry resolution. A slow
+    // proxy, GitHub and an approved backup each get at most eight seconds.
+    const deadline=liveOnly?Date.now()+24000:undefined;
+    for(const candidate of candidates){
+      if(liveOnly&&candidate.stale)continue;
+      if(deadline!==undefined&&Date.now()>=deadline)break;
+      try{books=await catalog(candidate,{liveOnly,deadline});source=candidate;error=null;break;}
+      catch(e){error=e;}
+    }
+    if(liveOnly&&source.stale&&!error)error=Error('公共目录暂不可用');
     select.value=source.id;
     select.title=(typeof source.description==='string'?source.description.slice(0,160):'')+(source.stale?' · 登记缓存 '+(source.cacheAt===null?'时间未知':new Date(source.cacheAt).toLocaleDateString()):'');
-    try{books=await catalog(source)}catch(e){error=e;}
   }
   const aliases=new Map();
   const summaries=await Promise.all(books.map(async(b,i)=>{
@@ -351,7 +411,7 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
   return {error,source,async preview(id){
     const stored=local&&await local.loadBook(id).catch(()=>null);
     if(stored){
-      const path=stored.summary.coverPath||stored.summary.cover_path||stored.m.files.find(f=>previewType(f.path))?.path,type=previewType(path);
+      const path=stored.summary.coverPath||stored.summary.cover_path||stored.m.files?.find(f=>previewType(f.path))?.path,type=previewType(path);
       valid(type);return new Blob([await local.readBytes(id,path)],{type});
     }
     const b=details.get(id)?.b,type=previewType(b?.cover);
@@ -361,24 +421,18 @@ export async function openPublicShelf(local,{onlyLocal=false}={}){
     valid(local&&details.has(id),'无法保存此书');
     const destination=local.captureDestination();
     const {b,s}=details.get(id);
-    const m=json(await sourceRead(source,b.locator.manifest,MiB,b.locator.sha256)),files=filesFor(m,b);
-    const bytes=new Map();
-    for(const [path,f] of files){
-      const data=await sourceRead(source,b.path+'/'+path,f.bytes,f.sha256);
-      valid(data.length===f.bytes,'书稿文件不完整');bytes.set(path,data);
-    }
     if(active?.id===id){active.book.then(v=>v.close()).catch(()=>{});active=null;}
-    return local.saveBook({id,summary:{...s,start:m.chapters[0],edition:m.edition,editions:[]},files:bytes,destination});
+    return saveFromSource(local,source,b,id,s,destination);
   },async request(path){
     if(path==='books')return {books:[...(local?await local.books():[]),...summaries],admin:false,direct_view:true,library_downloads:false};
     const u=new URL(path,'https://openbook.invalid/'),[,kind,key,section,c]=u.pathname.split('/'),id=aliases.get(key)||key;
     const stored=local&&await local.loadBook(id).catch(()=>null);
     valid(kind==='book'&&(stored||details.has(id))&&(!section||section==='chapter'),'只读模式不支持此操作');
     let slot=active;
-    if(!slot||slot.id!==id){
+    if(!slot||slot.id!==id||slot.revision!==stored?.revision){
       active?.book?.then(v=>v.close()).catch(()=>{});
-      slot=active={id};
-      slot.book=(stored?openBook(source,stored.b,stored.summary,{m:stored.m,bytes:p=>local.readBytes(id,p)}):openBook(source,details.get(id).b,details.get(id).s)).catch(e=>{if(active===slot)active=null;throw e});
+      slot=active={id,revision:stored?.revision};
+      slot.book=(stored?openBook(source,stored.b,stored.summary,{m:stored.m,readFile:stored.readFile,bytes:p=>local.readBytes(id,p)}):openBook(source,details.get(id).b,details.get(id).s)).catch(e=>{if(active===slot)active=null;throw e});
     }
     const book=await slot.book,ed=u.searchParams.get('edition');const edition=book.info.editions.includes(ed)?ed:book.info.edition;
     if(section==='chapter')return book.chapter(decodeURIComponent(c),edition);

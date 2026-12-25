@@ -29,11 +29,11 @@
 
 ## 书库如何运作
 
-读书、翻译和校订都可以留在自己的设备上，想分享时再通过 Git 贡献书稿。公共书架默认经官网获取官方目录，官网不可达则直接访问 GitHub；私人书架属于自己的设备。官网与 Git 都不可达时，已获取的书仍可离线阅读。
+读书、翻译和校订都可以留在自己的设备上，想分享时再通过 Git 贡献书稿。公共书架默认读本站公开书库，不可用则自动回退 GitHub 或已配置的 Gitee；也可主动选择订阅来源。私人书架属于自己的设备，两边都不可用时公共为空，已获取的书仍可离线阅读。
 
 [公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [进度](TODO.md)
 
-当前开发版：0.2.1-dev.16 · [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases)
+当前 Rust 开发版：0.2.1-dev.17（原生端 dev.16） · 已发布预览：dev.16 · [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases)
 
 项目许可：[MITNC-1.0](LICENSE)。
 

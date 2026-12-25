@@ -80,6 +80,7 @@ def exercise(browser, url, width):
     page.get_by_role('button',name='损坏副本 · 移除副本',exact=True).click()
     expect(page.locator('#downloadedBooks')).not_to_contain_text('损坏副本')
     page.locator('#closeSources').click()
+    page.locator('#advancedSearch > summary').click()
     page.locator('#shelves [data-shelf="catalog"]').click()
     page.get_by_role('button',name='同名书 · 获取',exact=True).click()
     expect(page.get_by_role('button',name='同名书 · 阅读',exact=True)).to_be_visible()
@@ -96,6 +97,7 @@ def exercise(browser, url, width):
     # A failed refresh of an already-rendered *official* catalog must keep the
     # Rust cache and its existing downloads visible rather than switching mode.
     state['offline']=True
+    page.locator('#advancedSearch > summary').click()
     page.locator('#refreshCatalog').click()
     expect(page.locator('#sourcesStatus')).to_have_text('网络不可用')
     expect(catalog).to_be_visible()
@@ -105,9 +107,11 @@ def exercise(browser, url, width):
     state['offline']=False
     page.locator('#sourcePicker').select_option(B)
     expect(page.get_by_role('button',name='同名书 · 获取',exact=True)).to_be_visible()
+    page.locator('#advancedSearch > summary').click()
     page.get_by_role('button',name='同名书 · 获取',exact=True).click()
     expect(page.get_by_role('button',name='同名书 · 阅读',exact=True)).to_be_visible()
     state['offline']=True
+    page.locator('#advancedSearch > summary').click()
     page.locator('#refreshCatalog').click()
     expect(page.locator('#sourcesStatus')).to_have_text('网络不可用')
     expect(catalog).to_contain_text('同名书')
