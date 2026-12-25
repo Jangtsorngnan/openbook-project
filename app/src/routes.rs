@@ -134,7 +134,7 @@ pub fn is_personal_request(peer: SocketAddr, headers: &HeaderMap) -> bool {
 /// Direct sharing is an explicit LAN-only read surface. Unlike the personal
 /// path, a private listener may serve peers from the same conservative /24,
 /// but never loopback proxies, public peers, or forwarded browser requests.
-pub(crate) fn is_shared_library_request(addr: SocketAddr, peer: SocketAddr, headers: &HeaderMap) -> bool {
+pub(crate) fn is_shared_library_request(addr: SocketAddr, peer: SocketAddr, headers: &HeaderMap, https: bool) -> bool {
     let (IpAddr::V4(local), IpAddr::V4(remote)) = (addr.ip(), peer.ip()) else {
         return false;
     };
@@ -144,8 +144,9 @@ pub(crate) fn is_shared_library_request(addr: SocketAddr, peer: SocketAddr, head
     }
     let authority = addr.to_string();
     let bare = local.to_string();
+    let (scheme, default_port) = if https { ("https", 443) } else { ("http", 80) };
     let host_ok = headers.get(header::HOST).and_then(|v| v.to_str().ok())
-        .is_some_and(|host| host == authority || (addr.port() == 80 && host == bare));
+        .is_some_and(|host| host == authority || (addr.port() == default_port && host == bare));
     if !host_ok { return false; }
     if headers.keys().any(|key| {
         let name = key.as_str();
@@ -160,15 +161,15 @@ pub(crate) fn is_shared_library_request(addr: SocketAddr, peer: SocketAddr, head
     }
     let origin_ok = headers.get(header::ORIGIN).is_none_or(|v| {
         v.to_str().is_ok_and(|origin|
-            origin == format!("http://{authority}")
-                || (addr.port() == 80 && origin == format!("http://{bare}")))
+            origin == format!("{scheme}://{authority}")
+                || (addr.port() == default_port && origin == format!("{scheme}://{bare}")))
     });
     origin_ok
 }
 
 fn direct_access_allowed(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
     match state.shared_library_addr {
-        Some(addr) => is_shared_library_request(addr, peer, headers),
+        Some(addr) => is_shared_library_request(addr, peer, headers, state.shared_library_https),
         None => is_personal_request(peer, headers),
     }
 }
@@ -1336,28 +1337,41 @@ mod shared_library_access_tests {
         let listener = addr("10.42.17.1:8787");
         let peer = addr("10.42.17.42:50000");
         let valid = headers("10.42.17.1:8787");
-        assert!(is_shared_library_request(listener, peer, &valid));
+        assert!(is_shared_library_request(listener, peer, &valid, false));
         for other in ["10.42.18.42:50000", "8.8.8.8:50000", "127.0.0.1:50000", "[::1]:50000"] {
-            assert!(!is_shared_library_request(listener, addr(other), &valid));
+            assert!(!is_shared_library_request(listener, addr(other), &valid, false));
         }
-        assert!(!is_shared_library_request(addr("0.0.0.0:8787"), peer, &valid));
-        assert!(!is_shared_library_request(listener, peer, &headers("10.42.17.1")));
-        assert!(!is_shared_library_request(listener, peer, &headers("localhost:8787")));
+        assert!(!is_shared_library_request(addr("0.0.0.0:8787"), peer, &valid, false));
+        assert!(!is_shared_library_request(listener, peer, &headers("10.42.17.1"), false));
+        assert!(!is_shared_library_request(listener, peer, &headers("localhost:8787"), false));
         for key in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip"] {
             let mut h = valid.clone();
             h.insert(key, HeaderValue::from_static("ignored"));
-            assert!(!is_shared_library_request(listener, peer, &h));
+            assert!(!is_shared_library_request(listener, peer, &h, false));
         }
         for site in ["cross-site", "same-site"] {
             let mut h = valid.clone();
             h.insert("sec-fetch-site", HeaderValue::from_static(site));
-            assert!(!is_shared_library_request(listener, peer, &h));
+            assert!(!is_shared_library_request(listener, peer, &h, false));
         }
         let mut origin = valid.clone();
         origin.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
         origin.insert(header::ORIGIN, HeaderValue::from_static("http://10.42.17.1:8787"));
-        assert!(is_shared_library_request(listener, peer, &origin));
+        assert!(is_shared_library_request(listener, peer, &origin, false));
+        // The actual TLS listener accepts only HTTPS Origin, never HTTP or forwarded scheme.
+        assert!(!is_shared_library_request(listener, peer, &origin, true));
         origin.insert(header::ORIGIN, HeaderValue::from_static("https://example.org"));
-        assert!(!is_shared_library_request(listener, peer, &origin));
+        assert!(!is_shared_library_request(listener, peer, &origin, true));
+        assert!(!is_shared_library_request(listener, peer, &origin, false));
+        origin.insert(header::ORIGIN, HeaderValue::from_static("https://10.42.17.1:8787"));
+        assert!(is_shared_library_request(listener, peer, &origin, true));
+        assert!(!is_shared_library_request(listener, peer, &origin, false));
+        let default_tls = addr("10.42.17.1:443");
+        let mut bare = headers("10.42.17.1");
+        bare.insert(header::ORIGIN, HeaderValue::from_static("https://10.42.17.1"));
+        assert!(is_shared_library_request(default_tls, peer, &bare, true));
+        assert!(!is_shared_library_request(default_tls, peer, &bare, false));
+        bare.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert!(!is_shared_library_request(default_tls, peer, &bare, true));
     }
 }

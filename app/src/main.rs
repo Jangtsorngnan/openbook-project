@@ -1,4 +1,6 @@
 mod cli;
+mod tls;
+
 use clap::{Parser, Subcommand};
 use openbook_server::auth::set_password;
 use openbook_server::store::import_site_book;
@@ -26,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// 启动本地 OpenBook HTTP 服务
+    /// 启动本地 OpenBook 服务
     Serve {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
@@ -41,12 +43,27 @@ enum Commands {
         /// 显式共享给同网段设备的只读书库；必须绑定实际私网 IPv4 地址
         #[arg(long)]
         shared_library_dir: Option<PathBuf>,
+        /// 局域网共享 HTTPS 证书链 PEM（与 --tls-key 同时使用）
+        #[arg(long)]
+        tls_cert: Option<PathBuf>,
+        /// 局域网共享 HTTPS 私钥 PEM
+        #[arg(long)]
+        tls_key: Option<PathBuf>,
         /// 启动后自动打开浏览器书架
         #[arg(long)]
         open: bool,
         /// 只读语义向量模式：仅加载预建 .bin 分片响应查询，不启动后台建索引线程
         #[arg(long)]
         query_only_vector: bool,
+    },
+    /// 查看、更换或清除本机私人书库的记忆位置
+    LibraryPath {
+        /// 将此目录保存为以后本机启动默认书库
+        #[arg(long, conflicts_with = "reset")]
+        set: Option<PathBuf>,
+        /// 清除记忆位置，恢复自动发现
+        #[arg(long)]
+        reset: bool,
     },
     /// 设置或更新管理员密码（写入 data/account.json）
     Password,
@@ -114,22 +131,68 @@ fn looks_like_library_dir(dir: &Path, app_root: &Path) -> bool {
     })
 }
 
+fn remembered_library(data_dir: &Path) -> Result<Option<PathBuf>, String> {
+    let path = data_dir.join("private-library.json");
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| "本机书库设置无效，可用 library-path --set 更新".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("无法读取本机书库设置：{error}")),
+    }
+}
+
+fn select_library_path(
+    data_dir: &Path,
+    cli: Option<PathBuf>,
+    environment: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(path) = cli.or(environment) {
+        return Ok(Some(path));
+    }
+    let saved = remembered_library(data_dir)?;
+    if let Some(path) = &saved
+        && !path.is_dir()
+    {
+        return Err(format!(
+            "已选择的本机书库暂不可用：{}。请接回目录或用 library-path --set 更换。",
+            path.display()
+        ));
+    }
+    Ok(saved)
+}
+
+fn configure_library_path(
+    data_dir: &Path,
+    set: Option<PathBuf>,
+    reset: bool,
+) -> Result<Option<PathBuf>, String> {
+    let settings = data_dir.join("private-library.json");
+    if let Some(path) = set {
+        let path = fs::canonicalize(path).map_err(|error| format!("无法打开书库目录：{error}"))?;
+        if !path.is_dir() {
+            return Err("请选择一个书库文件夹".into());
+        }
+        openbook_server::store::atomic_write_json(&settings, &path)
+            .map_err(|error| format!("无法保存书库位置：{error}"))?;
+        return Ok(Some(path));
+    }
+    if reset {
+        match fs::remove_file(&settings) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("无法清除书库位置：{error}")),
+        }
+    }
+    remembered_library(data_dir)
+}
+
 fn detect_workspace(app_root: &Path, cli_dir: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
     if let Some(dir) = cli_dir {
         if !dir.is_dir() {
             return Err(format!("指定的 --library-dir 不是有效目录：{}", dir.display()));
         }
         return Ok(Some(fs::canonicalize(&dir).unwrap_or(dir)));
-    }
-    if let Ok(env_dir) = env::var("OBL_LIBRARY_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if !p.is_dir() {
-                return Err(format!("OBL_LIBRARY_DIR 不是有效目录：{}", p.display()));
-            }
-            return Ok(Some(fs::canonicalize(&p).unwrap_or(p)));
-        }
     }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -356,11 +419,25 @@ async fn main() {
         site_only: false,
         library_dir: None,
         shared_library_dir: None,
+        tls_cert: None,
+        tls_key: None,
         open: false,
         query_only_vector: false,
     });
 
     match cmd {
+        Commands::LibraryPath { set, reset } => {
+            let saved = set.is_some();
+            match configure_library_path(&data_dir, set, reset) {
+                Ok(Some(path)) if saved => println!("下次启动使用此书库：{}", path.display()),
+                Ok(Some(path)) => println!("{}", path.display()),
+                Ok(None) => println!("使用自动发现的本机书库"),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Commands::ImportInteractive => match cli::import_interactive(&data_dir) {
             Ok(failed) => if failed { std::process::exit(2); },
             Err(e) => { eprintln!("{}", e); std::process::exit(1); }
@@ -407,6 +484,8 @@ async fn main() {
             site_only,
             library_dir,
             shared_library_dir,
+            tls_cert,
+            tls_key,
             open,
             query_only_vector,
         } => {
@@ -432,6 +511,14 @@ async fn main() {
                     std::process::exit(1);
                 }
             }
+            // Resolve and validate all TLS inputs before binding or accessing any data.
+            let tls_acceptor = match tls::configured_acceptor(tls_cert, tls_key, shared, &host) {
+                Ok(acceptor) => acceptor,
+                Err(error) => {
+                    eprintln!("HTTPS 配置无效：{error}");
+                    std::process::exit(1);
+                }
+            };
             let direct = shared || !direct_books.trim().is_empty();
             if site_only && direct {
                 eprintln!("站内模式与 OBL_BOOKS_DIR 不能同时使用");
@@ -450,7 +537,15 @@ async fn main() {
             };
 
             let workspace = if !site_only && !direct && is_loopback_host(&host) {
-                match detect_workspace(&app_root, library_dir) {
+                let environment = env::var_os("OBL_LIBRARY_DIR")
+                    .and_then(|value| {
+                        let trimmed = value.to_string_lossy();
+                        let path = trimmed.trim();
+                        (!path.is_empty()).then(|| PathBuf::from(path))
+                    });
+                match select_library_path(&data_dir, library_dir, environment)
+                    .and_then(|path| detect_workspace(&app_root, path))
+                {
                     Ok(ws) => ws,
                     Err(e) => {
                         eprintln!("{}", e);
@@ -466,7 +561,8 @@ async fn main() {
             } else {
                 "127.0.0.1"
             };
-            let url = format!("http://{}:{}/", if shared { host.as_str() } else { display_host }, port);
+            let scheme = if tls_acceptor.is_some() { "https" } else { "http" };
+            let url = format!("{scheme}://{}:{port}/", if shared { host.as_str() } else { display_host });
             if open && is_loopback_host(&host) && already_running(&host, port) {
                 println!("当前版本的 Rust 开放书库已在运行，正在打开书架。");
                 open_browser(&url);
@@ -486,6 +582,8 @@ async fn main() {
                 }
             };
 
+            let bound_addr = listener.local_addr().expect("bound listener");
+            let url = format!("{scheme}://{}:{}/", if shared { host.as_str() } else { display_host }, bound_addr.port());
             // Bind before any data operation so an occupied port never causes data writes.
             let _data_lock = if direct { None } else {
                 match lock_site_data(&data_dir) {
@@ -535,8 +633,9 @@ async fn main() {
                 vector_readonly,
             });
             if shared {
-                Arc::get_mut(&mut state).expect("new state").shared_library_addr =
-                    Some(listener.local_addr().expect("bound listener"));
+                let state = Arc::get_mut(&mut state).expect("new state");
+                state.shared_library_addr = Some(bound_addr);
+                state.shared_library_https = tls_acceptor.is_some();
             }
             // Indexing is lazy: never warm private books or download models at service startup.
             Arc::get_mut(&mut state).expect("new state").ai_private_local_mode = listener.local_addr().is_ok_and(|addr| addr.ip().is_loopback()) && env::var("OBL_AI_LOCAL_ONLY").is_ok_and(|v| v == "1");
@@ -565,12 +664,14 @@ async fn main() {
                 open_browser(&url);
             }
 
-            if let Err(e) = axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-            {
+            let result = match tls_acceptor {
+                Some(acceptor) => tls::serve(listener, router, acceptor).await,
+                None => axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<SocketAddr>(),
+                ).await,
+            };
+            if let Err(e) = result {
                 eprintln!("服务运行异常：{}", e);
                 std::process::exit(1);
             }
@@ -583,6 +684,28 @@ mod tests {
     use super::detect_workspace;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn remembered_workspace_keeps_explicit_precedence_and_handles_missing_storage() {
+        let root = TempDir::new().unwrap();
+        let data = root.path().join("data");
+        let remembered = root.path().join("私人书库");
+        fs::create_dir(&remembered).unwrap();
+        let canonical = fs::canonicalize(&remembered).unwrap();
+        assert!(super::select_library_path(&data, None, None).unwrap().is_none());
+        super::configure_library_path(&data, Some(remembered.clone()), false).unwrap();
+        assert_eq!(super::select_library_path(&data, None, None).unwrap(), Some(canonical));
+        let cli = root.path().join("cli");
+        let environment = root.path().join("environment");
+        assert_eq!(
+            super::select_library_path(&data, Some(cli.clone()), Some(environment.clone())).unwrap(),
+            Some(cli)
+        );
+        assert_eq!(super::select_library_path(&data, None, Some(environment.clone())).unwrap(), Some(environment));
+        fs::remove_dir(&remembered).unwrap();
+        assert!(super::select_library_path(&data, None, None).is_err());
+        assert!(super::configure_library_path(&data, None, true).unwrap().is_none());
+    }
 
     #[test]
     fn test_detect_workspace_from_app_and_standalone() {

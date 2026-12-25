@@ -1,6 +1,6 @@
 [package]
 name = "openbook-server"
-version = "0.2.1-dev.17"
+version = "0.2.1-dev.18"
 edition = "2024"
 description = "Rust backend for OpenBook Project"
 
@@ -19,12 +19,15 @@ futures-util = "0.3"
 hex = "0.4"
 http = "1"
 http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
 lopdf = { version = "0.35", default-features = false, features = ["nom_parser"] }
 pdf-writer = "0.12"
 percent-encoding = "2"
 quick-xml = "0.37"
 rand = "0.8"
 regex = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
 rpassword = "7"
 scrypt = { version = "0.11", default-features = false }
@@ -36,6 +39,7 @@ subsetter = "0.2"
 subtle = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ttf-parser = "0.25"

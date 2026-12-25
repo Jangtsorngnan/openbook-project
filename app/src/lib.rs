@@ -52,6 +52,8 @@ pub struct AppState {
     pub workspace: Option<PathBuf>,
     pub direct: bool,
     pub shared_library_addr: Option<std::net::SocketAddr>,
+    /// The actual listener transport, never derived from forwarding headers.
+    pub shared_library_https: bool,
     pub auth: AuthManager,
     pub library: Option<library::Library>,
     pub toc_cache: TocCache,
@@ -83,6 +85,7 @@ impl AppState {
             workspace: cfg.workspace,
             direct: cfg.direct,
             shared_library_addr: None,
+            shared_library_https: false,
             auth: AuthManager::new(account_path),
             library: None,
             toc_cache: RwLock::new(HashMap::new()),
@@ -153,8 +156,10 @@ fn origin_matches_host(origin: &str, host: &str) -> bool {
 async fn security_guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let mut req = req;
     if let Some(addr) = state.shared_library_addr {
-        let allowed = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .is_some_and(|peer| routes::is_shared_library_request(addr, peer.0, req.headers()));
+        // Only origin-form requests, not absolute-form proxy request targets.
+        let allowed = req.uri().scheme().is_none() && req.uri().authority().is_none()
+            && req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .is_some_and(|peer| routes::is_shared_library_request(addr, peer.0, req.headers(), state.shared_library_https));
         if !allowed {
             return with_security_headers(api_error_response(ApiError::not_found("未找到资源")));
         }
