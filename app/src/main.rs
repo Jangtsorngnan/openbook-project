@@ -6,7 +6,7 @@ use openbook_server::{AppConfig, AppState, build_router};
 use std::env;
 use std::fs;
 use std::io::{self, IsTerminal, Read};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -38,6 +38,9 @@ enum Commands {
         /// 显式指定本机工作区；旧私人目录优先，最后尝试相邻公共示例目录
         #[arg(long)]
         library_dir: Option<PathBuf>,
+        /// 显式共享给同网段设备的只读书库；必须绑定实际私网 IPv4 地址
+        #[arg(long)]
+        shared_library_dir: Option<PathBuf>,
         /// 启动后自动打开浏览器书架
         #[arg(long)]
         open: bool,
@@ -352,6 +355,7 @@ async fn main() {
         port: 8787,
         site_only: false,
         library_dir: None,
+        shared_library_dir: None,
         open: false,
         query_only_vector: false,
     });
@@ -402,6 +406,7 @@ async fn main() {
             port,
             site_only,
             library_dir,
+            shared_library_dir,
             open,
             query_only_vector,
         } => {
@@ -410,16 +415,33 @@ async fn main() {
                 std::process::exit(1);
             }
             let direct_books = env::var("OBL_BOOKS_DIR").unwrap_or_default();
-            let direct = !direct_books.trim().is_empty();
+            let configured_workspace = env::var_os("OBL_LIBRARY_DIR").filter(|v| !v.to_string_lossy().trim().is_empty());
+            let shared_library_dir = shared_library_dir.or_else(|| {
+                env::var_os("OBL_SHARED_LIBRARY_DIR")
+                    .filter(|v| !v.to_string_lossy().trim().is_empty())
+                    .map(PathBuf::from)
+            });
+            let shared = shared_library_dir.is_some();
+            if shared {
+                if site_only || library_dir.is_some() || configured_workspace.is_some() || !direct_books.trim().is_empty() {
+                    eprintln!("共享书库不能与站内副本、私人书库或 OBL_BOOKS_DIR 混用");
+                    std::process::exit(1);
+                }
+                if !host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_private()) {
+                    eprintln!("共享书库必须通过 --host 指定实际局域网私有 IPv4 地址");
+                    std::process::exit(1);
+                }
+            }
+            let direct = shared || !direct_books.trim().is_empty();
             if site_only && direct {
                 eprintln!("站内模式与 OBL_BOOKS_DIR 不能同时使用");
                 std::process::exit(1);
             }
 
             let books_dir = if direct {
-                let p = PathBuf::from(direct_books.trim());
+                let p = shared_library_dir.unwrap_or_else(|| PathBuf::from(direct_books.trim()));
                 if !p.is_dir() {
-                    eprintln!("OBL_BOOKS_DIR 不是有效目录：{}", p.display());
+                    eprintln!("共享书库或 OBL_BOOKS_DIR 不是有效目录：{}", p.display());
                     std::process::exit(1);
                 }
                 fs::canonicalize(&p).unwrap_or(p)
@@ -444,7 +466,7 @@ async fn main() {
             } else {
                 "127.0.0.1"
             };
-            let url = format!("http://{}:{}/", display_host, port);
+            let url = format!("http://{}:{}/", if shared { host.as_str() } else { display_host }, port);
             if open && is_loopback_host(&host) && already_running(&host, port) {
                 println!("当前版本的 Rust 开放书库已在运行，正在打开书架。");
                 open_browser(&url);
@@ -512,6 +534,10 @@ async fn main() {
                 embedder: None,
                 vector_readonly,
             });
+            if shared {
+                Arc::get_mut(&mut state).expect("new state").shared_library_addr =
+                    Some(listener.local_addr().expect("bound listener"));
+            }
             // Indexing is lazy: never warm private books or download models at service startup.
             Arc::get_mut(&mut state).expect("new state").ai_private_local_mode = listener.local_addr().is_ok_and(|addr| addr.ip().is_loopback()) && env::var("OBL_AI_LOCAL_ONLY").is_ok_and(|v| v == "1");
             if !site_only && !direct && listener.local_addr().is_ok_and(|addr| addr.ip().is_loopback()) {
@@ -527,6 +553,8 @@ async fn main() {
             println!("OpenBook Rust 服务已启动：{}", url);
             if let Some(ws) = &workspace {
                 println!("本机工作区书库：{}", ws.display());
+            } else if shared {
+                println!("运行模式：显式只读局域网共享书库（同 /24 网段）");
             } else if site_only {
                 println!("运行模式：仅站内副本（--site-only）");
             }

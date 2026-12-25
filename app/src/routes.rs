@@ -131,6 +131,48 @@ pub fn is_personal_request(peer: SocketAddr, headers: &HeaderMap) -> bool {
     !forwarded
 }
 
+/// Direct sharing is an explicit LAN-only read surface. Unlike the personal
+/// path, a private listener may serve peers from the same conservative /24,
+/// but never loopback proxies, public peers, or forwarded browser requests.
+pub(crate) fn is_shared_library_request(addr: SocketAddr, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    let (IpAddr::V4(local), IpAddr::V4(remote)) = (addr.ip(), peer.ip()) else {
+        return false;
+    };
+    if !local.is_private() || !remote.is_private()
+        || local.octets()[..3] != remote.octets()[..3] {
+        return false;
+    }
+    let authority = addr.to_string();
+    let bare = local.to_string();
+    let host_ok = headers.get(header::HOST).and_then(|v| v.to_str().ok())
+        .is_some_and(|host| host == authority || (addr.port() == 80 && host == bare));
+    if !host_ok { return false; }
+    if headers.keys().any(|key| {
+        let name = key.as_str();
+        name == "forwarded" || name.starts_with("x-forwarded-") || name == "x-real-ip"
+    }) {
+        return false;
+    }
+    match headers.get("sec-fetch-site") {
+        None => (),
+        Some(v) if matches!(v.to_str(), Ok("none" | "same-origin")) => (),
+        _ => return false,
+    }
+    let origin_ok = headers.get(header::ORIGIN).is_none_or(|v| {
+        v.to_str().is_ok_and(|origin|
+            origin == format!("http://{authority}")
+                || (addr.port() == 80 && origin == format!("http://{bare}")))
+    });
+    origin_ok
+}
+
+fn direct_access_allowed(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    match state.shared_library_addr {
+        Some(addr) => is_shared_library_request(addr, peer, headers),
+        None => is_personal_request(peer, headers),
+    }
+}
+
 fn cookie_header_str(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::COOKIE).and_then(|v| v.to_str().ok())
 }
@@ -177,8 +219,11 @@ pub fn resolve_book(
         return library.book(state, key, edition);
     }
 
-    if state.direct && !is_personal_request(peer, headers) {
+    if state.direct && !direct_access_allowed(state, peer, headers) {
         return Err(ApiError::not_found("未找到书籍"));
+    }
+    if state.shared_library_addr.is_some() && action != Action::Read {
+        return Err(ApiError::forbidden("局域网共享书库只读"));
     }
     if state.direct || (local_req && re_local_key().is_match(key)) {
         let root = if state.direct {
@@ -233,7 +278,7 @@ fn collect_visible_books(
         items.extend(library.summaries());
     }
 
-    if state.direct && !is_personal_request(peer, headers) { return (admin, items); }
+    if state.direct && !direct_access_allowed(state, peer, headers) { return (admin, items); }
     if state.direct || local_req {
         let root = if state.direct {
             Some(state.books_dir.as_path())
@@ -1234,4 +1279,44 @@ pub async fn post_ai_deep_research(
     resp.headers_mut()
         .insert("x-accel-buffering", HeaderValue::from_static("no"));
     resp
+}
+
+#[cfg(test)]
+mod shared_library_access_tests {
+    use super::*;
+    fn addr(s: &str) -> SocketAddr { s.parse().unwrap() }
+    fn headers(host: &'static str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static(host));
+        h
+    }
+    #[test]
+    fn shared_library_is_direct_same_origin_same_subnet_only() {
+        let listener = addr("192.168.10.1:8787");
+        let peer = addr("192.168.10.42:50000");
+        let valid = headers("192.168.10.1:8787");
+        assert!(is_shared_library_request(listener, peer, &valid));
+        for other in ["192.168.11.42:50000", "8.8.8.8:50000", "127.0.0.1:50000", "[::1]:50000"] {
+            assert!(!is_shared_library_request(listener, addr(other), &valid));
+        }
+        assert!(!is_shared_library_request(addr("0.0.0.0:8787"), peer, &valid));
+        assert!(!is_shared_library_request(listener, peer, &headers("192.168.10.1")));
+        assert!(!is_shared_library_request(listener, peer, &headers("localhost:8787")));
+        for key in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip"] {
+            let mut h = valid.clone();
+            h.insert(key, HeaderValue::from_static("ignored"));
+            assert!(!is_shared_library_request(listener, peer, &h));
+        }
+        for site in ["cross-site", "same-site"] {
+            let mut h = valid.clone();
+            h.insert("sec-fetch-site", HeaderValue::from_static(site));
+            assert!(!is_shared_library_request(listener, peer, &h));
+        }
+        let mut origin = valid.clone();
+        origin.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        origin.insert(header::ORIGIN, HeaderValue::from_static("http://192.168.10.1:8787"));
+        assert!(is_shared_library_request(listener, peer, &origin));
+        origin.insert(header::ORIGIN, HeaderValue::from_static("https://example.org"));
+        assert!(!is_shared_library_request(listener, peer, &origin));
+    }
 }
