@@ -178,7 +178,7 @@ fn cookie_header_str(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn is_admin_req(state: &AppState, headers: &HeaderMap) -> bool {
-    state.auth.is_admin(cookie_header_str(headers))
+    state.shared_library_addr.is_none() && state.auth.is_admin(cookie_header_str(headers))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -474,6 +474,7 @@ pub async fn get_books(
                 Json(json!({
                     "admin": admin,
                     "direct_view": state.direct,
+                    "shared_library": state.shared_library_addr.is_some(),
                     "library_downloads": personal,
                     "personal_local": personal_local,
                     "books": books
@@ -884,6 +885,11 @@ pub struct SearchQuery {
 }
 
 pub async fn get_search_status(State(state): State<Arc<AppState>>) -> Response {
+    if state.shared_library_addr.is_some() {
+        return (StatusCode::OK, Json(json!({
+            "enabled": false, "ready": false, "indexing": false, "readonly": true
+        }))).into_response();
+    }
     let status = state.vector_engine.status();
     // Never return configuration, paths or provider error text to an anonymous caller.
     (StatusCode::OK, Json(json!({
@@ -910,6 +916,9 @@ pub async fn get_search(
         return api_error_response(ApiError::bad_request(
             "不支持的搜索模式，请使用 semantic 或 exact",
         ));
+    }
+    if state.shared_library_addr.is_some() && mode == "semantic" {
+        return api_error_response(ApiError::forbidden("局域网共享书库仅支持精确检索"));
     }
     if query.q.chars().count() > 500 {
         return api_error_response(ApiError::bad_request("搜索词过长"));
