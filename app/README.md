@@ -6,7 +6,7 @@
 
 按 [安装说明](RELEASE.md) 下载 Windows 程序包，解压后双击「启动.bat」。若从源码拉取，安装 Rust stable 后启动器会增量构建发布版。打开 http://127.0.0.1:8787/ 即可阅读。
 
-要读自己的书库，从程序根目录运行 `app\run.cmd serve --library-dir "完整书库路径"`，或设置 `OBL_LIBRARY_DIR`。也可在「公共」书架从默认 GitHub 公版书库按需下载。
+要读自己的书库，从程序根目录运行 `app\run.cmd serve --library-dir "完整书库路径"`，或设置 `OBL_LIBRARY_DIR`。也可用 `app\run.cmd library-path --set "完整书库路径"` 保存以后启动默认使用的私人书库，空目录也可选择。用 `library-path --reset` 恢复自动发现。单次命令和环境变量优先于记忆位置。也可在「公共」书架从默认 GitHub 公版书库按需下载。
 
 未指定路径时，本机启动会优先识别相邻的 `openbook-library` 或 `书库`，然后才找公版示例。对外监听时不会自动加载本机工作区。书名下切换译本，工作台设置中可选底本；个人修改保存在当前浏览器。已上架的站内副本统一在公共书架展示。
 

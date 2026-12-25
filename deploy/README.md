@@ -86,7 +86,7 @@ systemctl --user enable --now openbook.service
 ./app/openbook-server serve --host 192.168.1.20 --port 8788 --shared-library-dir /path/to/shared-books --tls-cert /path/to/server.pem --tls-key /path/to/server-key.pem
 ~~~
 
-也可在服务环境中成对设置 `OBL_TLS_CERT`、`OBL_TLS_KEY`。HTTPS 仍遵守相同的只读、同网段、准确 Host/Origin 及拒绝转发请求限制。局域网 IP 一般不可申请公信 CA 证书；若使用私有 CA，由访问设备的使用者明确核对并信任证书，不要绕过浏览器提示。先用独立端口验收并保留旧 HTTP 地址，以免旧浏览器缓存、进度、草稿和私人目录授权无法访问（HTTP 与 HTTPS 属于不同来源）。支持文件夹选择的浏览器需重新授权，其他浏览器继续使用文件或 ZIP 导入。
+也可在服务环境中成对设置 `OBL_TLS_CERT`、`OBL_TLS_KEY`。HTTPS 仍遵守相同的只读、同网段、准确 Host/Origin 及拒绝转发请求限制。局域网 IP 一般不可申请公信 CA 证书；若使用私有 CA，由访问设备的使用者明确核对并信任证书，不要绕过浏览器提示。先用独立端口验收并保留旧 HTTP 地址，以免旧浏览器缓存、进度、草稿和私人目录授权无法访问（HTTP 与 HTTPS 属于不同来源）。支持文件夹选择的浏览器需重新授权；其他浏览器可解压书籍包后用本机阅读器打开。HTTP 与 HTTPS 并行时各用独立的数据目录。
 
 ## 低功耗 ARM 设备
 
