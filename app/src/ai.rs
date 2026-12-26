@@ -1122,7 +1122,7 @@ fn search_visible_books_sync(
         if !public_site.is_empty() {
             if let Ok(sem) = state
                 .vector_engine
-                .search(&public_site, query, &[], None, Some(max_hits))
+                .search(&public_site, query, &[], None, Some(max_hits), false)
             {
             for hit in sem.hits {
                 let key = (

@@ -5,6 +5,7 @@ const code=shaCode+'\n'+fs.readFileSync(path.join(__dirname,'../web/public-sourc
 const hash=x=>createHash('sha256').update(x).digest('hex'), encode=JSON.stringify;
 const ROOT='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/sources.json';
 const BUILTIN='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json';
+const MIRROR='https://gitee.com/api/v5/repos/bywms233_admin/openbook-public-library/contents/catalog.json?ref=main';
 function fixture(books,{blocks,catalogFields={},canonical=false}={}){
   const routes=new Map(),calls=[],timers=[],sources=[],cache=new Map();
   for(const [i,title] of books.entries()){
@@ -21,7 +22,7 @@ function fixture(books,{blocks,catalogFields={},canonical=false}={}){
     function node(tag){return {tag,children:[],replaceChildren(){this.children=[]},append(...children){this.children.push(...children)}}}
     const pick=node('select'),loc={search:i==null?'':'?source='+sources[i].id,origin:'https://reader.example'};
     this.lastPicker=pick;
-    const context={URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,setTimeout:(fn,ms)=>{timers.push(ms);return setTimeout(fn,ms);},clearTimeout,crypto:options.forceSoftware?{}:webcrypto,BookLanguages:{code:x=>x||''},location:loc,
+    const context={URL,URLSearchParams,TextEncoder,TextDecoder,AbortController,atob,setTimeout:(fn,ms)=>{timers.push(ms);return setTimeout(fn,ms);},clearTimeout,crypto:options.forceSoftware?{}:webcrypto,BookLanguages:{code:x=>x||''},location:loc,
       document:{querySelector:()=>pick,createElement:node},local,options,
       localStorage:{getItem:k=>cache.get(k)??null,setItem:(k,v)=>cache.set(k,v),get length(){return cache.size},key:i=>[...cache.keys()][i]},
       fetch:async (u,opts)=>{calls.push(u);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');
@@ -249,11 +250,11 @@ test('live default catalog tries only a verified active official alternative, no
   assert.equal(backup.error,null);assert.equal(backup.source.url,f.sources[0].url);
   assert.equal(results[0].id,'my-copy');assert.equal(results[1].title,'Mirror');
   assert.notEqual(results[1].id,(await first.request('books')).books[1].id);
-  assert.deepEqual(f.calls,['/api/public-sources',BUILTIN,f.sources[0].url]);
+  assert.deepEqual(f.calls,['/api/public-sources',BUILTIN,MIRROR,f.sources[0].url]);
   f.calls.length=0;f.routes.delete(f.sources[0].url);
   const unavailable=await f.open(null,local,fresh);
   assert.ok(unavailable.error);assert.deepEqual(JSON.parse(JSON.stringify((await unavailable.request('books')).books)),[{id:'my-copy',local:true}]);
-  assert.deepEqual(f.calls,['/api/public-sources',BUILTIN,f.sources[0].url]);
+  assert.deepEqual(f.calls,['/api/public-sources',BUILTIN,MIRROR,f.sources[0].url]);
   // Non-default explicit/manual use keeps its established offline catalog.
   const previous=await f.open(0,local);
   assert.equal((await previous.request('books')).books[1].title,'Mirror');
@@ -266,9 +267,15 @@ test('live default valid empty is authoritative and revoked cached official neve
   assert.equal(empty.error,null);assert.equal((await empty.request('books')).books.length,0);
   assert.deepEqual(f.calls,['/api/public-sources',BUILTIN]);
   f.calls.length=0;f.routes.delete(BUILTIN);f.routes.set('/api/public-sources',site([]));
+  const mirrorCatalog=Buffer.from(encode({schema:1,books:[]}));
+  f.routes.set(MIRROR,encode({type:'file',encoding:'base64',size:mirrorCatalog.length,content:mirrorCatalog.toString('base64')}));
+  const mirror=await f.open(null,null,{liveOnly:true});
+  assert.equal(mirror.error,null);assert.equal((await mirror.request('books')).books.length,0);
+  assert.deepEqual(f.calls,['/api/public-sources',BUILTIN,MIRROR]);
+  f.calls.length=0;f.routes.delete(MIRROR);
   const failed=await f.open(null,null,{liveOnly:true});
   assert.ok(failed.error);assert.equal((await failed.request('books')).books.length,0);
-  assert.deepEqual(f.calls,['/api/public-sources',BUILTIN]);
+  assert.deepEqual(f.calls,['/api/public-sources',BUILTIN,MIRROR]);
   // An unavailable registry may retain stale discovery data for manual use,
   // but not resurrect it as an automatic live backup.
   f.routes.set('/api/public-sources',site(f.sources));
@@ -276,7 +283,7 @@ test('live default valid empty is authoritative and revoked cached official neve
   f.calls.length=0;f.routes.delete('/api/public-sources');f.routes.delete(ROOT);
   const stale=await f.open(null,null,{liveOnly:true});
   assert.ok(stale.error);assert.equal((await stale.request('books')).books.length,0);
-  assert.deepEqual(f.calls,['/api/public-sources',ROOT,BUILTIN]);
+  assert.deepEqual(f.calls,['/api/public-sources',ROOT,BUILTIN,MIRROR]);
 });
 
 test('SHA-256 fallback matches standard and native digest for empty, abc, multi-block, binary and offset views',async()=>{
@@ -316,11 +323,12 @@ test('automatic live catalog probes are bounded to eight seconds, ordinary files
   const live=await f.open(null,null,{liveOnly:true});
   assert.equal(live.source.url,f.sources[0].url);
   assert.equal(f.timers[0],10000);  // registry trust policy unchanged
-  assert.equal(f.timers.length,3);  // registry + canonical + approved fallback
+  const catalogProbes=f.timers.length;
+  assert.equal(catalogProbes,4);  // registry + canonical + Gitee + approved fallback
   assert.ok(f.timers.slice(1).every(ms=>ms>0&&ms<=8000));
   const id=(await live.request('books')).books[0].id;
   await live.request('book/'+id+'/chapter/C001?edition=V1');
-  assert.ok(f.timers.slice(3).length>0&&f.timers.slice(3).every(ms=>ms===30000));
+  assert.ok(f.timers.slice(catalogProbes).length>0&&f.timers.slice(catalogProbes).every(ms=>ms===30000));
   f.timers.length=0;
   await f.open(0);
   assert.deepEqual(f.timers,[10000,30000]); // established explicit/manual behavior

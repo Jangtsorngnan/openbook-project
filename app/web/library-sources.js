@@ -110,7 +110,8 @@
 
   function query(){
     const advanced=$('#advancedSearch').open;
-    return new URLSearchParams({q:$('#search').value,field:advanced?$('#searchField').value:'all',
+    const field=advanced?$('#searchField').value:'all';
+    return new URLSearchParams({q:$('#search').value,field:field==='content'?'all':field,
       language:advanced?$('#searchLanguage').value:''}).toString();
   }
 

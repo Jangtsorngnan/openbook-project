@@ -12,7 +12,7 @@ import hashlib
 import os
 from pathlib import Path
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -50,9 +50,15 @@ class Handler(SimpleHTTPRequestHandler):
                 "/api/books": {"admin": False, "personal_local": True, "books": BOOKS},
                 "/api/public-sources": [SEARCH_SOURCE],
                 "/api/libraries": {"sources": [], "copies": []},
-                "/api/search/status": {"enabled": True},
+                "/api/search/status": {"enabled": True, "ready": False},
                 "/api/search": {"matched_book_ids": ["three", "unlisted", "local"]},
             }.get(url.path, {})
+            query = parse_qs(url.query)
+            if url.path == '/api/search' and query.get('field') == ['content']:
+                match = 'two' if query.get('mode') == ['exact'] else 'three'
+                payload = {'matched_book_ids': [match], 'hits': [dict(book_id=match,chapter_id='C002',block_id='P003')]}
+                if match == 'three' and query.get('q') == ['索引正在准备']:
+                    payload = {'matched_book_ids': [], 'hits': [], 'index_status': {'ready': False}}
             data = json.dumps(payload, ensure_ascii=False).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -163,6 +169,20 @@ def exercise(browser, origin, width, screenshots=None):
         expect(panel).to_be_visible()
         expect(scope).to_have_value("all")
         expect(semantic).to_be_checked()
+        search.fill('只有正文可以匹配')
+        scope.select_option('content')
+        expect(grid.locator('.card h3')).to_have_text('陌生的远方')
+        expect(grid.locator('.book-link')).to_have_attribute('href','#/read/three/C002/P003')
+        requests.clear()
+        search.fill('索引正在准备')
+        expect(grid.locator('.card h3')).to_have_text('哲学导论')
+        assert [parse_qs(urlsplit(url).query)['mode'][0] for url in requests if '/api/search?' in url] == ['semantic', 'exact']
+        search.fill('只有正文可以匹配')
+        semantic.uncheck()
+        expect(grid.locator('.card h3')).to_have_text('哲学导论')
+        expect(grid.locator('.book-link')).to_have_attribute('href','#/read/two/C002/P003')
+        assert any('mode=exact' in url and 'field=content' in url for url in requests)
+        scope.select_option('all')
         # Switching to the private shelf prevents a semantic request.
         page.locator('#shelves [data-shelf="local"]').click()
         requests.clear()

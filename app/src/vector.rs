@@ -2050,6 +2050,7 @@ impl VectorEngine {
         required_tags: &[String],
         shelf_filter: Option<&str>,
         limit: Option<usize>,
+        content_only: bool,
     ) -> Result<VectorSearchResponse, ApiError> {
         if !self.enabled {
             return Err(ApiError::new(http::StatusCode::SERVICE_UNAVAILABLE, "语义检索未启用，请使用精确搜索"));
@@ -2162,7 +2163,6 @@ impl VectorEngine {
         let min_score = emb.min_score();
 
         // Score chunks strictly within the eligible visible books under a fast read lock.
-        let mut book_best_score: Vec<(String, f32)> = Vec::new();
         let mut all_hits: Vec<VectorSearchHit> = Vec::new();
 
         {
@@ -2190,11 +2190,11 @@ impl VectorEngine {
 
                 // Keep top MAX_HITS_PER_BOOK chunks for this book.
                 let mut per_book: Vec<(usize, f32)> = Vec::new();
-                for idx in 0..shard.chunks.len() {
-                    if let Some(ref permitted) = allowed_chapters {
-                        if !permitted.contains(&shard.chunks[idx].chapter_id) {
-                            continue;
-                        }
+                for (idx, meta) in shard.chunks.iter().enumerate() {
+                    if (content_only && meta.side == "overview")
+                        || allowed_chapters.as_ref().is_some_and(|chapters| !chapters.contains(&meta.chapter_id))
+                    {
+                        continue;
                     }
                     let offset = idx * shard.dims;
                     let cvec = &shard.vectors[offset..offset + shard.dims];
@@ -2205,12 +2205,7 @@ impl VectorEngine {
                     per_book.push((idx, score));
                 }
 
-                if per_book.is_empty() {
-                    continue;
-                }
                 per_book.sort_by(|a, b| b.1.total_cmp(&a.1));
-                let best = per_book[0].1;
-                book_best_score.push((book.id.clone(), best));
 
                 for (idx, score) in per_book.into_iter().take(MAX_HITS_PER_BOOK) {
                     let meta = &shard.chunks[idx];
@@ -2243,7 +2238,6 @@ impl VectorEngine {
 
         // Derive matched_book_ids directly from returned Top-K hits in best-score descending order,
         // keeping summary counts, hit cards, and shelf cards 100% consistent.
-        let _ = &book_best_score;
         let mut matched_book_ids: Vec<String> = Vec::new();
         for hit in &all_hits {
             if !matched_book_ids.contains(&hit.book_id) {
@@ -2293,7 +2287,7 @@ mod privacy_tests {
         assert_eq!(engine.status().provider, "disabled");
         assert!(!engine.status().indexing);
         assert!(!tmp.path().join("vectors-public").exists());
-        assert!(engine.search(&[], "test query", &[], None, None).is_err());
+        assert!(engine.search(&[], "test query", &[], None, None, false).is_err());
     }
 
     #[test]
@@ -2382,7 +2376,7 @@ mod privacy_tests {
                 Ok(texts
                     .iter()
                     .map(|t| {
-                        if t.contains("量子力学") {
+                        if t.contains("量子") {
                             vec![1.0, 0.0, 0.0, 0.0]
                         } else {
                             vec![0.0, 1.0, 0.0, 0.0]
@@ -2468,11 +2462,19 @@ mod privacy_tests {
         assert!(ro_engine.status().ready);
         assert!(!ro_engine.status().indexing);
 
+        let candidates = [(folder, book)];
         let resp = ro_engine
-            .search(&[(folder.clone(), book.clone())], "量子叠加态", &[], None, None)
+            .search(&candidates, "量子叠加态", &[], None, None, false)
             .unwrap();
         assert_eq!(resp.matched_book_ids, vec!["physics-demo".to_string()]);
+        assert!(resp.hits.iter().any(|hit| hit.side == "overview"));
+        let passages = ro_engine
+            .search(&candidates, "量子叠加态", &[], None, None, true)
+            .unwrap();
+        assert_eq!(passages.hits.len(), 1);
+        assert_eq!(passages.hits[0].block_id, "B1");
+        assert_ne!(passages.hits[0].side, "overview");
         assert_eq!(ro_emb.passage_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(ro_emb.query_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ro_emb.query_calls.load(Ordering::SeqCst), 2);
     }
 }

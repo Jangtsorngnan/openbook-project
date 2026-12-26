@@ -127,6 +127,9 @@ def exercise(browser, url, width):
     state['update']=True
     page.reload()
     expect(page.locator('#shelf')).to_have_attribute('data-view','list')
+    expect(page.locator('#shelfName')).to_have_text('私人书架')
+    expect(grid.locator('.card')).to_have_count(3)
+    page.locator('#shelves [data-shelf="catalog"]').click()
     expect(catalog.locator('.card')).to_have_count(2)
     expect(page.locator('#shelfView')).to_be_hidden()
     page.get_by_role('button',name='同名书 · 更新',exact=True).click()

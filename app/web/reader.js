@@ -442,7 +442,6 @@ const Reader=(() => {
     const focus=rect&&rect.bottom>viewport.top&&rect.top<viewport.bottom?picked.dataset.id:null;
     const u=new URL(location.href);u.searchParams.delete('mode');history.replaceState(null,'',u);
     clearSentenceHighlights();closeCopyMenu();
-    clearTimeout(focusTimer);
     state.suppressAutoFocusUntil=performance.now()+400;
     anchored(()=>{
       view=next;
@@ -581,6 +580,7 @@ const Reader=(() => {
     const show=active&&(refOpen||aiOpen);
     mobileToolsOpen=small.matches&&show;
     refPane.hidden=!refOpen;
+    $('#refReopen').hidden=!active||asReader()||small.matches||refOpen;
     $('#refEnabled').checked=refEnabled;
     $('#refAutoSetting').hidden=!refOpen||asReader();
     $('#auxSplit').hidden=small.matches?!show:!(aiOpen&&refOpen);
@@ -601,8 +601,8 @@ const Reader=(() => {
     syncAuxPanels();
     $('#auxToggle').focus({preventScroll:true});
   }
-  function visibleTextBlock(preferredId){
-    const wr=readerWrap.getBoundingClientRect(),mid=wr.top+wr.height/2;
+  function visibleTextBlock(preferredId,wr=readerWrap.getBoundingClientRect(),line){
+    const mid=line??wr.top+wr.height/2;
     const isText=el=>el?.matches('.passage,.blk')&&state.blockById.has(el.dataset.id)&&!['figure','note'].includes(state.blockById.get(el.dataset.id).kind);
     const visible=el=>{
       if(!isText(el))return false;
@@ -613,7 +613,9 @@ const Reader=(() => {
     // Normally locate the text immediately at the visible center. Avoid walking
     // every paragraph for a scrolling chapter; scan only at images/blank areas.
     const centerX=wr.left+wr.width/2;
-    for(const y of [mid,wr.top+wr.height*.28,wr.top+wr.height*.72]){
+    const probes=line===undefined?[mid,wr.top+wr.height*.28,wr.top+wr.height*.72]:[mid,mid+20,mid-20];
+    for(const y of probes){
+      if(y<=wr.top||y>=wr.bottom)continue;
       const hit=document.elementFromPoint(centerX,y)?.closest('.passage,.blk');
       if(content.contains(hit)&&visible(hit))return hit;
     }
@@ -630,7 +632,7 @@ const Reader=(() => {
     referenceLayoutRaf=requestAnimationFrame(()=>{
       referenceLayoutRaf=0;
       if(!active||small.matches||panelEl.hidden||refPane.hidden)return;
-      if(asReader())syncReadReference();else syncWorkspaceScroll(true);
+      if(asReader())syncReadReference();else syncWorkspaceScroll();
     });
   }
   function scheduleAiContext(){
@@ -676,7 +678,8 @@ const Reader=(() => {
     $('#refEnabled').addEventListener('change',e=>setReference(e.target.checked,true));
     $('#refAuto').onchange=e=>setReferenceFollow(e.target.checked);
     $('#set-target').onchange=saveDraftName;
-    $('#refClose').onclick=()=>setReference(false);
+    $('#refClose').onclick=()=>{setReference(false);$('#refReopen').focus({preventScroll:true});};
+    $('#refReopen').onclick=()=>{setReference(true);$('#refClose').focus({preventScroll:true});};
     $('#auxToggle').onclick=()=>{
       if(mobileToolsOpen){closeMobileTools();return}
       if($('#aiEnabled').checked)window.OpenBookAI?.open('chat');
@@ -1269,7 +1272,7 @@ const Reader=(() => {
       if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
       return false;
     }
-    active=false;mobileToolsOpen=false;window.OpenBookAI?.clearContext();window.OpenBookAI?.close();einkJump=null;clearSentenceHighlights();clearTimeout(focusTimer);
+    active=false;mobileToolsOpen=false;window.OpenBookAI?.clearContext();window.OpenBookAI?.close();einkJump=null;clearSentenceHighlights();
     closeCopyMenu();state.current=state.book=null;state.chapters=[];
     state.blockById.clear();state.blockChapter.clear();state.wsRows.clear();
     state.raw={versions:{},images:new Map()};drafts=[];
@@ -1392,6 +1395,7 @@ const Reader=(() => {
     renderWsMode();
     if (state.current) state.wsRows.forEach((_row, id) => updateWsRowView(id));
     syncExtraReference();
+    scheduleReferenceLayout();
     scheduleSentenceSelection();
   }
   function setReferenceFollow(follow){
@@ -2063,32 +2067,46 @@ const Reader=(() => {
     wsList.scrollTo({ top: Math.max(0, top), behavior });
   }
 
-  function syncWorkspaceScroll(layoutChanged=false) {
-    if(asReader()||!active||panelEl.hidden||refPane.hidden)return;
-    if (trackingPane&&!layoutChanged) return;
-    const ch = state.current, id = state.focusId;
-    if (!ch || !id) return;
-    const row = state.wsRows.get(id);
-    const el = blockEl(id);
-    if (!row || !el) return;
-    const wr = readerWrap.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    const mid = wr.top + wr.height / 2;
-    const f = Math.min(1, Math.max(0, (mid - r.top) / Math.max(1, r.height)));
-    const wl = wsList;
-    const lr = wl.getBoundingClientRect();
-    const rr = row.getBoundingClientRect();
-    const rowTop = rr.top - lr.top + wl.scrollTop;
-    const raw = rowTop + f * rr.height - wl.clientHeight * 0.5;
-    const room=wl.clientHeight-rr.height;
-    const target = room>=12
-      ? Math.max(rowTop-room+6,Math.min(rowTop-6,raw))
-      : rowTop-5+(Math.min(1,Math.max(0,wr.top-r.top)/Math.max(1,r.height-wr.height))) * Math.max(0,-room);
-    const max = Math.max(0, wl.scrollHeight - wl.clientHeight);
-    const next = Math.min(max, Math.max(0, target));
-    if (Math.abs(wl.scrollTop - next) > 0.5) wl.scrollTop = next;
+  function syncReferenceBlock(pane,block,progress){
+    const viewport=pane.getBoundingClientRect(),rect=block.getBoundingClientRect();
+    const height=pane.clientHeight;
+    if(!height||!rect.height)return;
+    const top=rect.top-viewport.top+pane.scrollTop;
+    const inset=Math.min(8,height/10),overflow=rect.height-height+2*inset;
+    const desired=overflow>0
+      ?top-inset+progress*overflow
+      :Math.max(top+rect.height-height+inset,Math.min(top-inset,top+rect.height*progress-height/2));
+    const next=Math.max(0,Math.min(pane.scrollHeight-height,desired));
+    if(Math.abs(pane.scrollTop-next)>.5)pane.scrollTop=next;
   }
 
+  let workspaceBoundary=0;
+  function workspaceReadingLine(viewport){
+    const travel=readerWrap.scrollHeight-readerWrap.clientHeight;
+    const transition=Math.min(travel/2,viewport.height*.45);
+    if(transition<=1)return viewport.top;
+    const start=Math.min(1,Math.max(0,readerWrap.scrollTop/transition));
+    const end=Math.min(1,Math.max(0,(travel-readerWrap.scrollTop)/transition));
+    return viewport.top+viewport.height*(.44*start*end+1-end);
+  }
+  function syncWorkspaceScroll(){
+    if(asReader()||!active||panelEl.hidden||refPane.hidden||trackingPane)return;
+    const id=state.focusId,el=blockEl(id);
+    if(!el)return;
+    const viewport=readerWrap.getBoundingClientRect(),rect=el.getBoundingClientRect();
+    const hiddenHeight=rect.height-viewport.height;
+    const progress=workspaceBoundary<0?0:workspaceBoundary>0?1:Math.max(0,Math.min(1,hiddenHeight>0
+      ?(viewport.top-rect.top)/hiddenHeight
+      :(workspaceReadingLine(viewport)-rect.top)/Math.max(1,rect.height)));
+    const row=state.wsRows.get(id);
+    if(workspaceBoundary<0)wsList.scrollTop=0;
+    else if(row)syncReferenceBlock(wsList,row,progress);
+    const extra=$('#extraRefText');
+    if(!$('#extraReference').hidden&&extra.dataset.id===id&&extra.hasAttribute('data-alignable')){
+      if(workspaceBoundary<0)extra.parentElement.scrollTop=0;
+      else syncReferenceBlock(extra.parentElement,extra,progress);
+    }
+  }
   function scrollPageToBlock(el, focusCaret = false) {
     if (!el) return;
     state.suppressAutoFocusUntil = performance.now() + 1000;
@@ -2103,6 +2121,7 @@ const Reader=(() => {
     if (!state.current || !state.blockById.has(id)) return;
     if (state.blockById.get(id)?.kind==='figure'&&!opts.explicitFigure)return;
     deferredFocus=false;
+    workspaceBoundary=0;
     if (state.focusId === id) {
       if (opts.scrollPage) scrollPageToBlock(blockEl(id), opts.focusPage);
       positionToggleForFocus();
@@ -2135,6 +2154,7 @@ const Reader=(() => {
     positionToggleForFocus();
     markFocusDirty();
     if (opts.scrollPage) scrollPageToBlock(el, opts.focusPage);
+    else scheduleReferenceLayout();
   }
 
   function pickCenterBlock() {
@@ -2143,19 +2163,27 @@ const Reader=(() => {
     deferredFocus=false;
     if (!state.current) return;
     const wr = readerWrap.getBoundingClientRect();
-    const mid = wr.top + wr.height / 2;
-    // 滞回带：焦点段中心还在屏幕中段附近时不换段，避免滚动时焦点频繁跳动
+    const top=readerWrap.scrollTop,travel=readerWrap.scrollHeight-readerWrap.clientHeight;
+    const boundary=top<=2?-1:travel-top<=2?1:0;
+    if(boundary){
+      const edgeSelector='.blk:not(.note,[data-kind=gap])';
+      const edge=boundary<0?content.querySelector(edgeSelector):Array.from(content.querySelectorAll(edgeSelector)).at(-1);
+      if(edge&&state.focusId!==edge.dataset.id)setFocus(edge.dataset.id,{wsScroll:false});
+      workspaceBoundary=boundary;syncWorkspaceScroll();return;
+    }
+    workspaceBoundary=0;
+    const line=workspaceReadingLine(wr);
     const cur = state.focusId ? blockEl(state.focusId) : null;
-    if (cur) {
+    if (cur?.classList.contains('blk')) {
       const cr = cur.getBoundingClientRect();
-      const band = Math.max(56, Math.min(cr.height * 0.5, wr.height * 0.16));
-      if (Math.abs((cr.top + cr.bottom) / 2 - mid) <= band) {
+      const margin=Math.min(96,wr.height*.14,Math.max(24,cr.height*.25));
+      if (cr.bottom>wr.top&&cr.top<wr.bottom&&line>=cr.top-margin&&line<=cr.bottom+margin) {
         positionToggleForFocus();
         syncWorkspaceScroll();
         return;
       }
     }
-    const best=visibleTextBlock();
+    const best=visibleTextBlock(null,wr,line);
     if (best && best.dataset.id) {
       if (state.focusId !== best.dataset.id) setFocus(best.dataset.id, { instant: true, wsScroll: false });
       else positionToggleForFocus();
@@ -2208,6 +2236,7 @@ const Reader=(() => {
     closeCopyMenu();
     state.current = ch;
     state.focusId = null;
+    workspaceBoundary=0;
     clearSentenceHighlights();
     state.displayOverrides.clear();
     state.refOverrides.clear();
@@ -2290,7 +2319,19 @@ const Reader=(() => {
       readerWrap.scrollTop+=el.getBoundingClientRect().top-readerWrap.getBoundingClientRect().top-data.dy;
     }else if(Number.isFinite(data.y))readerWrap.scrollTop=data.y;
   }
-  let wsSyncRaf = 0, focusTimer = 0, readRefTimer = 0;
+  let wsSyncRaf = 0, readRefTimer = 0;
+  function scheduleWorkspaceFollow(){
+    if(wsSyncRaf)return;
+    wsSyncRaf=requestAnimationFrame(()=>{
+      wsSyncRaf=0;
+      if(performance.now()<state.suppressAutoFocusUntil)syncWorkspaceScroll();
+      else pickCenterBlock();
+    });
+  }
+  readerWrap.addEventListener('wheel',e=>{
+    state.suppressAutoFocusUntil=0;
+    if(!asReader()&&e.deltaY<0&&readerWrap.scrollTop<=2)scheduleWorkspaceFollow();
+  },{passive:true});
   readerWrap.addEventListener('scroll', () => {
     closeCopyMenu();scheduleAiContext();
     if(asReader()){
@@ -2300,16 +2341,7 @@ const Reader=(() => {
       return;
     }
     if (state.current) state.current.scrollTop = readerWrap.scrollTop;
-    if (wsSyncRaf) return;
-    wsSyncRaf = requestAnimationFrame(() => {
-      wsSyncRaf = 0;
-      syncWorkspaceScroll();
-      if (performance.now() < state.suppressAutoFocusUntil) return;
-      clearTimeout(focusTimer);
-      focusTimer = setTimeout(() => {
-        if (performance.now() >= state.suppressAutoFocusUntil) pickCenterBlock();
-      }, 120);
-    });
+    scheduleWorkspaceFollow();
   }, { passive: true });
 
   // ------------------------------------------------------------------ 正文编辑
@@ -3106,7 +3138,6 @@ const Reader=(() => {
     }
     if(!lines.exact.length&&!lines.approx.length){clearSentenceHighlights(false);return;}
     trackingPane=ctx.pane;
-    clearTimeout(focusTimer);
     for(const [mode,ranges] of Object.entries(lines)){
       const name='sent-'+mode;
       if(ranges.length)CSS.highlights.set(name,new Highlight(...ranges));

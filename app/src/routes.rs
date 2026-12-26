@@ -971,6 +971,8 @@ pub async fn get_search(
         } else {
             // Defense in depth: semantic providers never receive workspace/direct
             // books or private site drafts, even when the request is from an admin.
+            let content_only = query.field.as_deref()
+                .is_some_and(|field| field.trim().eq_ignore_ascii_case("content"));
             let public_site = candidates.into_iter()
                 .filter(|(_, book)| !st.direct && book.public && !book.local)
                 .collect::<Vec<_>>();
@@ -979,7 +981,7 @@ pub async fn get_search(
             }
             let sem = st
                 .vector_engine
-                .search(&public_site, &query.q, &tags, shelf, query.limit)?;
+                .search(&public_site, &query.q, &tags, shelf, query.limit, content_only)?;
             Ok::<Value, ApiError>(serde_json::to_value::<VectorSearchResponse>(sem).unwrap())
         }
     })

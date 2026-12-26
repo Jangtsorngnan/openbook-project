@@ -1,6 +1,6 @@
 # OpenBook Project · 进度
 
-打开就能读，不满意译文就一起改。原始想法见 [SLOP_PROMPT](SLOP_PROMPT.md#近期补录)，完成与验证记录见 [DONE](DONE.md)。只列尚未实现或必须验收的内容，已完成的功能及验证移至 DONE。
+打开就能读，不满意译文就一起改。[Slop](SLOP_PROMPT.md#近期补录)保留开发者的原话和设计思路。TODO 只列可执行的下一步与待验收事项，通过验收后写入 [DONE](DONE.md)。
 
 ## 待办
 

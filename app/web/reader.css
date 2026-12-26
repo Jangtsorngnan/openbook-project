@@ -683,7 +683,7 @@ body.extra-ref-left:not(.drawer) #toc{display:none}
 #advancedPreferences>summary{padding:12px 0;color:var(--green);cursor:pointer;font-weight:600}
 #advancedPreferences .setting{min-height:36px}
 #aiApiSettingsShortcut{color:var(--green);padding-left:0}
-#tb-center #aiToggleReader,#tb-center #auxToggle{color:var(--green);padding:5px 7px}
+#tb-center #aiToggleReader,#tb-center #auxToggle,#tb-center #refReopen{color:var(--green);padding:5px 7px}
 @media(min-width:901px){
   #panel{position:relative;box-shadow:none}
 }

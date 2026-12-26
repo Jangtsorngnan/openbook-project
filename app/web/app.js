@@ -97,11 +97,11 @@ const previewObserver=new IntersectionObserver(entries=>{
     }).catch(()=>img.onerror());
   }
 });
-async function serverApi(path,method='GET',data){
+async function serverApi(path,method='GET',data,signal){
   const controller=path==='books'&&method==='GET'?new AbortController():null;
   const timeout=controller&&setTimeout(()=>controller.abort(),8000);
   try{
-    const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store',signal:controller?.signal});
+    const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store',signal:controller?.signal||signal});
     const result=await resp.json().catch(()=>({}));
     if(!resp.ok)throw Error(typeof result.detail==='string'?result.detail:'请求失败，请刷新重试');
     return result;
@@ -279,24 +279,49 @@ function matchesBook(book,query,selected='all'){
     return relatedTerms.some(group=>group.includes(term)&&group.some(contains));
   });
 }
-let searchTimer, searchGeneration=0, semanticIds=[];
+const searchScope=()=>$('#advancedSearch').open?$('#searchField').value:'all';
+function canSearchContent(){
+  return !publicRead&&!shelfOffline&&library.some(b=>!b.browser&&!b.offlineSaved&&!b.unavailable&&!!b.local===(shelf==='local'));
+}
+function canSearchSemantic(){
+  return canSearchContent()&&shelf==='catalog'&&!serverState.shared_library&&serverState.books.some(b=>b.public&&!b.local);
+}
+let searchTimer,searchController,searchIds=[],contentHits=new Map(),contentStatus='';
 function searchShelf(){
-  const generation=++searchGeneration;
   clearTimeout(searchTimer);
-  semanticIds=[];
-  drawShelf();
+  searchController?.abort();
+  searchIds=[];contentHits.clear();contentStatus='';
+  if(!canSearchContent()&&$('#searchField').value==='content')$('#searchField').value='all';
   const query=$('#search').value.trim();
-  if(publicRead||serverState.shared_library===true||!serverState.books?.some(b=>!b.local)||!query||query.length>500||shelf!=='catalog'||shelfOffline||!$('#advancedSearch').open||!$('#semanticSearch').checked||$('#searchField').value!=='all')return;
+  const field=searchScope(),content=field==='content';
+  const semantic=canSearchSemantic()&&$('#semanticSearch').checked&&(content||field==='all')&&$('#advancedSearch').open;
+  const run=!!query&&Array.from(query).length<=500&&(content||semantic);
+  if(content&&query)contentStatus=run?'正在搜索内容…':'搜索词过长';
+  drawShelf();
+  if(!run)return;
+  const controller=new AbortController(),{signal}=controller;
+  searchController=controller;
+  const params=new URLSearchParams({field,shelf:shelf==='local'?'local':'site',q:query});
   searchTimer=setTimeout(async()=>{
     try{
-      const status=await api('search/status');
-      if(!status.enabled||generation!==searchGeneration)return;
-      const params=new URLSearchParams({mode:'semantic',shelf:'site',q:query});
-      const result=await api('search?'+params);
-      if(generation!==searchGeneration||shelf!=='catalog'||$('#shelf').hidden)return;
-      semanticIds=result.matched_book_ids||[];
+      const request=mode=>serverApi('search?'+params+'&mode='+mode,'GET',undefined,signal);
+      let result;
+      if(semantic){
+        try{
+          const status=await serverApi('search/status','GET',undefined,signal);
+          if(status.enabled){
+            const matches=await request('semantic');
+            if(!content||matches.hits?.length||matches.index_status?.ready!==false)result=matches;
+          }
+        }catch(error){if(!content||signal.aborted)throw error;}
+      }
+      if(content&&!result)result=await request('exact');
+      if(signal.aborted||$('#shelf').hidden||!result)return;
+      searchIds=Array.isArray(result.matched_book_ids)?result.matched_book_ids:[];
+      if(content)for(const hit of result.hits||[]){if(!contentHits.has(hit.book_id)&&hit.chapter_id)contentHits.set(hit.book_id,hit);}
+      contentStatus='';
       drawShelf();
-    }catch{/* Local matches stay available when the index is offline. */}
+    }catch{if(content&&!signal.aborted){contentStatus='内容搜索暂不可用';drawShelf();}}
   },350);
 }
 function bookRank(book,query){
@@ -385,7 +410,10 @@ function privateShelf(){
   return [...books.values()];
 }
 function drawShelf(){
-  const personal=privateShelf(),catalogView=shelf==='catalog'&&!browserMode;
+  const contentOption=$('#searchField option[value=content]');
+  contentOption.hidden=contentOption.disabled=!canSearchContent();
+  const selected=searchScope(),query=normalizeTerm($('#search').value),contentQuery=selected==='content'&&!!query;
+  const personal=privateShelf(),catalogView=shelf==='catalog'&&!browserMode&&!contentQuery;
   $('#shelves').hidden=false;
   for(const btn of $('#shelves').children){
     btn.hidden=false;btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
@@ -394,7 +422,7 @@ function drawShelf(){
   $('#sourcesButton').hidden=shelf!=='local';
   $('#sourceBrowse').hidden=!catalogView;
   $('#publicSourcePicker').hidden=shelf!=='catalog'||!browserMode||$('#publicSourcePicker').options.length<2;
-  $('.search-semantic').hidden=publicRead||serverState.shared_library===true||!serverState.books?.some(b=>!b.local)||shelf!=='catalog'||shelfOffline;
+  $('.search-semantic').hidden=!canSearchSemantic();
   $('#grid').hidden=catalogView;$('#publicCatalog').hidden=!catalogView;
   previewObserver.disconnect();
   if(catalogView){
@@ -406,19 +434,22 @@ function drawShelf(){
   const available=shelf==='local'?personal:library.filter(book=>!book.local&&!book.offlineSaved);
   const language=catalogView?($('#advancedSearch').open?$('#searchLanguage').value:''):syncLanguageFilter(available);
   const books=available.filter(book=>BookLanguages.matches(book,language));
-  const query=normalizeTerm($('#search').value),grid=$('#grid');
+  const grid=$('#grid');
   grid.replaceChildren();
-  const selected=$('#advancedSearch').open?$('#searchField').value:'all';
-  const results=query?books.filter(book=>matchesBook(book,query,selected))
+  const results=contentQuery?[]:query?books.filter(book=>matchesBook(book,query,selected))
     .sort((a,b)=>bookRank(a,query)-bookRank(b,query)):books;
-  if(query && shelf==='catalog'){
-    for(const id of semanticIds){
-      const book=books.find(b=>b.id===id&&b.public);
-      if(book&&!results.includes(book))results.push(book);
+  if(searchIds.length&&(contentQuery||query&&shelf==='catalog')){
+    const visible=new Map(books.filter(b=>!b.browser&&(contentQuery||b.public)).map(b=>[b.id,b]));
+    const included=new Set(results.map(book=>book.id));
+    for(const id of searchIds){
+      const book=visible.get(id);
+      if(book&&!included.has(id)){results.push(book);included.add(id);}
     }
   }
   for(const b of results){
     const card=bookCard(b);
+    const hit=contentQuery&&contentHits.get(b.id);
+    if(hit)card.querySelector('.book-link').href=url(b.id,encodeURIComponent(hit.chapter_id))+(hit.block_id?'/'+encodeURIComponent(hit.block_id):'');
     const controls=el('div',null,'favorite-controls');
     const favorite=el('button',isFavorite(b.id)?'★':'☆','favorite-book');
     favorite.type='button';
@@ -467,8 +498,8 @@ function drawShelf(){
     grid.append(card);
   }
   if(!catalogView)$('#amount').textContent=grid.childElementCount+' 本';
-  $('#empty').textContent=(query.trim()||language)?'没有符合条件的图书':
-    shelf==='local'?'还没有书，可以导入或订阅。':remoteError?(chosenSource?'所选订阅源暂不可用，可在「更多」切换。':'公共目录暂不可用，可继续使用私人书架。'):'暂无图书';
+  $('#empty').textContent=(contentQuery&&contentStatus)||((query||language)?'没有符合条件的图书':
+    shelf==='local'?'还没有书，可以导入或订阅。':remoteError?(chosenSource?'所选订阅源暂不可用，可在「更多」切换。':'公共目录暂不可用，可继续使用私人书架。'):'暂无图书');
   $('#empty').hidden=catalogView||!!grid.childElementCount;
 }
 
