@@ -17,6 +17,7 @@ def exercise(binary, automation, root):
             for width in (1440,390,320):
                 context=browser.new_context(viewport={'width':width,'height':800},color_scheme='dark',service_workers='block')
                 page=context.new_page()
+                page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
                 external=[]
                 errors=[]
                 page.on('request',lambda req:external.append(req.url) if '/api/ai/' in req.url else None)
@@ -31,6 +32,8 @@ def exercise(binary, automation, root):
                 page.locator('#search').fill('伴读')
                 expect(page.locator('#grid .card')).to_have_count(0)
                 page.locator('#advancedSearch > summary').click()
+                expect(page.locator('#grid .card')).to_have_count(0)
+                page.locator('#clearFilters').click()
                 expect(page.locator('#grid .card')).to_have_count(1)
                 page.goto(origin+'/#/read/test/C001')
                 expect(page.locator('#content p').first).to_be_visible()

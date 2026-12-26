@@ -181,12 +181,19 @@ html.eink-mode #notice{
 .catalog-actions button:first-child{background:var(--green);color:var(--paper);border-color:transparent}
 .catalog-actions button:first-child:enabled:hover{background:var(--ink)}
 .actionable{cursor:pointer}
-.favorite-book{padding:0 4px;font-size:18px;line-height:1.6;color:var(--muted)}
+.favorite-book{padding:0;width:32px;height:34px;font-size:18px;line-height:1;color:var(--muted)}
 .favorite-book[aria-pressed=true]{color:var(--green)}
+#shelf[data-view=cover] .card:has(.favorite-book:only-child){
+  display:grid;grid-template-columns:minmax(0,1fr);align-content:start;
+  .book-link,.favorite-controls{grid-area:1/1}
+  h3{line-height:34px;margin:clamp(8px,6cqw,15px) 28px 0 0}
+  .favorite-controls{place-self:end;margin:0 -4px 0 0;z-index:1}
+  >button{justify-self:start}
+}
+#shelf .book-link:focus-visible .cover{outline:2px solid var(--green);outline-offset:3px}
 #shelf[data-view=list] .books{display:block}
 #shelf[data-view=list] .card{display:grid;grid-template-columns:64px minmax(0,1fr) auto;column-gap:20px;align-items:center;border-top:1px solid var(--line);padding:18px 0}
 #shelf[data-view=list] .book-link{display:contents}
-#shelf[data-view=list] .book-link:focus-visible .cover{outline:2px solid var(--green);outline-offset:3px}
 #shelf[data-view=list] .cover{grid-area:1/1/3/2;padding:0;container-type:inline-size}
 #shelf[data-view=list] .cover strong{font-size:12cqw;padding:12%}
 #shelf[data-view=list] .cover small{display:none}
@@ -237,8 +244,9 @@ html.eink-mode #notice{
   #shelf[data-view=list] :is(.catalog-actions,.favorite-controls){max-width:62px;gap:4px}
   #shelf[data-view=list] .book-author{flex-basis:100%}
   .catalog-actions button{padding:5px 13px}
-  #shelfBar .bar{height:auto;min-height:57px;padding:6px 12px;gap:4px 6px;flex-wrap:wrap}
-  #shelfBar .bar-actions{margin-inline-start:auto}
+  #shelfBar .bar{display:grid;grid-template-columns:minmax(max-content,1fr) auto minmax(max-content,1fr);height:auto;min-height:57px;padding:6px 12px;gap:4px 6px}
+  #shelfBar .logo{justify-self:start}
+  #shelfBar .bar-actions{grid-column:3;margin-inline-start:auto}
   #shelves button{min-width:38px;padding-inline:6px}
 }
 @media(max-width:390px){

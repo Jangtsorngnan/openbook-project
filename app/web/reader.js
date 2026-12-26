@@ -1104,8 +1104,8 @@ const Reader=(() => {
           if(match)hits.push([ch,b,text,match,source]);
         }
       }
-      if(shown<40)nextPage(40);
-      else if(hits.length>shown)findResults.append(more);
+      if(shown<40&&shown<hits.length)nextPage(40);
+      else if(hits.length>shown&&!more.isConnected)findResults.append(more);
       const progress=i+1<chapters.length?' · '+(i+1)+' / '+chapters.length+' 章':'';
       findCount.textContent=hits.length+' 条结果'+progress+(failed?' · '+failed+' 章未加载':'');
     }
@@ -1130,6 +1130,28 @@ const Reader=(() => {
     scheduleFind();
   }
   findText.oninput=scheduleFind;
+  findDialog.onkeydown=event=>{
+    if(event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+    const target=event.target;
+    if(event.key==='Escape'){
+      event.preventDefault();
+      findDialog.close();
+      return;
+    }
+    if(target===findText&&event.key==='Enter'){
+      event.preventDefault();
+      findResults.firstElementChild?.click();
+      return;
+    }
+    if(!['ArrowDown','ArrowUp'].includes(event.key))return;
+    const down=event.key==='ArrowDown';
+    if(target===findText&&!down)return;
+    if(target!==findText&&target.parentElement!==findResults)return;
+    event.preventDefault();
+    const next=target===findText?findResults.firstElementChild:
+      down?target.nextElementSibling:target.previousElementSibling||findText;
+    next?.focus();
+  };
   findDialog.onclose=()=>{
     findRun++;
     clearTimeout(findTimer);

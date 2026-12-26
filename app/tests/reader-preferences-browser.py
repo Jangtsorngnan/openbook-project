@@ -119,6 +119,18 @@ def exercise(binary, automation, root):
                 expect(page.locator('#content .passage').first).to_have_css('line-height','47.25px')
                 assert not page.locator('body').evaluate("el=>el.classList.contains('numbered')")
             read_state()
+            page.evaluate("document.documentElement.classList.add('dark-theme')")
+            # Pure reading does not use the .pair wrapper from parallel mode.
+            source=page.locator('#content p.side-source').first
+            expect(source).to_be_visible()
+            assert source.evaluate(r"""el=>{
+                const luminance=color=>color.match(/\d+/g).slice(0,3).reduce((sum,n,i)=>{
+                    const c=n/255;
+                    return sum+[.2126,.7152,.0722][i]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+                },0);
+                return (luminance(getComputedStyle(el).color)+.05)/(luminance(getComputedStyle(document.body).backgroundColor)+.05)>=4.5;
+            }""")
+            page.evaluate("document.documentElement.classList.remove('dark-theme')")
             page.reload()
             read_state()
             # Jumping to a translated search hit temporarily reveals it; it must not change the user's preference.

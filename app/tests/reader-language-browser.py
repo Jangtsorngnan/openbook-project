@@ -48,6 +48,8 @@ def exercise(binary,automation,root):
                 ctx=browser.new_context(viewport={'width':width,'height':800},service_workers='block')
                 ctx.grant_permissions(['clipboard-read','clipboard-write'],origin=origin)
                 page=ctx.new_page()
+                # Keep the four local fixtures independent of the live public catalog.
+                page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
                 errors=[];requests=[]
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 page.on('request',lambda r:requests.append(r.url) if '/api/ai/' in r.url else None)
@@ -86,12 +88,13 @@ def exercise(binary,automation,root):
                 page.locator('#search').fill('旧书')
                 expect(page.locator('#grid .card')).to_have_count(0)
                 page.locator('#advancedSearch > summary').click()
+                expect(page.locator('#grid .card')).to_have_count(0)
+                page.locator('#clearFilters').click()
                 expect(page.locator('#grid .card h3')).to_have_text('旧书')
                 page.locator('#search').fill('')
                 expect(page.locator('#grid .card')).to_have_count(4)
                 page.locator('#advancedSearch > summary').click()
-                expect(language_filter).to_have_value('ja')
-                language_filter.select_option('')
+                expect(language_filter).to_have_value('')
                 expect(page.locator('#grid .card')).to_have_count(4)
                 assert page.locator('body').evaluate('e=>e.scrollWidth<=e.clientWidth')
                 screenshot(page,f'language-filter-{width}.png')
@@ -106,6 +109,22 @@ def exercise(binary,automation,root):
                 expect(multi.locator('.language-more')).to_have_attribute('aria-expanded','false')
                 multi.locator('a').click()
                 expect(page.locator('#content')).to_contain_text('中文第二版')
+                if width==320:
+                    page.set_viewport_size({'width':320,'height':530})
+                    page.locator('#btn-library').click()
+                    last=page.locator('#grid .card').last
+                    expect(last).to_be_visible()
+                    last.scroll_into_view_if_needed()
+                    assert page.evaluate('scrollY')>0
+                    before=last.bounding_box()['y']
+                    last.locator('.cover').click()
+                    expect(page.locator('#btn-library')).to_be_visible()
+                    page.locator('#btn-library').click()
+                    expect(last.locator('a')).to_be_focused()
+                    assert abs(last.bounding_box()['y']-before)<2
+                    page.set_viewport_size({'width':320,'height':800})
+                    multi.locator('a').click()
+                    expect(page.locator('#content')).to_contain_text('中文第二版')
                 expect(page.locator('body')).to_have_attribute('data-view','pure')
                 page.locator('#branch-chip').click()
                 expect(page.locator('#set-language')).to_have_value('zh')

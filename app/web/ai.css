@@ -18,6 +18,7 @@
 
 /* Warm charcoal dark mode (strictly disabled when manual E-Ink mode is active) */
 html.dark-theme:not(.eink-mode){
+    color-scheme:dark;
     --paper:#1c1b18;
     --bg:#1c1b18;
     --paper-2:#23221e;
@@ -27,12 +28,16 @@ html.dark-theme:not(.eink-mode){
     --ink:#eae6dc;
     --ink-soft:#c8c2b5;
     --ai-ink-soft:#c8c2b5;
-    --muted:#8f8a7e;
+    --muted:#a6a195;
     --green:#8ab69e;
     --ai-green-soft:#25332b;
     --blue:#8aaac8;
     --cur:#8ab69e;
     --src:#8aaac8;
+    --base:#dfb575;
+    --ver:#bcacd6;
+    --source-ink:#b8cee2;
+    --accent-hover:#a5cdb6;
     --accent:#8ab69e;
     --accent-soft:#25332b;
     --accent-line:#3b5446;
@@ -64,7 +69,7 @@ html.dark-theme:not(.eink-mode){
   html.dark-theme:not(.eink-mode) #shelves [aria-pressed=true],
   html.dark-theme:not(.eink-mode) .layouts button[aria-pressed=true],
   html.dark-theme:not(.eink-mode) .options button[aria-pressed=true]{color:var(--green);background:var(--ai-surface);box-shadow:0 1px 3px #00000030}
-  html.dark-theme:not(.eink-mode) .search{border-bottom-color:var(--line-strong);color:var(--muted)}
+  html.dark-theme:not(.eink-mode) .shelf-search:not(:focus-within){border-bottom-color:var(--line-strong)}
   html.dark-theme:not(.eink-mode) .cover{box-shadow:0 2px 3px #00000044,0 12px 20px -10px #00000075,inset 0 -4px 0 #00000028}
   html.dark-theme:not(.eink-mode) .meta{color:var(--muted)}
   html.dark-theme:not(.eink-mode) .card .meta select{background:var(--ai-surface-2);color:var(--green);border:1px solid var(--line)}
@@ -73,8 +78,24 @@ html.dark-theme:not(.eink-mode){
   html.dark-theme:not(.eink-mode) #toc-list .active{background:var(--ai-green-soft);color:var(--green)}
   html.dark-theme:not(.eink-mode) .blk.focus,
   html.dark-theme:not(.eink-mode) .blk[contenteditable=true]:focus{background:#262b27;box-shadow:0 0 0 5px #262b27}
-  html.dark-theme:not(.eink-mode) .blk.src-view,
-  html.dark-theme:not(.eink-mode) .pair .side-source{color:#9fb8cf}
+  html.dark-theme:not(.eink-mode){
+    & :is(.read-cell.note,.blk.note,.blk.quote,.page.is-index .blk:not(.heading)){color:var(--ink-soft)}
+    & :is(.read-cell.side-source,.blk.src-view),& #panel .ws-row.focus .ws-src{color:var(--source-ink)}
+    & #reader :is(.reading-note,.blk-note,.ws-note,.blk.src-view .fnref),& #settings-form .set-path{color:var(--ink-soft);background:var(--ai-surface-2);border-color:var(--line-strong)}
+    & :is(.reading-group-label,.ws-attach,.ws-id,.ws-row:not(.focus) .ws-src,.ws-row:not(.focus) .ws-cur){color:var(--muted)}
+    & .ws-row:not(.focus){opacity:1}
+    & .ws-row:hover,& .ws-badge{background:var(--ai-surface-hover)}
+    & #panel .ws-row.focus{background:color-mix(in srgb,var(--tone,var(--cur)) 12%,var(--paper))}
+    & #panel .ws-row .ws-cur{color:var(--ink)}
+    & #panel .ws-row.focus .ws-cur:focus{background:var(--ai-surface);box-shadow:0 0 0 1px var(--line-strong)}
+    & :is(.blk-figure.focus,.blk-figure.drop-ready){background:var(--accent-soft);box-shadow:0 0 0 5px var(--accent-soft)}
+    & :is(.blk-copy-btn,.ref-copy-btn,.reference-copy button):hover:not(:disabled){background:var(--ai-surface-hover);color:var(--ink)}
+    & :is(.btn.primary,.btn-save.busy,.btn-save:hover){color:var(--paper);background:var(--accent)}
+    & :is(.blk.marker-error,.btn-save.err){background:var(--ai-err-soft)!important;color:var(--ai-err)}
+    & :is(#reader-wrap,#toc,.ws-list){scrollbar-color:var(--line-strong) transparent}
+    & ::highlight(sent-exact){background-color:#8ab69e25;text-decoration-color:var(--cur)}
+    & ::highlight(sent-approx){background-color:#dfb57518;text-decoration-color:var(--base)}
+  }
   html.dark-theme:not(.eink-mode) .blk-copy-btn{background:var(--ai-surface);border-color:var(--line-strong)}
   html.dark-theme:not(.eink-mode) dialog{background:var(--ai-surface);border:1px solid var(--line);color:var(--ink)}
   html.dark-theme:not(.eink-mode) dialog input:not([type=checkbox]):not([type=radio]),

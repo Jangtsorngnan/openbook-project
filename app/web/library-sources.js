@@ -29,7 +29,7 @@
     if(!book){message('副本暂不可用，请刷新书架');return}
     if(dialog.open)dialog.close();
     shelf='local';
-    $('#search').value='';$('#searchLanguage').value='';
+    $('#search').value='';resetShelfFilters();
     location.hash=url(id,pref('obl.chapter.'+id)||book.start);
   }
 
@@ -115,10 +115,9 @@
   }
 
   function query(){
-    const advanced=$('#advancedSearch').open;
-    const field=advanced?$('#searchField').value:'all';
+    const field=searchScope();
     return new URLSearchParams({q:$('#search').value,field:field==='content'?'all':field,
-      language:advanced?$('#searchLanguage').value:''}).toString();
+      language:$('#searchLanguage').value}).toString();
   }
 
   function clearResults(){
@@ -147,6 +146,7 @@
     }
     if(current!==generation||!visible)return;
     await sourceModule().then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
+    if(current!==generation||!visible)return;
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
     syncLanguageFilter([],data.languages||[]);
     results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));
@@ -165,6 +165,7 @@
   async function mutate(pending,action,success=''){
     if(busy)return;
     busy=true;
+    $('#publicCatalog').setAttribute('aria-busy','true');
     const output=dialog.open?$('#copiesStatus'):status;
     output.textContent=pending;
     const controls=document.querySelectorAll('#sourceBrowse,#catalogPages,#catalogBooks,#downloadedBooks,#sourcesButton');
@@ -180,8 +181,10 @@
     }finally{
       controls.forEach(control=>control.inert=false);
       busy=false;
+      $('#publicCatalog').removeAttribute('aria-busy');
       if(visible&&reopen)openSource();
       else if(visible&&lastQuery!==query())search();
+      else if(visible)restoreShelfAnchor();
     }
   }
 
@@ -270,7 +273,7 @@
         :'已断开书库';
       const showShelf=!result||(returnToShelf&&result.ids.length&&!result.skipped.length);
       if(showShelf){
-        shelf='local';$('#search').value='';$('#searchLanguage').value='';$('#advancedSearch').open=false;
+        shelf='local';$('#search').value='';resetShelfFilters();$('#advancedSearch').open=false;
         if(dialog.open)dialog.close();
         message(summary);
       }else status.textContent=summary;
@@ -337,8 +340,9 @@
   $('#closeSources').onclick=()=>dialog.close();
   picker.onchange=()=>{
     rememberPref(catalogSourcePref,picker.value);
-    $('#search').value='';$('#searchLanguage').value='';
+    $('#search').value='';resetShelfFilters();
     openSource();
+    searchShelf();
   };
   $('#refreshCatalog').onclick=()=>mutate('正在刷新目录…',refresh,'目录已更新');
   function turnPage(delta){
@@ -360,7 +364,7 @@
       const result=await api('libraries','POST',input);
       form.reset();
       clearResults();
-      $('#search').value='';$('#searchLanguage').value='';
+      $('#search').value='';resetShelfFilters();
       rememberPref(privateSourcePref,result.id);
       await loadSources(undefined,result.id);
       await api(resource(result.id)+'/catalog','POST');
@@ -374,7 +378,7 @@
   $('#removeSource').onclick=()=>{if(browserMode){(async()=>{try{await (await browserApi()).removeSubscription(privatePicker.value);remoteReader=null;await route();await browserSources();$('#copiesStatus').textContent='已移除订阅'}catch(e){$('#copiesStatus').textContent=e.message}})();return;}return mutate('正在移除…',async()=>{
     await api(resource(privatePicker.value),'DELETE');
     clearResults();page=0;
-    $('#search').value='';$('#searchLanguage').value='';
+    $('#search').value='';resetShelfFilters();
     await loadSources();
     await drawCatalog();
   },'来源已移除，已有副本可在私人书架阅读');};

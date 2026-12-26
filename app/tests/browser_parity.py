@@ -122,16 +122,24 @@ def draft_search(binary, automation, root):
             page.locator('#chapter-nav .prev').click()
             expect(page).to_have_url(origin+'/?mode=desk#/read/test/C001')
             page.locator('#find-book').click()
-            page.locator('#find-text').fill('第二章的个人修改')
+            query=page.locator('#find-text')
+            top=query.bounding_box()['y']
+            query.fill('第二章的个人修改')
             expect(page.locator('#find-count')).to_have_text('1 条结果')
-            page.locator('#find-results button').first.click()
+            assert abs(query.bounding_box()['y']-top)<1
+            query.press('ArrowDown')
+            expect(page.locator('#find-results button').first).to_be_focused()
+            page.keyboard.press('ArrowUp')
+            expect(query).to_be_focused()
+            query.press('Enter')
             expect(page.locator('#content .blk[contenteditable=true]').first).to_have_text('这是第二章的个人修改')
             for mode in ('pure', 'parallel'):
                 choose_view(page, mode)
                 page.locator('#find-book').click()
                 page.locator('#find-text').fill('第二章的个人修改')
                 expect(page.locator('#find-count')).to_have_text('0 条结果')
-                page.locator('#book-search [data-close]').click()
+                page.keyboard.press('Escape')
+                expect(page.locator('#book-search')).to_be_hidden()
 
             # Separate book, same chapter and paragraph IDs: returning to desk must not leak the prior draft.
             page.locator('#btn-library').click()

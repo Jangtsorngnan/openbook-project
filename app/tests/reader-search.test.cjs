@@ -8,7 +8,11 @@ test('shelf prefers title and author, including matches beyond twelve tags',()=>
     src.slice(src.indexOf('const relatedTerms'),src.indexOf('let searchTimer'))+
     src.slice(src.indexOf('function bookRank'),src.indexOf('function drawShelf')),ctx);
   const book={title:'山',author:'甲',public_tags:[...Array(14).fill('地理'),'旅行']};
-  assert.ok(ctx.matchesBook(book,'甲 旅行'));
+  assert.ok(ctx.shelfMatcher('甲 旅行','all')(book));
+  assert.ok(ctx.shelfMatcher('想看艺术，学画','all')({title:'艺术与插画'}));
+  ctx.privateTags=()=>{throw Error('unrelated private tags read')};
+  assert.ok(ctx.shelfMatcher('甲','author')(book));
+  assert.ok(!ctx.shelfMatcher('甲','title')(book));
   assert.ok(ctx.bookRank(book,'山')<ctx.bookRank(book,'旅行'));
 });
 

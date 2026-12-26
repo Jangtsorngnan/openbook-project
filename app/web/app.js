@@ -248,31 +248,53 @@ async function getState(privateOnly){
   return {...serverState,direct_view:true,books:[...serverBooks,...cachedSiteBooks(shared),...await browserCopies()]};
 }
 window.openDirectCatalogFallback=async()=>{if(directCatalogFallback)return;directCatalogFallback=true;await route();};
+const coverPatterns=[];
 function art(index){
+  index=index%4;
+  if(coverPatterns[index])return coverPatterns[index].cloneNode(true);
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
   svg.setAttribute('viewBox','0 0 240 180');svg.setAttribute('fill','none');
   svg.setAttribute('stroke','#f3e2ba');svg.setAttribute('stroke-width','.85');
+  const p=document.createElementNS(ns,'path'),lines=[];
   for(let i=0;i<18;i++){
-    const p=document.createElementNS(ns,'path'),r=70-i*3.2;
+    const r=70-i*3.2;
     const shapes=[
       'M'+(126+i*2-r)+' 89a'+r+' '+r+' 0 1 0 '+(r*2)+' 0a'+r+' '+r+' 0 1 0 '+(-r*2)+' 0',
       'M-10 '+(65+i*5)+' Q95 '+(-25+i*3)+' 125 '+(94+i*2)+' T260 '+(32+i*7),
       'M'+(45+i*3)+' '+(145-i*5)+' L'+(128+i*2)+' '+(15+i*3)+' L'+(212-i*4)+' '+(145-i*2)+' Z',
       'M'+(54+i*5)+' 158V88 Q'+(54+i*5)+' '+(23+i*2)+' 124 '+(23+i*2)+' T'+(194-i*2)+' 88V158'
     ];
-    p.setAttribute('d',shapes[index%4]);svg.append(p);
+    lines.push(shapes[index]);
   }
-  return svg;
+  p.setAttribute('d',lines.join(' '));svg.append(p);
+  coverPatterns[index]=svg;
+  return svg.cloneNode(true);
 }
 let shelf='local', libraryDownloadEnabled=false, shelfInitialized=false;
 let favorites={};
 try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
 function isFavorite(id){return Object.hasOwn(favorites,id)}
-function toggleFavorite(book){
-  if(isFavorite(book.id))delete favorites[book.id];
-  else favorites[book.id]={id:book.id,title:book.title,author:book.author};
-  rememberPref('obl.favorites',JSON.stringify(favorites));
-  drawShelf();
+function favoriteButton(book){
+  const button=el('button',null,'favorite-book');
+  button.type='button';
+  function update(){
+    const saved=isFavorite(book.id);
+    button.textContent=saved?'★':'☆';
+    button.title=saved?'取消收藏':'收藏';
+    button.setAttribute('aria-label',book.title+' · '+button.title);
+    button.setAttribute('aria-pressed',String(saved));
+  }
+  button.onclick=()=>{
+    const {id,title,author}=book;
+    if(isFavorite(id))delete favorites[id];
+    else favorites[id]={id,title,author};
+    rememberPref('obl.favorites',JSON.stringify(favorites));
+    // Only removing a favorite-only entry changes shelf membership.
+    if(shelf==='local'&&!isFavorite(id)&&!isOwned(book))drawShelf();
+    else update();
+  };
+  update();
+  return button;
 }
 function editionOf(book){
   const saved=pref('obl.edition.'+book.id);
@@ -297,19 +319,41 @@ const relatedTerms = [
   ['传记','自传','回忆录'],
   ['语法','文法'],
 ];
-function matchesBook(book,query,selected='all'){
-  const fieldsByType={title:[book.title],author:[book.author],source:[book.library_source,book.public_source],tags:[...(book.public_tags||[]),...privateTags(book)]};
-  const fields=(fieldsByType[selected]||Object.values(fieldsByType).flat()).map(normalizeTerm);
-  const contains=word=>fields.some(field=>field.includes(word));
-  return query.split(/[\s,，、]+/).every(word=>{
-    if(contains(word))return true;
+function shelfMatcher(query,selected){
+  const terms=query.split(/[\s,，、]+/).filter(Boolean).map(word=>{
     const term=word.replace(/^(?:我想|想要|想|找|看|读|学|一本|有关|关于|推荐|几本|了解)+/,'')
       .replace(/(?:的书籍|的书|相关的书|的作品|方面的书|入门|[？?])+$/,'');
-    if(term&&contains(term))return true;
-    return relatedTerms.some(group=>group.includes(term)&&group.some(contains));
+    const related=relatedTerms.find(group=>group.includes(term));
+    return [...new Set([word,term,...(related||[])].filter(Boolean))];
   });
+  return book=>{
+    let fields;
+    if(selected==='title')fields=[book.title];
+    else if(selected==='author')fields=[book.author];
+    else if(selected==='source')fields=[book.library_source,book.public_source];
+    else{
+      fields=[...(book.public_tags||[]),...privateTags(book)];
+      if(selected!=='tags')fields.push(book.title,book.author,book.library_source,book.public_source);
+    }
+    const normalized=fields.map(normalizeTerm);
+    return terms.every(group=>group.some(word=>normalized.some(field=>field.includes(word))));
+  };
 }
-const searchScope=()=>$('#advancedSearch').open?$('#searchField').value:'all';
+const searchScope=()=>$('#searchField').value;
+const semanticActive=()=>$('#semanticSearch').checked&&['all','content'].includes(searchScope())&&canSearchSemantic();
+function resetShelfFilters(){
+  $('#searchField').value='all';
+  $('#searchLanguage').value='';
+  $('#semanticSearch').checked=false;
+  showShelfFilters();
+}
+function showShelfFilters(){
+  const field=$('#searchField'),language=$('#searchLanguage').value;
+  const filters=[field.value!=='all'&&field.selectedOptions[0].textContent,
+    language&&BookLanguages.label(language),semanticActive()&&'语义'].filter(Boolean);
+  $('#advancedSearch>summary span').textContent=filters.join(' · ')||'更多';
+  $('#clearFilters').hidden=!filters.length;
+}
 function canSearchContent(){
   return !publicRead&&!shelfOffline&&library.some(b=>!b.browser&&!b.offlineSaved&&!b.unavailable&&!!b.local===(shelf==='local'));
 }
@@ -320,17 +364,19 @@ let searchTimer,searchController,searchIds=[],contentHits=new Map(),contentStatu
 function searchShelf(){
   clearTimeout(searchTimer);
   searchController?.abort();
+  searchController=null;
   searchIds=[];contentHits.clear();contentStatus='';
   if(!canSearchContent()&&$('#searchField').value==='content')$('#searchField').value='all';
   const query=$('#search').value.trim();
   const field=searchScope(),content=field==='content';
-  const semantic=canSearchSemantic()&&$('#semanticSearch').checked&&(content||field==='all')&&$('#advancedSearch').open;
+  const semantic=semanticActive();
+  showShelfFilters();
   const run=!!query&&Array.from(query).length<=500&&(content||semantic);
   if(content&&query)contentStatus=run?'正在搜索内容…':'搜索词过长';
+  if(run)searchController=new AbortController();
   drawShelf();
   if(!run)return;
-  const controller=new AbortController(),{signal}=controller;
-  searchController=controller;
+  const {signal}=searchController;
   const params=new URLSearchParams({field,shelf:shelf==='local'?'local':'site',q:query});
   searchTimer=setTimeout(async()=>{
     try{
@@ -352,6 +398,7 @@ function searchShelf(){
       contentStatus='';
       drawShelf();
     }catch{if(content&&!signal.aborted){contentStatus='内容搜索暂不可用';drawShelf();}}
+    finally{if(!signal.aborted){searchController=null;restoreShelfAnchor();}}
   },350);
 }
 function bookRank(book,query){
@@ -375,11 +422,13 @@ function syncLanguageFilter(books,listed=[]){
     select.value=choices.includes(old)?old:'';
   }
   select.disabled=choices.length===1;
-  return $('#advancedSearch').open?select.value:'';
+  if(old!==select.value)showShelfFilters();
+  return select.value;
 }
 function bookCard(b,{catalog=false,coverUrl}={}){
   const color=b.color??(b.id.charCodeAt(b.id.length-1)%4);
   const card=el(catalog?'li':'section',null,'card'),a=el(catalog||b.unavailable?'div':'a',null,'book-link');
+  card.dataset.bookId=b.id;
   const cover=el('div',null,'cover cloth'+color);
   cover.setAttribute('aria-hidden','true');
   if(!catalog&&!b.unavailable)a.href=url(b.id,pref('obl.chapter.'+b.id)||b.start);
@@ -399,7 +448,7 @@ function bookCard(b,{catalog=false,coverUrl}={}){
   }else fallback();
   const meta=el('div',null,'meta');
   if(b.author){const author=el('span',b.author,'book-author');author.title=b.author;meta.append(author);}
-  const preferred=$('#advancedSearch').open?$('#searchLanguage').value||'zh':'zh';
+  const preferred=$('#searchLanguage').value||'zh';
   const condensed=BookLanguages.cardText(b,2,preferred);
   if(condensed.text){
     const langs=el('span',null,'book-languages');
@@ -425,12 +474,13 @@ function bookCard(b,{catalog=false,coverUrl}={}){
   a.append(cover,title);card.append(a,meta);
   return card;
 }
+const isOwned=book=>book.local||book.offlineSaved||savedBooks.has(book.id);
 function privateShelf(){
   // Keep the existing IDs, favorites and per-book state intact. The same
   // book can be saved, starred and downloaded, but only earns one card.
   const books=new Map();
   for(const book of library){
-    if(book.local||book.offlineSaved||savedBooks.has(book.id)||isFavorite(book.id)){if(!books.has(book.id)||book.local)books.set(book.id,book);}
+    if((isOwned(book)||isFavorite(book.id))&&(!books.has(book.id)||book.local))books.set(book.id,book);
   }
   {
     for(const b of Object.values(favorites)){
@@ -439,11 +489,28 @@ function privateShelf(){
   }
   return [...books.values()];
 }
+// Keep the opened card at its former height even after a change of column count.
+let shelfAnchor=null;
+function shelfCard(id){
+  return $('#grid .card[data-book-id="'+CSS.escape(id)+'"]');
+}
+function restoreShelfAnchor(){
+  if(!shelfAnchor||$('#shelf').hidden||$('#publicCatalog[aria-busy="true"]'))return;
+  const {id,top,from}=shelfAnchor;
+  const card=shelfCard(id);
+  if(!card&&searchController)return;
+  shelfAnchor=null;
+  if(card&&shelf===from){
+    scrollBy(0,card.getBoundingClientRect().top-top);
+    card.querySelector('a.book-link')?.focus({preventScroll:true});
+  }
+}
 function drawShelf(){
+  const focused=document.activeElement.closest('#grid .card')?.dataset.bookId;
   const contentOption=$('#searchField option[value=content]');
   contentOption.hidden=contentOption.disabled=!canSearchContent();
   const selected=searchScope(),query=normalizeTerm($('#search').value),contentQuery=selected==='content'&&!!query;
-  const personal=privateShelf(),catalogView=shelf==='catalog'&&!browserMode&&!contentQuery;
+  const catalogView=shelf==='catalog'&&!browserMode&&!contentQuery;
   $('#shelves').hidden=false;
   for(const btn of $('#shelves').children){
     btn.hidden=false;btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
@@ -458,17 +525,17 @@ function drawShelf(){
   $('#grid').hidden=catalogView;$('#publicCatalog').hidden=!catalogView;
   previewObserver.disconnect();
   if(catalogView){
-    $('#empty').hidden=true;$('#grid').replaceChildren();window.showLibraryCatalog();
+    $('#empty').hidden=true;window.showLibraryCatalog();
     // Existing server publications and administrator review stay in the same public shelf.
-    if(!library.some(b=>!b.local)){return;}
+    if(!library.some(b=>!b.local)){$('#grid').replaceChildren();return;}
     $('#grid').hidden=false;
   }else window.hideLibraryCatalog();
-  const available=shelf==='local'?personal:library.filter(book=>!book.local&&!book.offlineSaved);
-  const language=catalogView?($('#advancedSearch').open?$('#searchLanguage').value:''):syncLanguageFilter(available);
+  const available=shelf==='local'?privateShelf():library.filter(book=>!book.local&&!book.offlineSaved);
+  const language=catalogView?$('#searchLanguage').value:syncLanguageFilter(available);
   const books=available.filter(book=>BookLanguages.matches(book,language));
   const grid=$('#grid');
   grid.replaceChildren();
-  const results=contentQuery?[]:query?books.filter(book=>matchesBook(book,query,selected))
+  const results=contentQuery?[]:query?books.filter(shelfMatcher(query,selected))
     .sort((a,b)=>bookRank(a,query)-bookRank(b,query)):books;
   if(searchIds.length&&(contentQuery||query&&shelf==='catalog')){
     const visible=new Map(books.filter(b=>!b.browser&&(contentQuery||b.public)).map(b=>[b.id,b]));
@@ -478,23 +545,18 @@ function drawShelf(){
       if(book&&!included.has(id)){results.push(book);included.add(id);}
     }
   }
+  const localIds=shelf==='catalog'?new Set(library.filter(b=>b.local).map(b=>b.id)):null;
   for(const b of results){
     const card=bookCard(b);
     const hit=contentQuery&&contentHits.get(b.id);
     if(hit)card.querySelector('.book-link').href=url(b.id,encodeURIComponent(hit.chapter_id))+(hit.block_id?'/'+encodeURIComponent(hit.block_id):'');
     const controls=el('div',null,'favorite-controls');
-    const favorite=el('button',isFavorite(b.id)?'★':'☆','favorite-book');
-    favorite.type='button';
-    favorite.setAttribute('aria-label',b.title+' · '+(isFavorite(b.id)?'取消收藏':'收藏'));
-    favorite.setAttribute('aria-pressed',String(isFavorite(b.id)));
-    favorite.title=isFavorite(b.id)?'取消收藏':'收藏';
-    favorite.onclick=()=>toggleFavorite(b);
-    controls.append(favorite);
+    controls.append(favoriteButton(b));
     if(b.library_source)controls.append(el('small',b.library_source));
     if(b.unavailable)controls.append(el('small','副本暂不可用'));
     card.append(controls);
     if(b.browser&&!b.local&&shelf==='catalog'){
-      const existing=library.some(x=>x.id===b.id&&x.local);
+      const existing=localIds.has(b.id);
       const btn=el('button',existing?'阅读':'获取','offline-book');btn.type='button';btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
       btn.onclick=async()=>{if(existing){shelf='local';location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}btn.disabled=true;try{const saved=await (await readerApi()).save(b.id);OpenBookOffline.send('shell').catch(()=>{});await route();message(saved.directoryWarning||'已保存到私人书架')}catch(e){message(e.message)}finally{btn.disabled=false}};card.append(btn);
     }else if(b.browser&&b.local&&b.storage!=='folder'&&shelf==='local'){
@@ -533,6 +595,8 @@ function drawShelf(){
   $('#empty').textContent=(contentQuery&&contentStatus)||((query||language)?'没有符合条件的图书':
     shelf==='local'?'还没有书，可以导入或订阅。':remoteError?(chosenSource?'所选订阅源暂不可用，可在「更多」切换。':'公共目录暂不可用，可继续使用私人书架。'):'暂无图书');
   $('#empty').hidden=catalogView||!!grid.childElementCount;
+  if(focused)shelfCard(focused)?.querySelector('a.book-link')?.focus({preventScroll:true});
+  restoreShelfAnchor();
 }
 
 async function route(){
@@ -563,6 +627,7 @@ async function route(){
       const ids=serverState.direct_view?[]:serverState.books.filter(book=>!book.local&&book.public===true).map(book=>book.id);
       OpenBookOffline.send(shelfOffline?'list':'reconcile',{ids}).then(found=>{
         if(current!==ticket)return;
+        if(found.length===savedBooks.size&&found.every(id=>savedBooks.has(id)))return;
         savedBooks=new Set(found);
         if(!$('#shelf').hidden)drawShelf();
       }).catch(()=>{});
@@ -574,7 +639,11 @@ async function route(){
       if(!await Reader.hide())return;
       if(kind==='read')history.replaceState(null,'','#/');
       renderedHash=location.hash;
-      $('#shelf').hidden=false;document.title='OpenBook Project';searchShelf();notifyAiState();scrollTo(0,0);return;
+      $('#shelf').hidden=false;document.title='OpenBook Project';searchShelf();notifyAiState();return;
+    }
+    if(!$('#shelf').hidden){
+      const card=shelfCard(id);
+      shelfAnchor=card?{id,top:card.getBoundingClientRect().top,from:shelf}:null;
     }
     window.hideLibraryCatalog?.();
     if(active.offlineSaved)shelf='local';
@@ -628,7 +697,8 @@ $('#loginForm').onsubmit=async e=>{
 
 $('#shelves').onclick=e=>{
   if(!e.target.dataset.shelf)return;
-  shelf=e.target.dataset.shelf;rememberPref('obl.shelf',shelf);$('#search').value='';$('#searchLanguage').value='';
+  if(shelf===e.target.dataset.shelf)return;
+  shelf=e.target.dataset.shelf;rememberPref('obl.shelf',shelf);$('#search').value='';resetShelfFilters();
   if(shelf==='catalog'&&publicDeferred)route();else searchShelf();
 };
 const shelfView=$('#shelfView');
@@ -639,6 +709,7 @@ shelfView.onchange=()=>{
   rememberPref('obl.shelfView',shelfView.value);
 };
 $('#search').oninput=searchShelf;
+$('#clearFilters').onclick=()=>{resetShelfFilters();searchShelf();$('#search').focus();};
 $('#searchField').onchange=$('#searchLanguage').onchange=$('#semanticSearch').onchange=searchShelf;
 const advancedSearch=$('#advancedSearch');
 const shelfTools=advancedSearch.querySelector('.search-options');
@@ -661,14 +732,19 @@ advancedSearch.open=pref('obl.shelfAdvanced')==='1';
 // Persist the reflected state as soon as the attribute changes.
 new MutationObserver(()=>{
   rememberPref('obl.shelfAdvanced',advancedSearch.open?'1':'0');
-  if(renderedHash!==null)searchShelf();
   placeShelfTools();
 }).observe(advancedSearch,{attributeFilter:['open']});
 new ResizeObserver(placeShelfTools).observe(shelfTools);
 window.addEventListener('resize',placeShelfTools);
 window.addEventListener('scroll',placeShelfTools,{passive:true});
 window.visualViewport?.addEventListener('resize',placeShelfTools);
-advancedSearch.addEventListener('keydown',event=>{
+document.addEventListener('pointerdown',event=>{
+  if(advancedSearch.open&&!$('#shelf').hidden&&!shelfToolsAnchor.contains(event.target)&&!event.target.closest('dialog,#shelfBar')){
+    advancedSearch.open=false;
+  }
+});
+document.addEventListener('keydown',event=>{
+  if($('#shelf').hidden||document.querySelector('dialog[open]'))return;
   if(event.key==='Escape'&&advancedSearch.open){
     advancedSearch.open=false;
     advancedSearch.querySelector('summary').focus();
