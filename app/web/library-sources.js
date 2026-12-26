@@ -28,7 +28,7 @@
     const book=library.find(book=>book.id===id&&book.local);
     if(!book){message('副本暂不可用，请刷新书架');return}
     if(dialog.open)dialog.close();
-    shelf='local';
+    selectShelf('local');
     $('#search').value='';resetShelfFilters();
     location.hash=url(id,pref('obl.chapter.'+id)||book.start);
   }
@@ -273,7 +273,7 @@
         :'已断开书库';
       const showShelf=!result||(returnToShelf&&result.ids.length&&!result.skipped.length);
       if(showShelf){
-        shelf='local';$('#search').value='';resetShelfFilters();$('#advancedSearch').open=false;
+        selectShelf('local');$('#search').value='';resetShelfFilters();$('#advancedSearch').open=false;
         if(dialog.open)dialog.close();
         message(summary);
       }else status.textContent=summary;

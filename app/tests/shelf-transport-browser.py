@@ -195,6 +195,84 @@ def check(browser):
     print('PASS: canonical public transport priority, 503 fallback, warm offline catalog, source identity, private isolation, no upload')
 
 
+
+def check_favorite_download(browser):
+    """A remote favorite is not a downloaded copy; never fetch on starring."""
+    from playwright.sync_api import expect
+    f=Fixture();server=f.serve()
+    base=f'http://127.0.0.1:{server.server_port}'
+    context=browser.new_context(viewport={'width':390,'height':844},service_workers='block')
+    page=context.new_page()
+    # Disposable authorized OPFS directory, not an actual machine folder.
+    page.add_init_script("""(() => {
+        const proto=FileSystemHandle.prototype;
+        Object.defineProperty(proto,'queryPermission',{configurable:true,value:async()=> 'granted'});
+        Object.defineProperty(proto,'requestPermission',{configurable:true,value:async()=> 'granted'});
+        window.showDirectoryPicker=async()=> (await navigator.storage.getDirectory())
+            .getDirectoryHandle('favorite-private',{create:true});
+    })()""")
+    f.install_direct(page)
+    private=page.locator('#shelves [data-shelf="local"]')
+    public=page.locator('#shelves [data-shelf="catalog"]')
+    canonical_id='r'+digest((OFFICIAL_ID+':shared').encode())
+    card=page.locator('#grid .card').filter(has_text=SHARED)
+    try:
+        page.goto(base+'/public-read')
+        expect(card).to_have_count(1)
+        f.server_log.clear();f.direct_log.clear()
+        card.get_by_role("button",name=SHARED+" · 收藏",exact=True).click()
+        private.click()
+        expect(card).to_contain_text("仅收藏 · 未下载")
+        expect(card.get_by_role("button",name=SHARED+" · 获取",exact=True)).to_be_visible()
+        assert not any("manifest.json" in path or "/原文/" in path for path in f.server_log+f.direct_log)
+        # Without a selected directory this explicit click opens the existing
+        # library manager before any manifest/body network request.
+        card.get_by_role("button",name=SHARED+" · 获取",exact=True).click()
+        dialog=page.locator("#sourcesDialog")
+        expect(dialog).to_be_visible()
+        expect(page.locator("#directoryStatus")).to_have_text("尚未选择文件夹")
+        assert not any("manifest.json" in path or "/原文/" in path for path in f.server_log+f.direct_log)
+        page.locator("#directoryChoose").click()
+        expect(page.locator("#directoryStatus")).to_have_text("已授权")
+        dialog.locator("#closeSources").click()
+        # The private shelf need not eagerly reload the remote catalog after
+        # authorizing storage; the user's explicit visit to Public does.
+        public.click();expect(card).to_have_count(1)
+        private.click()
+        expect(card).to_contain_text("仅收藏 · 未下载")
+        # Simulate a prior reading position for the same canonical ID.
+        page.evaluate("id=>localStorage.setItem('obl.chapter.'+id,'C001')",canonical_id)
+        card.get_by_role("button",name=SHARED+" · 获取",exact=True).click()
+        expect(page.locator("#notice")).to_contain_text("已保存")
+        expect(card).not_to_contain_text("仅收藏")
+        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001")
+        assert page.evaluate("""async()=>{
+            const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('favorite-private');
+            let count=0;for await(const item of dir.values()){
+                if(item.kind==='directory'&&item.name.startsWith('openbook-')){
+                    const manifest=JSON.parse(await (await (await item.getFileHandle('manifest.json')).getFile()).text());
+                    if(manifest.chapters.includes('C001'))count++;
+                }
+            }return count===1;
+        }""")
+        assert not f.private_writes
+        assert all(OTHER not in path for path in f.server_log+f.direct_log)
+        # Open an already-downloaded copy from the same public source, then
+        # return and reload. The explicit transition to the private shelf
+        # must persist, not depend on the prior catalog selection.
+        public.click();expect(card.get_by_role("button",name=SHARED+" · 阅读",exact=True)).to_be_visible()
+        card.get_by_role("button",name=SHARED+" · 阅读",exact=True).click()
+        expect(page.locator("#content")).to_contain_text("中译 A/shared/r1")
+        page.locator("#btn-library").click()
+        expect(private).to_have_attribute("aria-pressed","true")
+        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001")
+        page.reload()
+        expect(private).to_have_attribute("aria-pressed","true")
+        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001")
+    finally:
+        context.close();server.shutdown();server.server_close()
+    print("PASS private remote-only favorite, explicit acquisition, canonical chapter resume, and shelf preference")
+
 def main():
     import sys
     assert_fixture()
@@ -205,7 +283,7 @@ def main():
     chromium=os.getenv('OPENBOOK_TEST_CHROMIUM') or os.getenv('OPENBOOK_CHROMIUM') or shutil.which('chromium')
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=chromium,args=['--no-sandbox'])
-        try: check(browser)
+        try: check(browser);check_favorite_download(browser)
         finally: browser.close()
 
 

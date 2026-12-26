@@ -649,9 +649,10 @@ async fn structured_reading_context_keeps_exact_fields_and_rejects_oversize() {
     let env = AiTestEnv::new();
     env.add_local_book(
         "context-book",
-        json!({"title":"context-book","author":"Test","tags":[]}),
+        json!({"title":"context-book","author":"Test","tags":[], "source_language":"en", "edition_languages":{"V1":"zh", "V2":"zh"}}),
         &[("C001", json!([{"id":"C001-B0001","kind":"paragraph","text":"Full original secret"}]))],
-        &[("V1","C001",json!({"C001-B0001":"完整的当前译文"}))],
+        &[("V1","C001",json!({"C001-B0001":"完整的当前译文"})),
+          ("V2","C001",json!({"C001-B0001":"另一中文版本的对应段"}))],
     );
     let app = build_router(env.state(false));
     let (status, books)=req_json(&app,Method::GET,"/api/books",None,&[],local_peer()).await;
@@ -688,6 +689,32 @@ async fn structured_reading_context_keeps_exact_fields_and_rejects_oversize() {
         let actual:Value=serde_json::from_str(sys.lines().last().unwrap()).unwrap();
         assert_eq!(actual,expected,"mask {mask}");
     }
+    // Reference is a reading-version choice, not necessarily a different language.
+    // Its metadata describes only the reference text that is actually attached.
+    let mut same_language=base.clone();
+    same_language["context"]["blocks"][0]["reference"]=json!("另一中文版本的对应段");
+    same_language["context"]["blocks"][0]["reference_edition"]=json!("V2");
+    let expected=same_language["context"].clone();
+    let (status, body)=req_json(&app,Method::POST,"/api/ai/chat",Some(same_language.clone()),&[],local_peer()).await;
+    assert_eq!(status,StatusCode::OK,"{:?}",body);
+    {
+        let calls=mock_state.chat_requests.lock().unwrap();
+        let sys=calls.last().unwrap()["messages"][0]["content"].as_str().unwrap();
+        assert!(sys.contains("不一定是另一语言") && sys.contains("reference_edition"));
+        assert!(!sys.contains("Full original secret"));
+        let actual:Value=serde_json::from_str(sys.lines().last().unwrap()).unwrap();
+        assert_eq!(actual,expected);
+    }
+    let before=mock_state.chat_requests.lock().unwrap().len();
+    let mut invalid=same_language.clone();
+    invalid["context"]["blocks"][0]["reference_edition"]=json!("译".repeat(257));
+    let (status, body)=req_json(&app,Method::POST,"/api/ai/chat",Some(invalid),&[],local_peer()).await;
+    assert_eq!(status,StatusCode::BAD_REQUEST,"{:?}",body);
+    same_language["context"]["blocks"][0].as_object_mut().unwrap().remove("reference");
+    let (status, body)=req_json(&app,Method::POST,"/api/ai/chat",Some(same_language),&[],local_peer()).await;
+    assert_eq!(status,StatusCode::BAD_REQUEST,"{:?}",body);
+    assert_eq!(before,mock_state.chat_requests.lock().unwrap().len());
+
     let mut legacy=base.clone();
     legacy.as_object_mut().unwrap().remove("context");
     let (status, body)=req_json(&app,Method::POST,"/api/ai/chat",Some(legacy),&[],local_peer()).await;

@@ -292,7 +292,7 @@
     #toc{ position:absolute; left:0; top:0; bottom:0; z-index:70; box-shadow:14px 0 40px -20px rgba(40,30,10,.4); }
     #panel{ position:absolute; right:0; top:0; bottom:0; z-index:65; box-shadow:-14px 0 40px -20px rgba(40,30,10,.35); }
   }
-  /* 手机 / 竖屏：单栏阅读，只留切换（现译·原文）和设置 */
+  /* 手机 / 竖屏：单栏阅读，只留切换（参照·译文）和设置 */
   @media (max-width: 720px){
     #blk-copy, #blk-quick, #focus-state { display:none !important; }
     #topbar{ padding:7px 10px; min-height:46px; gap:8px; }
@@ -458,7 +458,10 @@ body:not(.drawer) #closeToc{display:none}
 #settings-form .dlg-body{scrollbar-width:thin}
 #settings-form .set-path{background:#f1f3ed;border-color:var(--line);min-height:37px;display:flex;align-items:center}
 #settings-form .field-row{grid-template-columns:repeat(2,minmax(0,1fr))}
-#settings-form .field>label,.check-line{font-weight:500;color:#44574c}
+#settings-form .field>label,.check-line{font-weight:500;color:var(--ink-soft)}
+dialog#settings-dialog{width:min(420px,92vw);margin:auto;box-sizing:border-box}
+#settings-form .field:last-child{margin-bottom:0}
+#settings-form .field select{min-width:0;max-width:100%}
 #settings-form .btn{font-size:14px}
 #settings-form .check-line{font-weight:400}
 #settings-form .dlg-head h2{font-size:18px}
