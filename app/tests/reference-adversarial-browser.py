@@ -7,6 +7,7 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
+import time
 from urllib.parse import unquote, urlsplit
 from playwright.sync_api import expect, sync_playwright
 from browser_parity import choose_view, original_test
@@ -125,6 +126,14 @@ def remote_retry(browser,origin):
                 pending.append((route,path));return
             body=data.get(path)
             route.fulfill(status=200 if body else 404,headers=headers,body=body or b'')
+        def take_pending():
+            # Loading text is painted before fetch reaches Playwright's route callback.
+            # Pump protocol events until the delayed response is actually intercepted.
+            deadline=time.monotonic()+10
+            while not pending and time.monotonic()<deadline:
+                page.wait_for_timeout(20)
+            assert len(pending)==1,(pending,requests)
+            return pending.pop()
         page.route('https://registered-a.example/**',respond)
         page.route('**/api/public-sources',lambda route:route.fulfill(json=[dict(id=source_id,url=source,kind='community',name='参照测试来源')]))
         page.goto(origin+'/public-read?source='+source_id)
@@ -134,8 +143,7 @@ def remote_retry(browser,origin):
         set_reference(page,'JA')
         page.locator('#mode-en').click()
         expect(page.locator('#content')).to_contain_text('正在读取')
-        assert len(pending)==1,pending
-        first,path=pending.pop()
+        first,path=take_pending()
         first.fulfill(status=503,headers=headers,body='{}')
         expect(page.locator('#content')).to_contain_text('暂时无法读取')
         # Repeated render/scroll does not retry by itself.
@@ -146,8 +154,7 @@ def remote_retry(browser,origin):
         assert len(pending)==0
         page.locator('#mode-en').click()
         expect(page.locator('#content')).to_contain_text('正在读取')
-        assert len(pending)==1,pending
-        retry,path=pending.pop()
+        retry,path=take_pending()
         set_reference(page,'source')
         expect(page.locator('#content')).to_contain_text('Original passage')
         with page.expect_request_finished(lambda request: request.url==retry.request.url):
