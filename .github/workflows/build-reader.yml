@@ -112,6 +112,12 @@ jobs:
           retention-days: 3
       - name: Build reader without optional AI models
         run: cargo +stable build --manifest-path app/Cargo.toml --locked --release --no-default-features
+      - name: Exercise folded notes in the reader browser
+        if: matrix.platform == 'linux-x64'
+        run: |
+          export OPENBOOK_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -x "$OPENBOOK_CHROMIUM"
+          python app/tests/reader-notes-browser.py --rust-bin "${{ matrix.binary }}"
       - name: Smoke-test local search benchmark (no external services)
         if: matrix.platform == 'linux-x64'
         timeout-minutes: 4
