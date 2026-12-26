@@ -689,6 +689,10 @@ def browser_shared_shelf(host, port, books):
                 expect(title("远端样本")).to_be_visible(timeout=20000)
                 private()
                 expect(title("远端样本")).to_have_count(0)
+                # Private import lives inside the collapsed More menu.
+                if not page.locator("#advancedSearch").evaluate("(node) => node.open"):
+                    page.locator("#advancedSearch > summary").click()
+                expect(page.locator("#sourcesButton")).to_be_visible()
                 page.locator("#sourcesButton").click()
                 expect(page.locator("#directoryStatus")).to_have_text("尚未选择文件夹")
                 page.locator("#directoryChoose").click()
