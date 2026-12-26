@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1100" viewBox="0 0 800 1100">
+<defs><pattern id="cloth" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M0 0H8M0 0V8" stroke="#BFCBBA" stroke-width=".55" opacity=".06"/></pattern></defs>
+<rect width="800" height="1100" fill="#263D3D"/><rect width="800" height="1100" fill="url(#cloth)"/>
+<path d="M0 0H38V1100H0Z" fill="#10191b" opacity=".23"/><path d="M39 0V1100" stroke="#BFCBBA" opacity=".23"/>
+<path d="M103 82H697M103 1002H697" stroke="#BFCBBA" stroke-width="1.5" opacity=".5"/>
+<g fill="#F9F1DF" font-family="Noto Serif CJK SC, Source Han Serif SC, Songti SC, SimSun, serif" font-weight="600"><text x="103" y="176" font-size="86" letter-spacing="3">克苏鲁的呼唤</text></g>
+<text x="107" y="233" fill="#BFCBBA" font-family="Noto Serif CJK SC, Georgia, serif" font-size="27" letter-spacing=".5">The Call of Cthulhu</text>
+<g fill="none" stroke="#BFCBBA" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="405" cy="567" r="144" opacity=".22"/><path d="M303 675L326 565L381 497L429 525L470 569L505 675 M326 565L429 525 M381 497L397 477L429 525 M381 497L372 635 M470 569L447 646 M344 681L358 604L402 575L445 613L454 680" stroke-width="3.1"/><path d="M158 725Q223 684 288 724T418 724T548 724T678 724 M145 749Q210 708 275 748T405 748T535 748T665 748 M164 774Q229 733 294 773T424 773T554 773T684 773" opacity=".87"/><path d="M400 567Q295 581 270 655Q246 706 204 701 M405 567Q519 577 538 648Q554 689 595 690 M397 568Q364 639 357 691 M408 572Q441 627 454 694" opacity=".45"/></g>
+<text x="107" y="963" fill="#F9F1DF" font-family="Noto Serif CJK SC, Songti SC, SimSun, serif" font-weight="500" font-size="33" letter-spacing="2">H. P. 洛夫克拉夫特</text>
+</svg>

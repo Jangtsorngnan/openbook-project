@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1100" viewBox="0 0 800 1100">
+<defs><pattern id="cloth" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M0 0H8M0 0V8" stroke="#DCC49A" stroke-width=".55" opacity=".06"/></pattern></defs>
+<rect width="800" height="1100" fill="#344C50"/><rect width="800" height="1100" fill="url(#cloth)"/>
+<path d="M0 0H38V1100H0Z" fill="#10191b" opacity=".23"/><path d="M39 0V1100" stroke="#DCC49A" opacity=".23"/>
+<path d="M103 82H697M103 1002H697" stroke="#DCC49A" stroke-width="1.5" opacity=".5"/>
+<g fill="#F9F1DF" font-family="Noto Serif CJK SC, Source Han Serif SC, Songti SC, SimSun, serif" font-weight="600"><text x="103" y="176" font-size="86" letter-spacing="3">小逻辑</text></g>
+<text x="107" y="233" fill="#DCC49A" font-family="Noto Serif CJK SC, Georgia, serif" font-size="27" letter-spacing=".5">Die Logik</text>
+<g fill="none" stroke="#DCC49A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><g opacity=".88"><circle cx="400" cy="610" r="166" /><circle cx="400" cy="610" r="119" opacity=".35"/><path d="M234 610H566 M400 444V776" opacity=".38"/><path d="M400 444C492 444 566 518 566 610S492 776 400 776C308 776 234 702 234 610S308 444 400 444Z" stroke-width="3.2"/><path d="M234 610C234 541 290 485 359 485C428 485 484 541 484 610S428 735 359 735C290 735 234 679 234 610Z" opacity=".8"/><path d="M316 610C316 541 372 485 441 485C510 485 566 541 566 610S510 735 441 735C372 735 316 679 316 610Z" opacity=".8"/><circle cx="400" cy="610" r="3.2" fill="#E8CFA1"/></g></g>
+<text x="107" y="963" fill="#F9F1DF" font-family="Noto Serif CJK SC, Songti SC, SimSun, serif" font-weight="500" font-size="33" letter-spacing="2">黑格尔</text>
+</svg>

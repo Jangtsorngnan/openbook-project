@@ -25,9 +25,17 @@
 
 1. **下载程序**：从 [最新版预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) 下载对应平台安装包；Windows 解压后双击「启动.bat」。[开发构建](https://github.com/Jangtsorngnan/openbook-project/actions/workflows/build-reader.yml) · [安装说明](app/RELEASE.md)
 2. **找书（可选）**：程序内置示例书。打开「公共」找书，获取到私人书架即可离线读；需要自己的书源时，在「私人」导入或添加订阅。搜索旁的「更多」可切换封面与列表。[部署与书库选择](app/README.md)
-3. **制作译本（可选）**：让自己的 Agent 读取本项目 [Skill](Skill/SKILL.md)，即可按统一格式整理、翻译和校订书籍。
 
-桌面工作台可边读边校订，参照区可换语言，收起后点「参照」恢复。想找书里的一句话，打开书架「更多」，把搜索范围切到「内容」。[阅读与搜索说明](app/README.md#书架搜索与标签)
+## 一句话接入 Agent
+
+把下面的话复制给能访问你设备或 OpenBook 服务的 Agent，即可按项目文档接入，无需配置内置 AI。
+
+```text
+请接入 OpenBook：https://github.com/Jangtsorngnan/openbook-project
+先阅读 AGENTS.md，按指引使用 Skill 和我的书库；需要时安装并验证阅读器。协助我阅读、翻译和校订，将通过校验的书稿保存为 OpenBook 支持的格式。使用你自己的模型，不自动上传我的书稿。
+```
+
+[Skill](Skill/SKILL.md) · [阅读与 Agent 接入说明](app/README.md#外部-agent-接入)
 
 ## 书库如何运作
 

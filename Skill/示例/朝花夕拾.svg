@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1100" viewBox="0 0 800 1100">
+<defs><pattern id="cloth" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M0 0H8M0 0V8" stroke="#E6CFA0" stroke-width=".55" opacity=".06"/></pattern></defs>
+<rect width="800" height="1100" fill="#6F5235"/><rect width="800" height="1100" fill="url(#cloth)"/>
+<path d="M0 0H38V1100H0Z" fill="#10191b" opacity=".23"/><path d="M39 0V1100" stroke="#E6CFA0" opacity=".23"/>
+<path d="M103 82H697M103 1002H697" stroke="#E6CFA0" stroke-width="1.5" opacity=".5"/>
+<g fill="#F9F1DF" font-family="Noto Serif CJK SC, Source Han Serif SC, Songti SC, SimSun, serif" font-weight="600"><text x="103" y="176" font-size="86" letter-spacing="3">朝花夕拾</text></g>
+<text x="107" y="233" fill="#E6CFA0" font-family="Noto Serif CJK SC, Georgia, serif" font-size="27" letter-spacing=".5">Dawn Blossoms Plucked at Dusk</text>
+<g fill="none" stroke="#E6CFA0" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M182 718H630 M234 699A171 171 0 0 1 576 699 M267 699A138 138 0 0 1 543 699 M178 753H617 M251 780H548 M293 803H507" opacity=".6"/><path d="M398 793Q412 702 401 609Q391 561 402 532 M402 672Q439 653 466 603Q416 617 402 672 M400 705Q366 689 339 651Q381 659 400 705" stroke-width="3.1"/><path d="M402 532C357 557 329 527 351 494C374 464 402 482 402 532C402 484 444 467 467 495C490 527 449 557 402 532Z M402 532C372 477 395 438 421 453C443 472 423 502 402 532Z M402 532C405 519 422 514 437 524C449 543 424 555 402 532Z" stroke-width="3"/></g>
+<text x="107" y="963" fill="#F9F1DF" font-family="Noto Serif CJK SC, Songti SC, SimSun, serif" font-weight="500" font-size="33" letter-spacing="2">鲁迅</text>
+</svg>
