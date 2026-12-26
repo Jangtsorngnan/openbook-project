@@ -25,6 +25,11 @@ on:
 permissions:
   contents: read
 
+# Only a superseded commit of the same PR can cancel a run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Build and test (${{ matrix.platform }})
@@ -58,6 +63,19 @@ jobs:
           node-version: '22'
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --no-self-update
+      # Reuse dependencies, not the workspace binary. Cargo still compiles and
+      # runs every debug/release test with the same locked feature set.
+      - name: Restore Rust dependency build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        with:
+          workspaces: 'app -> target'
+          key: '${{ matrix.platform }}-no-default-features-debug-release-v1'
+          cache-workspace-crates: 'false'
+          cache-bin: 'false'
+          cache-on-failure: 'false'
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Test locked Rust and shared reader
         run: |
           cargo +stable test --manifest-path app/Cargo.toml --locked --no-default-features
