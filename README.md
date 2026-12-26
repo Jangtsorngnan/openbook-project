@@ -43,7 +43,7 @@
 
 [公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [待办](TODO.md) · [已完成](DONE.md)
 
-当前 Rust 开发版：0.2.1-dev.18（原生端 dev.16） · 已发布预览：dev.16 · [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases)
+当前 Rust 开发版：0.2.1-dev.19（原生端 dev.16） · 已发布预览：dev.16 · [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases)
 
 项目许可：[MITNC-1.0](LICENSE)。
 

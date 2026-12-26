@@ -1,0 +1,172 @@
+"""Real browser regression: independent current translation and chosen concrete reference."""
+import argparse
+import os
+from pathlib import Path
+import tempfile
+from urllib.parse import urlparse,parse_qs
+from collections import Counter
+from playwright.sync_api import expect, sync_playwright
+from browser_parity import choose_view
+from contract import server,write_json
+
+
+def fixture(root):
+    book=root/'reference-library'/'book'/'数据'
+    bookid='b123456789abc'
+    write_json(book/'项目.json',{'reader_id':bookid,'title':'参照测试','source_language':'de','edition':'V2','target_language':'zh','edition_languages':{'V1':'zh','V2':'zh','V3':'en','V4':'ja'}})
+    write_json(book/'原文/C001.json',[
+        {'id':'C001-P001','kind':'paragraph','text':'ORIGINAL German source [^C001-N001]'},
+        {'id':'C001-P002','kind':'paragraph','text':'ORIGINAL SECOND DIFFERENT'},
+        {'id':'C001-N001','kind':'note','text':'ORIGINAL NOTE'},
+    ])
+    write_json(book/'原文/C002.json',[{'id':'C002-N001','kind':'note','text':'ORIGINAL REMOTE NOTE'}])
+    write_json(book/'V1/C001.json',{'C001-P001':'旧版中文','C001-P002':'旧版第二段','C001-N001':'旧版注释'})
+    write_json(book/'V2/C001.json',{'C001-P001':'现译中文 [^C001-N001]','C001-P002':'现译第二段','C001-N001':'现译注释'})
+    write_json(book/'V2/C002.json',{'C002-N001':'不是英文参照注释'})
+    write_json(book/'V3/C001.json',{'C001-P001':'English reference [^C001-N001] [^C002-N001]'})
+    write_json(book/'V3/C002.json',{'C002-N001':'English remote note'})
+    write_json(book/'V4/C001.json',{})
+    return root/'reference-library',bookid
+
+
+def exercise(binary,automation,root):
+    lib,bookid=fixture(root)
+    browser=automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'),args=['--no-sandbox'])
+    with server(root,root/'reference-site',binary,direct=lib) as port:
+        page=browser.new_page(viewport={'width':1440,'height':900},service_workers='block')
+        errors=[]
+        page.on('pageerror',lambda e:errors.append(str(e)))
+        page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
+        origin=f'http://127.0.0.1:{port}'
+        page.goto(origin+'/?mode=pure#/read/'+bookid+'/C001')
+        first=page.locator('#content [data-id=C001-P001]')
+        second=page.locator('#content [data-id=C001-P002]')
+        expect(first).to_contain_text('现译中文')
+        def choose(ref):
+            page.locator('#branch-chip').click()
+            expect(page.locator('#set-reference option[value=V1]')).to_have_count(1)
+            page.locator('#set-reference').select_option(ref)
+            page.locator('#settings-submit').click()
+            expect(page.locator('#settings-dialog')).to_be_hidden()
+        choose('V3')
+        expect(first).to_contain_text('现译中文')
+        assert page.evaluate('Reader.getAiContext().reader_edition')=='V2'
+        page.locator('#mode-en').click()
+        expect(first).to_contain_text('English reference')
+        expect(second.locator('.read-cell')).to_have_text('—')
+        assert 'ORIGINAL' not in second.inner_text()
+        expect(page.locator('#counter')).to_contain_text('V3')
+        first.locator('.fnref[data-note=C001-N001]').click()
+        expect(first.locator('.reading-note')).to_have_text('—')
+        first.locator('.fnref[data-note=C002-N001]').click()
+        expect(first.locator('.reading-note')).to_have_text('English remote note')
+        page.locator('#mode-zh').click()
+        expect(first).to_contain_text('现译中文')
+        page.locator('#mode-en').click()
+        expect(first).to_contain_text('English reference')
+        # Search original is temporary and never overwrites the chosen V3.
+        page.locator('#find-book').click()
+        page.locator('#find-text').fill('ORIGINAL SECOND DIFFERENT')
+        page.locator('#find-results button').first.click()
+        expect(second).to_contain_text('ORIGINAL SECOND DIFFERENT')
+        page.locator('#mode-zh').click()
+        page.locator('#mode-en').click()
+        expect(first).to_contain_text('English reference')
+        # Parallel compares the two concrete versions, not hidden original data.
+        choose_view(page,'parallel')
+        expect(first.locator('.side-source')).to_contain_text('English reference')
+        expect(first.locator('.side-translation')).to_contain_text('现译中文')
+        first.locator('.side-translation').evaluate("""el=>{let r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r)}""")
+        ai=page.evaluate('Reader.getAiContext()')
+        assert ai['blocks'][0]['reference_edition']=='V3',ai
+        assert 'English reference' in ai['blocks'][0]['reference'] and '现译中文' in ai['blocks'][0]['paragraph'],ai
+        first.locator('.side-source').evaluate("""el=>{let r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r)}""")
+        ai=page.evaluate('Reader.getAiContext()')
+        assert ai['blocks'][0]['edition']=='V3' and ai['blocks'][0]['reference_edition']=='V2',ai
+        assert 'English reference' in ai['blocks'][0]['paragraph'] and '现译中文' in ai['blocks'][0]['reference'],ai
+        page.evaluate('getSelection().removeAllRanges()')
+        choose('V1')
+        expect(first.locator('.side-source')).to_have_text('旧版中文')
+        choose('V4')
+        expect(first.locator('.side-source')).to_have_text('—')
+        expect(first.locator('.side-translation')).to_contain_text('现译中文')
+        choose('V3')
+        choose_view(page,'desk')
+        page.locator('#mode-zh').click()
+        blk=page.locator('#content .blk[data-id=C001-P001]')
+        expect(blk).to_have_attribute('contenteditable','true')
+        blk.fill('我的个人改稿 [^C001-N001]')
+        page.locator('#mode-en').click()
+        expect(blk).to_contain_text('English reference')
+        expect(blk).to_have_attribute('contenteditable','false')
+        page.locator('#mode-zh').click()
+        expect(blk).to_contain_text('我的个人改稿')
+        expect(blk).to_have_attribute('contenteditable','true')
+        choose('V1')
+        expect(blk).to_contain_text('我的个人改稿')
+        page.locator('#mode-en').click()
+        expect(blk).to_have_text('旧版中文')
+        page.locator('#mode-zh').click()
+        expect(blk).to_contain_text('我的个人改稿')
+        assert not errors,errors
+        page.close()
+        # Emulate opaque browser/private package chapters (no embedded version
+        # maps). The real server responds to an explicit alternate edition,
+        # allowing us to delay one response and fail/retry another exactly once.
+        page=browser.new_page(viewport={'width':1440,'height':900},service_workers='block')
+        pending=[];calls=Counter()
+        def send_rows(route):
+            response=route.fetch()
+            rows=response.json()
+            for row in rows:row.pop('versions',None)
+            route.fulfill(response=response,json=rows)
+        def mock_opaque(route):
+            edition=parse_qs(urlparse(route.request.url).query).get('edition',['V2'])[0]
+            calls[edition]+=1
+            if edition=='V3' and calls[edition]==1:
+                pending.append(route)
+            elif edition=='V4' and calls[edition]==1:
+                route.fulfill(status=503,json={'error':'temporary test failure'})
+            else:send_rows(route)
+        page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
+        page.route('**/api/book/**/chapter/C001*',mock_opaque)
+        page.goto(origin+'/?mode=pure#/read/'+bookid+'/C001')
+        first=page.locator('#content [data-id=C001-P001]')
+        expect(first).to_contain_text('现译中文')
+        choose('V3')
+        page.locator('#mode-en').click()
+        expect(first).to_contain_text('正在读取参照')
+        choose('V1')
+        expect(first).to_have_text('旧版中文')
+        assert len(pending)==1,pending
+        send_rows(pending.pop())
+        # Once that delayed response reaches the page it must fill only V3's cache.
+        page.wait_for_timeout(100)
+        expect(first).to_have_text('旧版中文')
+        choose('V3')
+        expect(first).to_contain_text('English reference')
+        assert calls['V3']==1,calls
+        choose('V4')
+        expect(first).to_contain_text('暂时无法读取参照')
+        page.wait_for_timeout(100)
+        assert calls['V4']==1,calls
+        page.locator('#branch-chip').click()
+        expect(page.locator('#set-reference')).to_have_value('V4')
+        page.locator('#settings-submit').click()
+        expect(first).to_have_text('—')
+        assert calls['V4']==2,calls
+        # A successfully loaded empty chapter does not retry on future use.
+        page.locator('#mode-zh').click();page.locator('#mode-en').click()
+        expect(first).to_have_text('—')
+        assert calls['V4']==2,calls
+        page.close()
+    browser.close()
+    print('PASS concrete reference: original, same-language and English editions; missing references, cross-chapter note, original search, paired AI and private draft isolation')
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rust-bin',type=Path,required=True)
+    args=parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='openbook-reference-test-') as tmp,sync_playwright() as pw:
+        exercise(args.rust_bin.resolve(),pw,Path(tmp))

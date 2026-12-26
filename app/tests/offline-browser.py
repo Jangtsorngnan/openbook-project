@@ -14,7 +14,7 @@ from zipfile import ZipFile
 from urllib.request import urlopen
 
 from browser_parity import choose_view, open_advanced
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 APP = Path(__file__).resolve().parents[1]
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -117,6 +117,40 @@ class OfflineBrowser(unittest.TestCase):
                 for selector in ("#publishEdit", "#reviewContribution"):
                     self.assertFalse(page.locator(selector).is_visible())
                 self.assertTrue(page.locator("#exportWord").is_visible())
+                browser.close()
+
+    def test_remove_offline_snapshot_from_private_shelf_retains_favorite(self):
+        from browser_parity import create_offline_fixture
+        from contract import server
+        binary = Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as tmp, sync_playwright() as automation:
+            root = Path(tmp)
+            create_offline_fixture(root)
+            with server(root, root, binary) as port:
+                origin = f"http://127.0.0.1:{port}"
+                browser = automation.chromium.launch(executable_path=os.getenv("OPENBOOK_CHROMIUM"),
+                                                     args=["--no-sandbox"])
+                context = browser.new_context()
+                page = context.new_page()
+                page.goto(origin)
+                target = page.locator("#grid .card").filter(has_text="离线测试书")
+                page.get_by_role("button", name="离线测试书 · 保存离线").click()
+                page.get_by_text("已离线保存", exact=True).wait_for()
+                target.get_by_role("button", name="离线测试书 · 收藏", exact=True).click()
+                page.locator('#shelves [data-shelf="local"]').click()
+                page.evaluate("()=>localStorage.setItem('obl.chapter.test','C002')")
+                context.set_offline(True)
+                page.reload(wait_until="domcontentloaded")
+                remove = target.get_by_role("button", name="离线测试书 · 移除离线副本", exact=True)
+                remove.wait_for()
+                remove.click()
+                # Refresh the real snapshot list after removal. Preserve
+                # the favorite and prior reading position independently.
+                expect(target).to_contain_text("副本暂不可用")
+                expect(remove).to_have_count(0)
+                expect(target.get_by_role("button", name="离线测试书 · 取消收藏", exact=True)).to_be_visible()
+                self.assertEqual(page.evaluate("()=>OpenBookOffline.send('list')"), [])
+                self.assertEqual(page.evaluate("()=>localStorage.getItem('obl.chapter.test')"), "C002")
                 browser.close()
 
     def test_switch_to_direct_preserves_drafts_not_old_site_shelf(self):

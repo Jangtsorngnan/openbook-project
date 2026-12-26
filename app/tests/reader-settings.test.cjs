@@ -5,9 +5,9 @@ const html=fs.readFileSync(path.join(__dirname,'../web/index.html'),'utf8');
 const extract=(from,to)=>src.slice(src.indexOf(from),src.indexOf(to));
 
 test('layout controls and editable versions have separate destinations',()=>{
-  const book=html.match(/<dialog id="settings-dialog">([\s\S]*?)<\/dialog>/)[1];
+  const book=html.match(/<dialog id="settings-dialog"[^>]*>([\s\S]*?)<\/dialog>/)[1];
   const global=html.match(/<dialog id="preferences">([\s\S]*?)<\/dialog>/)[1];
-  for(const id of ['set-language','set-base']){
+  for(const id of ['set-language','set-base','set-reference']){
     assert.ok(book.includes(`id="${id}"`));
     assert.ok(!global.includes(`id="${id}"`));
   }

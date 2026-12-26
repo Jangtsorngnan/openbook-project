@@ -271,6 +271,7 @@ function art(index){
   return svg.cloneNode(true);
 }
 let shelf='local', libraryDownloadEnabled=false, shelfInitialized=false;
+function selectShelf(next){shelf=next;rememberPref('obl.shelf',shelf);}
 let favorites={};
 try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
 function isFavorite(id){return Object.hasOwn(favorites,id)}
@@ -554,16 +555,42 @@ function drawShelf(){
     controls.append(favoriteButton(b));
     if(b.library_source)controls.append(el('small',b.library_source));
     if(b.unavailable)controls.append(el('small','副本暂不可用'));
+    else if(shelf==='local'&&!isOwned(b))controls.append(el('small','仅收藏 · 未下载'));
     card.append(controls);
-    if(b.browser&&!b.local&&shelf==='catalog'){
-      const existing=localIds.has(b.id);
+    if(shelf==='local'&&b.unavailable){
+      // A favorite can survive a revoked directory or withdrawn source. Its
+      // stored identity alone cannot prove where a new copy should be read.
+      const btn=el('button','找回副本','offline-book');btn.type='button';
+      btn.setAttribute('aria-label',b.title+' · 找回副本');
+      btn.title='重新关联原书库，或从可信来源获取';
+      btn.onclick=()=>$('#sourcesButton').click();card.append(btn);
+    }else if(b.browser&&!b.local){
+      const existing=!!localIds?.has(b.id);
       const btn=el('button',existing?'阅读':'获取','offline-book');btn.type='button';btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
-      btn.onclick=async()=>{if(existing){shelf='local';location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}btn.disabled=true;try{const saved=await (await readerApi()).save(b.id);OpenBookOffline.send('shell').catch(()=>{});await route();message(saved.directoryWarning||'已保存到私人书架')}catch(e){message(e.message)}finally{btn.disabled=false}};card.append(btn);
+      btn.onclick=async()=>{
+        if(existing){selectShelf('local');location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}
+        btn.disabled=true;
+        try{
+          if(shelf==='local'){
+            const store=await browserApi(),destination=await store?.directoryStatus();
+            if(destination?.permission!=='granted'){
+              $('#sourcesButton').click();
+              $('#copiesStatus').textContent='请先选择并授权本机书库，再获取书籍';
+              return;
+            }
+          }
+          const saved=await (await readerApi()).save(b.id);
+          OpenBookOffline.send('shell').catch(()=>{});await route();
+          message(saved.directoryWarning||'已保存到私人书架');
+        }catch(e){message(e.message)}finally{btn.disabled=false}
+      };card.append(btn);
     }else if(b.browser&&b.local&&b.storage!=='folder'&&shelf==='local'){
       const btn=el('button','移除副本');btn.onclick=async()=>{if(confirm('移除此书的本地副本？')){await (await browserApi()).removeBook(b.id);localReader=null;await route()}};card.append(btn);
-    }else if(!b.browser&&!directView&&!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
+    }else if(!publicRead&&!b.browser&&!serverState.direct_view&&!serverState.shared_library&&!b.local&&!b.unavailable&&b.public===true&&OpenBookOffline.available){
+      // Mixed shelves may contain direct Git titles and ordinary published
+      // site titles together. Only the latter have a Rust offline manifest.
       const controls=el('div',null,'offline-controls');
-      const saved=savedBooks.has(b.id), pending=offlinePending.has(b.id);
+      const saved=b.offlineSaved||savedBooks.has(b.id), pending=offlinePending.has(b.id);
       const btn=el('button',pending?'保存中…':saved?'移除离线副本':'保存离线','offline-book');
       btn.type='button';btn.disabled=pending||(shelfOffline&&!saved);
       btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
@@ -573,6 +600,7 @@ function drawShelf(){
         try{
           const result=await OpenBookOffline.send(saved?'remove':'save',{id:b.id});
           if(result.saved)savedBooks.add(b.id);else savedBooks.delete(b.id);
+          if(saved&&b.offlineSaved&&!result.saved)await route();
           message(saved?'已移除离线副本':result.saved?'已保存，可以离线阅读':'此书已不可下载');
         }catch(e){message(e.message)}
         finally{offlinePending.delete(b.id);drawShelf()}
@@ -698,7 +726,7 @@ $('#loginForm').onsubmit=async e=>{
 $('#shelves').onclick=e=>{
   if(!e.target.dataset.shelf)return;
   if(shelf===e.target.dataset.shelf)return;
-  shelf=e.target.dataset.shelf;rememberPref('obl.shelf',shelf);$('#search').value='';resetShelfFilters();
+  selectShelf(e.target.dataset.shelf);$('#search').value='';resetShelfFilters();
   if(shelf==='catalog'&&publicDeferred)route();else searchShelf();
 };
 const shelfView=$('#shelfView');

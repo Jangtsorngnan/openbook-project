@@ -432,7 +432,7 @@
     }
   }
 
-  const scopeOf=ctx=>ctx?JSON.stringify([ctx.book_id,ctx.reader_chapter_id,ctx.reader_edition,ctx.edition,ctx.reader_mode,ctx.reader_language]):'';
+  const scopeOf=ctx=>ctx?JSON.stringify([ctx.book_id,ctx.reader_chapter_id,ctx.reader_edition,ctx.edition,ctx.reader_mode,ctx.reader_language,ctx.reader_reference]):'';
   function captureSelection(live=getReaderContextSafe()){
     if(pinnedQuote&&scopeOf(pinnedQuote)!==scopeOf(live)) pinnedQuote=null;
     if(drawerOpen&&live?.selected_text)pinnedQuote=live;
@@ -443,7 +443,7 @@
     const blocks=(ctx.blocks||[]).map(b=>({
       chapter_id:b.chapter_id,block_id:b.block_id,edition:b.edition,language:b.language,
       ...(config.context_paragraph&&b.paragraph?{paragraph:b.paragraph}:{}),
-      ...(config.context_reference&&b.reference?{reference:b.reference}:{})
+      ...(config.context_reference&&b.reference?{reference:b.reference,...(b.reference_edition?{reference_edition:b.reference_edition}:{})}:{})
     }));
     return {edition:ctx.edition,
       ...(config.context_selection&&ctx.selected_text?{

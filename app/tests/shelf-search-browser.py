@@ -235,6 +235,22 @@ def exercise_favorites(browser, origin):
         expect(card).to_have_count(1)
         expect(card).to_contain_text("副本暂不可用")
         expect(card.get_by_role("button", name="已下载")).to_have_count(0)
+        expect(card.locator("a.book-link")).to_have_count(0)
+        # Missing storage may mean a revoked folder, not a remote origin.
+        # Recover only through the existing library manager; do not fetch
+        # a guessed catalog or remove the remembered chapter automatically.
+        book_id="r" + "a" * 64
+        page.evaluate("id=>localStorage.setItem('obl.chapter.'+id,'C003')",book_id)
+        touched=[]
+        page.on("request",lambda req:touched.append((req.method,req.url)))
+        card.get_by_role("button", name="暂存书 · 找回副本", exact=True).click()
+        dialog=page.locator("#sourcesDialog")
+        expect(dialog).to_be_visible()
+        expect(dialog.locator("#privateImportTitle")).to_be_visible()
+        dialog.locator("#closeSources").click()
+        expect(dialog).to_be_hidden()
+        assert page.evaluate("id=>localStorage.getItem('obl.chapter.'+id)",book_id)=="C003"
+        assert not any(method!="GET" or "/api/book/" in url or "catalog.json" in url for method,url in touched),touched
         card.get_by_role("button", name="暂存书 · 取消收藏", exact=True).click()
         expect(page.locator('#shelves [data-shelf="catalog"]')).to_be_visible()
         expect(card).to_have_count(0)
