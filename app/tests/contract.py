@@ -657,7 +657,9 @@ def browser_shared_shelf(host, port, books):
                 expect(title("远端样本")).to_have_count(0)
                 available = False
                 page.reload(wait_until="domcontentloaded")
-                expect(page.locator("#shelfName")).to_have_text("公共书架")
+                # The shelf preference persists across reloads; deliberately switch.
+                expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=20000)
+                public()
                 expect(page.locator("#empty")).to_have_text("公共目录暂不可用，可继续使用私人书架。",timeout=20000)
                 expect(grid.locator(".card")).to_have_count(0)
                 private()
@@ -715,7 +717,9 @@ def browser_shared_shelf(host, port, books):
                 # displayed, but the exact downloaded private copy still reads.
                 available = False
                 page.reload(wait_until="domcontentloaded")
-                expect(page.locator("#shelfName")).to_have_text("公共书架")
+                # The shelf preference persists across reloads; deliberately switch.
+                expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=20000)
+                public()
                 expect(page.locator("#empty")).to_have_text("公共目录暂不可用，可继续使用私人书架。",timeout=20000)
                 expect(grid.locator(".card")).to_have_count(0)
                 private()
@@ -728,6 +732,8 @@ def browser_shared_shelf(host, port, books):
                 held.rename(books)
             remote_attempts.clear()
             page.goto(origin + "/", wait_until="domcontentloaded")
+            expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=20000)
+            public()
             shared_books()
             assert not remote_attempts, remote_attempts
             private()
