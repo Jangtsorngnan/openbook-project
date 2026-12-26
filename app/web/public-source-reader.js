@@ -132,6 +132,9 @@ const registryCacheKey='obl.publicRegistry.v1',registryLimit=64*1024,registryMax
 async function defaultSource(){
   return {id:await sha(enc.encode(officialUrl)),name:'官方 GitHub',url:officialUrl,kind:'official'};
 }
+export async function officialSources(){
+  return [await defaultSource(),{id:await sha(enc.encode(officialMirrorUrl)),name:'官方 Gitee',url:officialMirrorUrl,kind:'official',description:'官方公版书库的 Gitee 镜像'}];
+}
 async function sourceRead(source,path,limit,expected,validateBytes,{deadline}={}){
   // Bound only live catalog probes; book files retain their normal timeout.
   const requestOptions=()=>{
@@ -235,7 +238,7 @@ async function cachedRegistry(){
   }catch{return null}
 }
 async function sourceRegistry(local){
-  const fallback=await defaultSource();let results=null,serverCache=null;
+  const [fallback,mirror]=await officialSources();let results=null,serverCache=null;
   try{
     let origin='',cacheTime='';
     const rows=json(await read('/api/public-sources',registryLimit,undefined,{timeout:10000,headers:h=>{
@@ -280,7 +283,6 @@ async function sourceRegistry(local){
     // Even when a stale optional index is used, the builtin is always usable.
     Object.assign(found,fallback,{stale:false});
   }else results.unshift(fallback);
-  const mirror={id:await sha(enc.encode(officialMirrorUrl)),name:'官方 Gitee',url:officialMirrorUrl,kind:'official',description:'官方公版书库的 Gitee 镜像'};
   results=[...results.filter(s=>s.id!==mirror.id)];
   results.splice(results.findIndex(s=>s.id===fallback.id)+1,0,mirror);
   // Only live entries approved in the public registry can be automatic backups.
@@ -377,7 +379,7 @@ export async function saveCatalogBookToFolder(local,source,book){
 export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chosen=new URLSearchParams(location.search).get('source'),onSourceChange}={}){
   const sources=onlyLocal?[]:await sourceRegistry(local);
   const select=document.querySelector('#publicSourcePicker');
-  if(!onlyLocal)select.replaceChildren();let source,sourceCount=0;
+  if(!onlyLocal)select.replaceChildren();let source;
   const groups=new Map(), fallback=await defaultSource();
   const labels={official:'官方',community:'社区',custom:'自定义'};
   for(const s of sources){
@@ -390,17 +392,25 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chos
       const o=document.createElement('option');o.value=s.id;o.textContent='订阅：'+s.name+(s.stale?'（缓存）':'');
       const cacheLabel=s.stale?' · 登记缓存 '+(s.cacheAt===null?'时间未知':new Date(s.cacheAt).toLocaleDateString()):'';
       o.title=(typeof s.description==='string'?s.description.slice(0,160):'')+cacheLabel;
-      group.append(o);sourceCount++;
+      group.append(o);
       if(s.id===chosen||(!chosen&&(!source||s.id===fallback.id)))source=s;
     }catch{/* Invalid entries do not hide the reader. */}
   }
-  if(!onlyLocal){select.hidden=sourceCount<2;select.onchange=()=>{
+  if(!onlyLocal){select.onchange=()=>{
     onSourceChange?.(select.value);
     const u=new URL(location.href);u.searchParams.set('source',select.value);u.hash='';location.assign(u);
   };}
   const details=new Map();let error=null,books=[];
-  if(!source)error=Error('来源已撤回，请选择其他来源');
+  if(!source){
+    error=Error('来源已撤回，请选择其他来源');
+    if(!onlyLocal&&chosen){
+      const unavailable=document.createElement('option');
+      unavailable.value=chosen;unavailable.textContent='订阅来源不可用';unavailable.disabled=true;
+      select.append(unavailable);select.value=chosen;
+    }
+  }
   else {
+    select.value=source.id;
     // Automatic default fallback only considers verified active official sources.
     // Every independently registered source keeps its own book identity.
     const candidates=liveOnly&&!chosen?[source,...sources.filter(s=>s.id!==source.id&&s.autoFallback===true)]:[source];

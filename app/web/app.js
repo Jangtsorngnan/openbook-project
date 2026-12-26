@@ -72,19 +72,20 @@ function sharedShelfUrl(source){
   return url;
 }
 let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
-let remoteError=null,directCatalogFallback=false,remoteLiveOnly=fromShared;
+let remoteError=null,directCatalogFallback=false,remoteLiveOnly=fromShared,publicDeferred=false,usingSiteFallback=false;
+const sourceModule=()=>import('/web/public-source-reader.js?v=14');
 const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=7').then(m=>m.openBrowserLibrary()).catch(()=>null);
 const readerApi=()=>{
   if(!remoteReader){
     const liveOnly=remoteLiveOnly;
-    const pending=browserApi().then(async local=>(await import('/web/public-source-reader.js?v=13')).openPublicShelf(local,{
+    const pending=browserApi().then(async local=>(await sourceModule()).openPublicShelf(local,{
       liveOnly,chosen:chosenSource,onSourceChange:id=>rememberPref(sourcePrefKey,id)
     })).catch(e=>{if(remoteReader===pending)remoteReader=null;throw e});
     remoteReader=pending;
   }
   return remoteReader;
 };
-const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=13')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
+const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await sourceModule()).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
 const readerFor=id=>library.some(b=>b.id===id&&b.browser&&b.local)?localReaderApi():readerApi();
 const previewObserver=new IntersectionObserver(entries=>{
   for(const {target:img,isIntersecting} of entries){
@@ -115,17 +116,29 @@ async function api(path,method='GET',data){
   if(publicRead&&method!=='GET')throw Error('公开书库只读');
   return serverApi(path,method,data);
 }
-function sharedSourcePicker(local){
+async function sharedSourcePicker(local){
   const select=$('#publicSourcePicker');
+  const auto='local-shared';
   if(local){
-    select.replaceChildren(new Option('自动（本站优先）','local-shared'),new Option('订阅：官方 GitHub / Gitee','remote-shared'));
-    select.onchange=()=>{if(select.value==='remote-shared')location.assign(sharedShelfUrl(savedPublicSource()))};
-  }else if(fromShared&&!Array.from(select.options).some(o=>o.value==='local-shared')){
-    if(!select.options.length)select.append(new Option('订阅：远程书库',''));
+    const sources=await (await sourceModule()).officialSources();
+    select.replaceChildren(new Option('自动（本站优先）',auto),...sources.map(source=>new Option('订阅：'+source.name,source.id)));
+    if(sources.some(source=>source.id===chosenSource))select.value=chosenSource;
+    select.title='';
+    select.onchange=()=>{
+      if(select.value===auto){
+        rememberPref(sourcePrefKey,'auto');
+        location.assign('/');
+        return;
+      }
+      rememberPref(sourcePrefKey,select.value);
+      location.assign(sharedShelfUrl(select.value));
+    };
+  }else if(fromShared&&!Array.from(select.options).some(o=>o.value===auto)){
     const previous=select.onchange;
-    select.append(new Option('自动（本站优先）','local-shared'));
+    select.prepend(new Option('自动（本站优先）',auto));
+    if(!chosenSource)select.value=auto;
     select.onchange=event=>{
-      if(select.value==='local-shared'){
+      if(select.value===auto){
         rememberPref(sourcePrefKey,'auto');
         const url=new URL(location.href);
         url.pathname='/';url.hash='';url.searchParams.delete('shared');url.searchParams.delete('source');
@@ -144,20 +157,27 @@ async function browserCopies(){
   return fromThisDevice(copies,browser);
 }
 function validShelf(data){return data&&Array.isArray(data.books)&&data.books.every(b=>b&&typeof b.id==='string'&&typeof b.title==='string');}
-async function returnToSharedIfAvailable(){
-  if(!fromShared||chosenSource)return [];
+async function lookupSharedSite(){
+  if(!fromShared)return;
   try{
     const state=await serverApi('books');
-    // A valid empty shared shelf is reachable. Preserve it rather than
-    // recursively retrying a failed remote preference.
-    if(validShelf(state)){
-      if(state.shared_library===true&&state.offline!==true)location.replace('/');
-      else if(state.offline===true)return state.books.filter(b=>!b.local).map(b=>({...b,offlineSaved:true}));
-    }
+    if(validShelf(state))return state;
   }catch{/* The server is also unavailable; keep the private shelf. */}
-  return [];
 }
-async function getState(){
+const publicSiteBooks=state=>state.books.filter(book=>book.public===true&&!book.local);
+const cachedSiteBooks=state=>state?.offline===true?state.books.filter(b=>!b.local).map(b=>({...b,offlineSaved:true})):[];
+const isLiveSharedSite=state=>state?.shared_library===true&&state.offline!==true;
+async function sharedSiteShelf(state){
+  serverState={...state,books:publicSiteBooks(state),admin:false,personal_local:false};
+  return {...serverState,books:[...serverState.books,...await browserCopies()]};
+}
+async function getState(privateOnly){
+  publicDeferred=privateOnly;
+  usingSiteFallback=false;
+  if(publicRead&&privateOnly){
+    browserMode=true;
+    return {books:await browserCopies(),direct_view:true};
+  }
   let serverUnavailable=false;
   try{
     serverState=publicRead?{books:[],personal_local:false}:await serverApi('books');
@@ -167,17 +187,18 @@ async function getState(){
   // Only live public data qualifies as a fallback. SW responses contain saved
   // snapshots, not a reachable public source, and remain visible in private.
   if(serverUnavailable){
-    const offlineCopies=serverState.books.filter(b=>!b.local).map(b=>({...b,offlineSaved:true}));
+    const offlineCopies=cachedSiteBooks(serverState);
+    if(privateOnly){browserMode=true;return {...serverState,admin:false,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
     const liveOnly=!chosenSource;
     if(remoteLiveOnly!==liveOnly||!location.hash.startsWith('#/read/'))remoteReader=null;
     remoteLiveOnly=liveOnly;
     browserMode=true;serverState={...serverState,admin:false,offline:true,library_downloads:false,personal_local:false};
     try{
       const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
-      sharedSourcePicker(true);
+      await sharedSourcePicker(true);
       if(remoteError)remoteReader=null;
       return {...serverState,direct_view:true,books:[...offlineCopies,...await fromThisDevice(state.books.filter(b=>!liveOnly||!remoteError||b.local),await browserApi())]};
-    }catch(e){remoteError=e;remoteReader=null;sharedSourcePicker(true);return {...serverState,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
+    }catch(e){remoteError=e;remoteReader=null;await sharedSourcePicker(true);return {...serverState,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
   }
   const local=serverState.personal_local===true||(serverState.personal_local===undefined&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)&&(serverState.library_downloads===true||serverState.direct_view===true));
   browserMode=publicRead||!serverState.library_downloads||directCatalogFallback;
@@ -190,32 +211,41 @@ async function getState(){
   // selected folder or browser library private without hiding the public site.
   if(serverState.shared_library===true){
     const subscription=savedPublicSource();
-    if(subscription&&!location.hash.startsWith('#/read/'))location.replace(sharedShelfUrl(subscription));
-    browserMode=true;remoteError=null;sharedSourcePicker(true);
-    return {...serverState,books:[...siteBooks.filter(b=>b.public===true),...await browserCopies()]};
+    if(!privateOnly&&subscription&&!location.hash.startsWith('#/read/'))location.replace(sharedShelfUrl(subscription));
+    browserMode=true;remoteError=null;
+    if(!privateOnly)await sharedSourcePicker(true);
+    return sharedSiteShelf(serverState);
   }
-  if(!browserMode){
+  const serverBooks=[...personal,...siteBooks.filter(b=>!personal.includes(b))];
+  if(!browserMode||privateOnly){
     const localBooks=await browser?.books().catch(()=>[])||[];
-    return {...serverState,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...await fromThisDevice(localBooks,browser)]};
+    return {...serverState,books:[...serverBooks,...await fromThisDevice(localBooks,browser)]};
   }
-  // The automatic public shelf requires a reachable upstream. Explicit source
-  // subscriptions retain their existing cached-reading behavior.
-  const liveOnly=!chosenSource&&(fromShared||!publicRead);
+  // On the LAN, an automatic selection uses the site before probing Git.
+  // Standalone explicit subscriptions retain their cached-reading behavior.
+  const automaticSite=fromShared&&!chosenSource?await lookupSharedSite():null;
+  if(isLiveSharedSite(automaticSite)){
+    remoteError=null;
+    await sharedSourcePicker(true);
+    return sharedSiteShelf(automaticSite);
+  }
+  const liveOnly=fromShared||(!chosenSource&&!publicRead);
   if(remoteLiveOnly!==liveOnly||(liveOnly&&!location.hash.startsWith('#/read/')))remoteReader=null;
   remoteLiveOnly=liveOnly;
+  let remoteBooks;
   try{
-    const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
-    if(fromShared&&!chosenSource&&!remoteError&&reader.source)rememberPref(sourcePrefKey,reader.source.id);
-    let offlineCopies=[];
-    if(fromShared&&remoteError){remoteReader=null;offlineCopies=await returnToSharedIfAvailable();}
-    const fromBrowser=await fromThisDevice(state.books.filter(b=>!remoteLiveOnly||!remoteError||b.local),browser);
-    sharedSourcePicker(false);
-    return {...serverState,direct_view:true,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...offlineCopies,...fromBrowser]};
-  }catch(e){
-    remoteError=e;sharedSourcePicker(false);
-    if(fromShared){remoteReader=null;const offlineCopies=await returnToSharedIfAvailable();return {...serverState,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
-    return {...serverState,direct_view:true,books:[...personal,...siteBooks.filter(b=>!personal.includes(b)),...await browserCopies()]};
+    const reader=await readerApi();
+    remoteBooks=(await reader.request('books')).books;remoteError=reader.error;
+  }catch(e){remoteError=e;}
+  await sharedSourcePicker(false);
+  if(!remoteError)return {...serverState,direct_view:true,books:[...serverBooks,...await fromThisDevice(remoteBooks,browser)]};
+  remoteReader=null;
+  const shared=automaticSite||await lookupSharedSite();
+  if(isLiveSharedSite(shared)){
+    usingSiteFallback=true;
+    return sharedSiteShelf(shared);
   }
+  return {...serverState,direct_view:true,books:[...serverBooks,...cachedSiteBooks(shared),...await browserCopies()]};
 }
 window.openDirectCatalogFallback=async()=>{if(directCatalogFallback)return;directCatalogFallback=true;await route();};
 function art(index){
@@ -422,6 +452,8 @@ function drawShelf(){
   $('#sourcesButton').hidden=shelf!=='local';
   $('#sourceBrowse').hidden=!catalogView;
   $('#publicSourcePicker').hidden=shelf!=='catalog'||!browserMode||$('#publicSourcePicker').options.length<2;
+  const sourceAvailability=$('#sourceAvailability');
+  if(sourceAvailability)sourceAvailability.hidden=shelf!=='catalog'||!usingSiteFallback;
   $('.search-semantic').hidden=!canSearchSemantic();
   $('#grid').hidden=catalogView;$('#publicCatalog').hidden=!catalogView;
   previewObserver.disconnect();
@@ -505,19 +537,24 @@ function drawShelf(){
 
 async function route(){
   const current=++ticket, requestedHash=location.hash;
+  const [,kind,id,cid,jump]=requestedHash.split('/');
+  if(!shelfInitialized){
+    shelf=pref('obl.shelf')==='local'?'local':'catalog';
+    shelfInitialized=true;
+  }
+  const displayedBook=kind==='read'&&library.find(book=>book.id===id||book.legacyId===id);
+  const keepSource=displayedBook&&!displayedBook.local&&(displayedBook.browser?!!remoteReader:usingSiteFallback);
+  const privateOnly=kind==='read'?!!(displayedBook?.local||displayedBook?.offlineSaved):shelf==='local';
   let redirecting=false;
   if(renderedHash!==null&&requestedHash!==renderedHash&&!$('#reader').hidden)Reader.setTransition(true);
   try{
-    const state=await getState();
+    // A book already shown to the reader keeps its source even if another source recovers.
+    const state=keepSource?{...serverState,books:library,direct_view:displayedBook.browser||serverState.direct_view}:await getState(privateOnly);
     if(current!==ticket)return;
     admin=!!state.admin;library=state.books;
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}shelfOffline=state.offline===true;
     directView=state.direct_view===true;
     libraryDownloadEnabled=state.library_downloads===true;
-    if(!shelfInitialized){
-      shelf=pref('obl.shelf')==='local'?'local':'catalog';
-      shelfInitialized=true;
-    }
     $('#account').hidden=shelfOffline||publicRead||serverState.shared_library===true;
     if(publicRead){$('#semanticSearch').disabled=true;$('#semanticSearch').closest('label').hidden=true;}
     if(!publicRead&&OpenBookOffline.available&&(!serverState.direct_view||navigator.serviceWorker.controller)){
@@ -530,7 +567,6 @@ async function route(){
       }).catch(()=>{});
     }
     $('#account').textContent=admin?'退出管理':'登录';
-    const [,kind,id,cid,jump]=requestedHash.split('/');
     if(kind==='read'){const alias=library.find(b=>b.legacyId===id);if(alias){history.replaceState(null,'',url(alias.id,cid)+(jump?'/'+jump:''));return route();}}
     const active=kind==='read' && library.find(b=>b.id===id);
     if(!active||active.unavailable){
@@ -592,7 +628,7 @@ $('#loginForm').onsubmit=async e=>{
 $('#shelves').onclick=e=>{
   if(!e.target.dataset.shelf)return;
   shelf=e.target.dataset.shelf;rememberPref('obl.shelf',shelf);$('#search').value='';$('#searchLanguage').value='';
-  searchShelf();
+  if(shelf==='catalog'&&publicDeferred)route();else searchShelf();
 };
 const shelfView=$('#shelfView');
 shelfView.value=pref('obl.shelfView')==='list'?'list':'cover';
@@ -624,7 +660,7 @@ advancedSearch.open=pref('obl.shelfAdvanced')==='1';
 // Persist the reflected state as soon as the attribute changes.
 new MutationObserver(()=>{
   rememberPref('obl.shelfAdvanced',advancedSearch.open?'1':'0');
-  if(shelfInitialized)searchShelf();
+  if(renderedHash!==null)searchShelf();
   placeShelfTools();
 }).observe(advancedSearch,{attributeFilter:['open']});
 new ResizeObserver(placeShelfTools).observe(shelfTools);

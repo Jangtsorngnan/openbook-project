@@ -512,9 +512,9 @@ def check_shared_startup(root, binary, books):
         print("  PASS shared startup rejection:", label)
 
 
-def browser_shared_shelf(host, port, books):
+def browser_shared_shelf(host, port):
     """Actual insecure LAN Chromium and controlled Git fixture, no external traffic."""
-    chromium = (shutil.which("google-chrome") or shutil.which("chromium")
+    chromium = (os.getenv("OPENBOOK_CHROMIUM") or shutil.which("google-chrome") or shutil.which("chromium")
                 or shutil.which("chromium-browser"))
     try:
         from playwright.sync_api import sync_playwright, expect
@@ -528,6 +528,9 @@ def browser_shared_shelf(host, port, books):
     from urllib.parse import unquote, urlsplit
     git_fixture = run_path(str(ROOT/"app/tests/public-source-browser.py"))["fixture"]("远端样本")
     official = "https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/"
+    gitee_api = "https://gitee.com/api/v5/repos/bywms233_admin/openbook-public-library/contents/"
+    github_id = hashlib.sha256((official + "catalog.json").encode()).hexdigest()
+    gitee_id = hashlib.sha256(b"https://gitee.com/bywms233_admin/openbook-public-library/raw/main/catalog.json").hexdigest()
     origin = f"http://{host}:{port}"
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(executable_path=chromium, headless=True,
@@ -536,14 +539,26 @@ def browser_shared_shelf(host, port, books):
             page = browser.new_page(viewport={"width":390,"height":844}, service_workers="block")
             remote_attempts = []
             available = False
+            gitee_available = False
             corrupt = False
+            site_mode = "live"
+            empty_site = {**json.loads(request(port, "/api/books", host=host)[2]),"books":[]}
             def network(route):
                 url = route.request.url
+                if url == origin+"/api/books" and site_mode != "live":
+                    if site_mode == "empty": return route.fulfill(json=empty_site)
+                    return route.fulfill(status=503,json={"detail":"测试：本站暂不可用"})
                 if url.startswith(origin+"/api/public-"):
                     remote_attempts.append(url)
                     return route.abort()
                 if not url.startswith(origin + "/"):
                     remote_attempts.append(url)
+                    if gitee_available and url.startswith(gitee_api):
+                        body = git_fixture.get(unquote(urlsplit(url[len(gitee_api):]).path))
+                        return route.fulfill(status=200 if body is not None else 404,
+                                             headers={"Access-Control-Allow-Origin":"*"},
+                                             json={"type":"file","encoding":"base64","size":len(body),
+                                                   "content":base64.b64encode(body).decode()} if body else {})
                     if available and url.startswith(official):
                         path = unquote(urlsplit(url[len(official):]).path)
                         body = (json.dumps({"schema":1,"revision":"test","sources":[]}).encode()
@@ -589,24 +604,51 @@ def browser_shared_shelf(host, port, books):
             shared_books()
             assert not remote_attempts, remote_attempts
 
-            # Explicit Git selection fails, so automatically return to the live site.
+            # An unavailable explicit mirror keeps its selection; the live site can still be read.
             show_selector()
             expect(selector).to_have_value("local-shared")
-            with page.expect_request(lambda req: req.url.startswith(origin+"/api/public-"),timeout=20000):
-                selector.select_option("remote-shared")
+            expect(selector.locator("option")).to_have_text(["自动（本站优先）", "订阅：官方 GitHub", "订阅：官方 Gitee"])
+            selector.select_option(gitee_id)
+            page.wait_for_url(origin+"/public-read?shared=1&source="+gitee_id,timeout=20000)
+            shared_books()
+            expect(selector).to_have_value(gitee_id)
+            expect(page.locator("#sourceAvailability")).to_be_visible()
+            assert any(url.startswith(gitee_api) for url in remote_attempts), remote_attempts
+            assert official+"catalog.json" not in remote_attempts, remote_attempts
+            private()
+            remote_attempts.clear()
+            page.reload(wait_until="domcontentloaded")
+            expect(page.locator("#shelfName")).to_have_text("私人书架")
+            assert not remote_attempts, remote_attempts
+            public()
+            shared_books()
+            show_selector()
+            selector.select_option("local-shared")
             page.wait_for_url(origin+"/",timeout=20000)
             shared_books()
-            assert remote_attempts, "remote selection never attempted Git"
+
+            gitee_available = True
+            remote_attempts.clear()
+            show_selector()
+            selector.select_option(gitee_id)
+            expect(title("远端样本")).to_be_visible(timeout=20000)
+            assert official+"catalog.json" not in remote_attempts, remote_attempts
+            title("远端样本").click()
+            expect(page.locator("#content")).to_contain_text("远端样本译文",timeout=20000)
+            page.locator("#btn-library").click()
+            expect(title("远端样本")).to_be_visible(timeout=20000)
+            show_selector()
+            expect(selector).to_have_value(gitee_id)
 
             # Explicit healthy Git remains selectable; use the actual return control.
             available = True
             show_selector()
-            selector.select_option("remote-shared")
-            page.wait_for_url(origin+"/public-read?shared=1",timeout=20000)
+            selector.select_option(github_id)
+            page.wait_for_url(origin+"/public-read?shared=1&source="+github_id,timeout=20000)
             expect(title("远端样本")).to_be_visible(timeout=20000)
             show_selector()
             preferred = selector.input_value()
-            assert preferred not in ("", "local-shared", "remote-shared")
+            assert preferred == github_id
             page.goto(origin+"/", wait_until="domcontentloaded")
             page.wait_for_url(origin+"/public-read?shared=1&source="+preferred,timeout=20000)
             expect(title("远端样本")).to_be_visible(timeout=20000)
@@ -617,30 +659,33 @@ def browser_shared_shelf(host, port, books):
             selector.select_option("local-shared")
             page.wait_for_url(origin+"/",timeout=20000)
             shared_books()
+            page.goto(origin+"/public-read?shared=1&source="+"f"*64,wait_until="domcontentloaded")
+            shared_books()
+            show_selector()
+            expect(selector.locator("option:checked")).to_have_text("订阅来源不可用")
+            selector.select_option("local-shared")
+            page.wait_for_url(origin+"/",timeout=20000)
+            shared_books()
+            gitee_available = False
 
-            # Move only the synthetic fixture. An explicitly empty, reachable
-            # directory is healthy; a vanished directory is an actual failure.
-            held = books.with_name(books.name+"-temporarily-held")
-            assert not held.exists()
-            books.rename(held)
+            # Inject site responses at the browser boundary so open Windows file
+            # handles cannot change the test, and the real fixture stays intact.
             try:
-                books.mkdir()
-                status, _, payload = request(port, "/api/books", host=host)
-                assert status == 200 and json.loads(payload)["books"] == [], payload
+                site_mode = "empty"
                 remote_attempts.clear()
                 page.reload(wait_until="domcontentloaded")
                 expect(page.locator("#shelfName")).to_have_text("公共书架")
                 expect(page.locator("#empty")).to_have_text("暂无图书",timeout=20000)
                 expect(grid.locator(".card")).to_have_count(0)
                 assert not remote_attempts, remote_attempts
-                books.rmdir()
-                status, _, payload = request(port, "/api/books", host=host)
-                assert status == 503, (status,payload)
+                site_mode = "unavailable"
                 page.reload(wait_until="domcontentloaded")
                 expect(title("远端样本")).to_be_visible(timeout=20000)
                 expect(title("双语书")).to_have_count(0)
+                site_mode = "live"
                 title("远端样本").click()
                 expect(page.locator("#content")).to_contain_text("远端样本译文",timeout=20000)
+                site_mode = "unavailable"
 
                 # Fresh reload avoids an already validated open-book cache.
                 corrupt = True
@@ -715,15 +760,17 @@ def browser_shared_shelf(host, port, books):
                     return books.length === 1 && books[0];
                 }"""), "download did not land in the selected folder"
                 private()
-                expect(title("远端样本")).to_be_visible(timeout=20000)
 
                 # With both sources unreachable the old public catalog is not
                 # displayed, but the exact downloaded private copy still reads.
                 available = False
+                remote_attempts.clear()
                 page.reload(wait_until="domcontentloaded")
-                # The shelf preference persists across reloads; deliberately switch.
                 expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=20000)
+                expect(title("远端样本")).to_be_visible(timeout=20000)
+                assert not remote_attempts, remote_attempts
                 public()
+                expect(page.locator("#shelfName")).to_have_text("公共书架")
                 expect(page.locator("#empty")).to_have_text("公共目录暂不可用，可继续使用私人书架。",timeout=20000)
                 expect(grid.locator(".card")).to_have_count(0)
                 private()
@@ -731,9 +778,7 @@ def browser_shared_shelf(host, port, books):
                 title("远端样本").click()
                 expect(page.locator("#content")).to_contain_text("远端样本译文",timeout=20000)
             finally:
-                if books.exists():
-                    books.rmdir()
-                held.rename(books)
+                site_mode = "live"
             remote_attempts.clear()
             page.goto(origin + "/", wait_until="domcontentloaded")
             expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=20000)
@@ -837,7 +882,7 @@ def check_lan_share(root, data, binary, books, key, image):
         assert call("/api/ai/chat", "POST", {}, headers)[0] == 403
         assert call("/api/public-sources/manage")[0] == 403
         assert call("/api/ai/download/" + "0"*32)[0] == 403
-        browser_shared_shelf(host, port, books)
+        browser_shared_shelf(host, port)
     with server(root, data, binary, host=host, shared=books, shared_env=True) as port:
         status, _, payload = request(port, "/api/books", host=host)
         assert status == 200 and {b["id"] for b in json.loads(payload)["books"]} == {key, "b999999999999"}

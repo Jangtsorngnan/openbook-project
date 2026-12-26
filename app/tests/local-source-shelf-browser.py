@@ -120,6 +120,13 @@ def exercise(browser, url, width):
     expect(grid.locator('.card')).to_have_count(3)
     expect(grid).to_contain_text('源a')
     expect(grid).to_contain_text('源b')
+    page.locator('#sourcesButton').click()
+    source_options=page.locator('#sourceOptions')
+    if not source_options.evaluate('(node) => node.open'):
+        source_options.locator('summary').click()
+    page.locator('#privateSourcePicker').select_option(A)
+    page.locator('#closeSources').click()
+    expect(page.locator('#sourcePicker')).to_have_value(B)
     assert [path for method,path in requests if method=='POST' and '/books/' in path]==[
         'libraries/'+A+'/books/same','libraries/'+B+'/books/same']
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
@@ -131,6 +138,7 @@ def exercise(browser, url, width):
     expect(grid.locator('.card')).to_have_count(3)
     page.locator('#shelves [data-shelf="catalog"]').click()
     expect(catalog.locator('.card')).to_have_count(2)
+    expect(page.locator('#sourcePicker')).to_have_value(B)
     expect(page.locator('#shelfView')).to_be_hidden()
     page.get_by_role('button',name='同名书 · 更新',exact=True).click()
     expect(page.locator('#sourcesStatus')).to_have_text('更新失败')
