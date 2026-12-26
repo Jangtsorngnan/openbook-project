@@ -652,7 +652,64 @@ def browser_shared_shelf(host, port, books):
                 page.goto(origin+"/",wait_until="domcontentloaded")
                 expect(title("远端样本")).to_be_visible(timeout=20000)
                 grid.get_by_role("button",name="远端样本 · 获取").click()
+                expect(page.locator("#notice")).to_contain_text("请先在私人书架选择本地书库文件夹",timeout=20000)
+                private()
+                expect(title("远端样本")).to_have_count(0)
+                available = False
+                page.reload(wait_until="domcontentloaded")
+                # The shelf preference persists across reloads; deliberately switch.
+                expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=20000)
+                public()
+                expect(page.locator("#empty")).to_have_text("公共目录暂不可用，可继续使用私人书架。",timeout=20000)
+                expect(grid.locator(".card")).to_have_count(0)
+                private()
+                expect(title("远端样本")).to_have_count(0)
+
+                # Keep the real insecure LAN checks above. For the authorized
+                # download, use a separate test-only secure browser context and
+                # a real, disposable OPFS directory handle (no OS picker).
+                page.close()
+                browser.close()
+                browser = runtime.chromium.launch(executable_path=chromium, headless=True,
+                    args=["--no-proxy-server", "--unsafely-treat-insecure-origin-as-secure="+origin])
+                page = browser.new_page(viewport={"width":390,"height":844}, service_workers="block")
+                page.add_init_script("""(() => {
+                    const proto = FileSystemHandle.prototype;
+                    Object.defineProperty(proto, 'queryPermission', {configurable:true,value:async()=> 'granted'});
+                    Object.defineProperty(proto, 'requestPermission', {configurable:true,value:async()=> 'granted'});
+                    window.showDirectoryPicker = async()=> (await navigator.storage.getDirectory())
+                        .getDirectoryHandle('contract-private',{create:true});
+                })()""")
+                available = True
+                page.route("**/*", network)
+                page.goto(origin+"/", wait_until="domcontentloaded")
+                assert page.evaluate("window.isSecureContext && !!crypto.subtle")
+                grid = page.locator("#grid")
+                selector = page.locator("#publicSourcePicker")
+                expect(title("远端样本")).to_be_visible(timeout=20000)
+                private()
+                expect(title("远端样本")).to_have_count(0)
+                page.locator("#sourcesButton").click()
+                expect(page.locator("#directoryStatus")).to_have_text("尚未选择文件夹")
+                page.locator("#directoryChoose").click()
+                expect(page.locator("#directoryStatus")).to_have_text("已授权",timeout=20000)
+                page.locator("#closeSources").click()
+                public()
+                expect(title("远端样本")).to_be_visible(timeout=20000)
+                grid.get_by_role("button",name="远端样本 · 获取").click()
                 expect(page.locator("#notice")).to_contain_text("已保存",timeout=20000)
+                assert page.evaluate("""async()=>{
+                    const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('contract-private');
+                    const books = [];
+                    for await (const [name, child] of root.entries()){
+                        if(child.kind !== 'directory' || !name.startsWith('openbook-')) continue;
+                        const manifest = JSON.parse(await (await (await child.getFileHandle('manifest.json')).getFile()).text());
+                        const original = await (await child.getDirectoryHandle('数据')).getDirectoryHandle('原文');
+                        const chapter = JSON.parse(await (await (await original.getFileHandle('C001.json')).getFile()).text());
+                        books.push(manifest.chapters.includes('C001') && Array.isArray(chapter) && chapter.length > 0);
+                    }
+                    return books.length === 1 && books[0];
+                }"""), "download did not land in the selected folder"
                 private()
                 expect(title("远端样本")).to_be_visible(timeout=20000)
 
@@ -660,7 +717,9 @@ def browser_shared_shelf(host, port, books):
                 # displayed, but the exact downloaded private copy still reads.
                 available = False
                 page.reload(wait_until="domcontentloaded")
-                expect(page.locator("#shelfName")).to_have_text("公共书架")
+                # The shelf preference persists across reloads; deliberately switch.
+                expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=20000)
+                public()
                 expect(page.locator("#empty")).to_have_text("公共目录暂不可用，可继续使用私人书架。",timeout=20000)
                 expect(grid.locator(".card")).to_have_count(0)
                 private()
@@ -673,6 +732,8 @@ def browser_shared_shelf(host, port, books):
                 held.rename(books)
             remote_attempts.clear()
             page.goto(origin + "/", wait_until="domcontentloaded")
+            expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=20000)
+            public()
             shared_books()
             assert not remote_attempts, remote_attempts
             private()
