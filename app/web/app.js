@@ -543,13 +543,14 @@ async function route(){
     shelfInitialized=true;
   }
   const displayedBook=kind==='read'&&library.find(book=>book.id===id||book.legacyId===id);
-  const keepSource=displayedBook&&!displayedBook.local&&(displayedBook.browser?!!remoteReader:usingSiteFallback);
+  const reuseShelf=requestedHash!==renderedHash&&displayedBook&&!displayedBook.unavailable
+    &&(!displayedBook.browser||displayedBook.local||remoteReader);
   const privateOnly=kind==='read'?!!(displayedBook?.local||displayedBook?.offlineSaved):shelf==='local';
   let redirecting=false;
   if(renderedHash!==null&&requestedHash!==renderedHash&&!$('#reader').hidden)Reader.setTransition(true);
   try{
-    // A book already shown to the reader keeps its source even if another source recovers.
-    const state=keepSource?{...serverState,books:library,direct_view:displayedBook.browser||serverState.direct_view}:await getState(privateOnly);
+    // Opening a displayed book or changing chapters needs no new shelf scan.
+    const state=reuseShelf?{...serverState,books:library,admin,offline:shelfOffline,direct_view:directView}:await getState(privateOnly);
     if(current!==ticket)return;
     admin=!!state.admin;library=state.books;
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}shelfOffline=state.offline===true;
@@ -557,7 +558,7 @@ async function route(){
     libraryDownloadEnabled=state.library_downloads===true;
     $('#account').hidden=shelfOffline||publicRead||serverState.shared_library===true;
     if(publicRead){$('#semanticSearch').disabled=true;$('#semanticSearch').closest('label').hidden=true;}
-    if(!publicRead&&OpenBookOffline.available&&(!serverState.direct_view||navigator.serviceWorker.controller)){
+    if(!reuseShelf&&!publicRead&&OpenBookOffline.available&&(!serverState.direct_view||navigator.serviceWorker.controller)){
       // A changed deployment must not offer a previous site’s cached shelf as direct books.
       const ids=serverState.direct_view?[]:serverState.books.filter(book=>!book.local&&book.public===true).map(book=>book.id);
       OpenBookOffline.send(shelfOffline?'list':'reconcile',{ids}).then(found=>{
