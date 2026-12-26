@@ -29,7 +29,6 @@ function applyEinkMode(){
 }
 function toggleEinkMode(){
   einkMode=!einkMode;
-  if(einkMode){einkPaginate=true;rememberPref('obl.einkPaginate','1')}
   rememberPref('obl.eink',einkMode?'1':'0');
   applyEinkMode();
 }
@@ -56,19 +55,36 @@ function message(text){
 // Only this explicit route reads registered external sources. The normal
 // authenticated reader keeps its original API and CSP.
 const publicRead = location.pathname === '/public-read';
-const fromShared = publicRead && new URLSearchParams(location.search).get('shared')==='1';
+const sourceParams=new URLSearchParams(location.search);
+const fromShared=publicRead&&sourceParams.get('shared')==='1';
+const sourcePrefKey='obl.publicSource';
+const savedPublicSource=()=>{
+  const id=pref(sourcePrefKey);
+  return /^[a-f0-9]{64}$/.test(id||'')?id:null;
+};
+const chosenSource=sourceParams.get('source')||(!fromShared?savedPublicSource():null);
+function sharedShelfUrl(source){
+  const url=new URL(location.href);
+  url.pathname='/public-read';url.hash='';
+  url.searchParams.set('shared','1');
+  if(source)url.searchParams.set('source',source);
+  else url.searchParams.delete('source');
+  return url;
+}
 let remoteReader, localReader, browserLocal, browserMode=false, serverState={books:[]};
 let remoteError=null,directCatalogFallback=false,remoteLiveOnly=fromShared;
-const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=5').then(m=>m.openBrowserLibrary()).catch(()=>null);
+const browserApi=()=>browserLocal ||= import('/web/browser-library.js?v=7').then(m=>m.openBrowserLibrary()).catch(()=>null);
 const readerApi=()=>{
   if(!remoteReader){
     const liveOnly=remoteLiveOnly;
-    const pending=browserApi().then(async local=>(await import('/web/public-source-reader.js?v=9')).openPublicShelf(local,{liveOnly})).catch(e=>{if(remoteReader===pending)remoteReader=null;throw e});
+    const pending=browserApi().then(async local=>(await import('/web/public-source-reader.js?v=13')).openPublicShelf(local,{
+      liveOnly,chosen:chosenSource,onSourceChange:id=>rememberPref(sourcePrefKey,id)
+    })).catch(e=>{if(remoteReader===pending)remoteReader=null;throw e});
     remoteReader=pending;
   }
   return remoteReader;
 };
-const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=9')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
+const localReaderApi=()=>localReader ||= browserApi().then(async local=>(await import('/web/public-source-reader.js?v=13')).openPublicShelf(local,{onlyLocal:true})).catch(e=>{localReader=null;throw e});
 const readerFor=id=>library.some(b=>b.id===id&&b.browser&&b.local)?localReaderApi():readerApi();
 const previewObserver=new IntersectionObserver(entries=>{
   for(const {target:img,isIntersecting} of entries){
@@ -102,13 +118,20 @@ async function api(path,method='GET',data){
 function sharedSourcePicker(local){
   const select=$('#publicSourcePicker');
   if(local){
-    select.replaceChildren(new Option('自动（本站优先）','local-shared'),new Option('Git／订阅书库','remote-shared'));
-    select.onchange=()=>{if(select.value==='remote-shared')location.assign('/public-read?shared=1')};
+    select.replaceChildren(new Option('自动（本站优先）','local-shared'),new Option('订阅：官方 GitHub / Gitee','remote-shared'));
+    select.onchange=()=>{if(select.value==='remote-shared')location.assign(sharedShelfUrl(savedPublicSource()))};
   }else if(fromShared&&!Array.from(select.options).some(o=>o.value==='local-shared')){
-    if(!select.options.length)select.append(new Option('远程书库',''));
+    if(!select.options.length)select.append(new Option('订阅：远程书库',''));
     const previous=select.onchange;
     select.append(new Option('自动（本站优先）','local-shared'));
-    select.onchange=event=>{if(select.value==='local-shared')location.assign('/');else previous?.call(select,event)};
+    select.onchange=event=>{
+      if(select.value==='local-shared'){
+        rememberPref(sourcePrefKey,'auto');
+        const url=new URL(location.href);
+        url.pathname='/';url.hash='';url.searchParams.delete('shared');url.searchParams.delete('source');
+        location.assign(url);
+      }else previous?.call(select,event);
+    };
   }
 }
 async function fromThisDevice(books,browser){
@@ -122,7 +145,7 @@ async function browserCopies(){
 }
 function validShelf(data){return data&&Array.isArray(data.books)&&data.books.every(b=>b&&typeof b.id==='string'&&typeof b.title==='string');}
 async function returnToSharedIfAvailable(){
-  if(!fromShared)return [];
+  if(!fromShared||chosenSource)return [];
   try{
     const state=await serverApi('books');
     // A valid empty shared shelf is reachable. Preserve it rather than
@@ -145,14 +168,15 @@ async function getState(){
   // snapshots, not a reachable public source, and remain visible in private.
   if(serverUnavailable){
     const offlineCopies=serverState.books.filter(b=>!b.local).map(b=>({...b,offlineSaved:true}));
-    if(!remoteLiveOnly||!location.hash.startsWith('#/read/'))remoteReader=null;
-    remoteLiveOnly=true;
+    const liveOnly=!chosenSource;
+    if(remoteLiveOnly!==liveOnly||!location.hash.startsWith('#/read/'))remoteReader=null;
+    remoteLiveOnly=liveOnly;
     browserMode=true;serverState={...serverState,admin:false,offline:true,library_downloads:false,personal_local:false};
     try{
       const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
       sharedSourcePicker(true);
       if(remoteError)remoteReader=null;
-      return {...serverState,direct_view:true,books:[...offlineCopies,...await fromThisDevice(state.books.filter(b=>!remoteError||b.local),await browserApi())]};
+      return {...serverState,direct_view:true,books:[...offlineCopies,...await fromThisDevice(state.books.filter(b=>!liveOnly||!remoteError||b.local),await browserApi())]};
     }catch(e){remoteError=e;remoteReader=null;sharedSourcePicker(true);return {...serverState,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
   }
   const local=serverState.personal_local===true||(serverState.personal_local===undefined&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)&&(serverState.library_downloads===true||serverState.direct_view===true));
@@ -165,6 +189,8 @@ async function getState(){
   // An explicitly mounted LAN site has its own public shelf. Keep the visitor's
   // selected folder or browser library private without hiding the public site.
   if(serverState.shared_library===true){
+    const subscription=savedPublicSource();
+    if(subscription&&!location.hash.startsWith('#/read/'))location.replace(sharedShelfUrl(subscription));
     browserMode=true;remoteError=null;sharedSourcePicker(true);
     return {...serverState,books:[...siteBooks.filter(b=>b.public===true),...await browserCopies()]};
   }
@@ -174,11 +200,12 @@ async function getState(){
   }
   // The automatic public shelf requires a reachable upstream. Explicit source
   // subscriptions retain their existing cached-reading behavior.
-  const liveOnly=fromShared||(!publicRead&&!new URLSearchParams(location.search).has('source'));
+  const liveOnly=!chosenSource&&(fromShared||!publicRead);
   if(remoteLiveOnly!==liveOnly||(liveOnly&&!location.hash.startsWith('#/read/')))remoteReader=null;
   remoteLiveOnly=liveOnly;
   try{
     const reader=await readerApi(),state=await reader.request('books');remoteError=reader.error;
+    if(fromShared&&!chosenSource&&!remoteError&&reader.source)rememberPref(sourcePrefKey,reader.source.id);
     let offlineCopies=[];
     if(fromShared&&remoteError){remoteReader=null;offlineCopies=await returnToSharedIfAvailable();}
     const fromBrowser=await fromThisDevice(state.books.filter(b=>!remoteLiveOnly||!remoteError||b.local),browser);
@@ -219,7 +246,8 @@ function toggleFavorite(book){
 }
 function editionOf(book){
   const saved=pref('obl.edition.'+book.id);
-  return (book.local||directView)&&book.editions?.includes(saved)?saved:book.edition;
+  // Subscription summaries may omit editions. The manifest validates the saved choice on open.
+  return saved&&(book.browser&&directView||(book.local||directView)&&book.editions?.includes(saved))?saved:book.edition;
 }
 const normalizeTerm=value=>String(value??'').normalize('NFKC').toLowerCase().trim();
 const privateKey=book=>'obl.privateTags.'+JSON.stringify([!!book.local,book.id]);
@@ -405,7 +433,7 @@ function drawShelf(){
     if(b.browser&&!b.local&&shelf==='catalog'){
       const existing=library.some(x=>x.id===b.id&&x.local);
       const btn=el('button',existing?'阅读':'获取','offline-book');btn.type='button';btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
-      btn.onclick=async()=>{if(existing){shelf='local';location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}btn.disabled=true;try{const saved=await (await readerApi()).save(b.id);await OpenBookOffline.send('shell').catch(()=>{});await route();message(saved.directoryWarning||'已保存到私人书架')}catch(e){message(e.message)}finally{btn.disabled=false}};card.append(btn);
+      btn.onclick=async()=>{if(existing){shelf='local';location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start);return;}btn.disabled=true;try{const saved=await (await readerApi()).save(b.id);OpenBookOffline.send('shell').catch(()=>{});await route();message(saved.directoryWarning||'已保存到私人书架')}catch(e){message(e.message)}finally{btn.disabled=false}};card.append(btn);
     }else if(b.browser&&b.local&&b.storage!=='folder'&&shelf==='local'){
       const btn=el('button','移除副本');btn.onclick=async()=>{if(confirm('移除此书的本地副本？')){await (await browserApi()).removeBook(b.id);localReader=null;await route()}};card.append(btn);
     }else if(!b.browser&&!directView&&!b.local&&b.public===true&&window.isSecureContext&&OpenBookOffline.available){
@@ -440,7 +468,7 @@ function drawShelf(){
   }
   if(!catalogView)$('#amount').textContent=grid.childElementCount+' 本';
   $('#empty').textContent=(query.trim()||language)?'没有符合条件的图书':
-    shelf==='local'?'还没有书，可以导入或订阅。':remoteError?'公共目录暂不可用，可继续使用私人书架。':'暂无图书';
+    shelf==='local'?'还没有书，可以导入或订阅。':remoteError?(chosenSource?'所选订阅源暂不可用，可在「更多」切换。':'公共目录暂不可用，可继续使用私人书架。'):'暂无图书';
   $('#empty').hidden=catalogView||!!grid.childElementCount;
 }
 
@@ -456,7 +484,7 @@ async function route(){
     directView=state.direct_view===true;
     libraryDownloadEnabled=state.library_downloads===true;
     if(!shelfInitialized){
-      shelf='catalog';
+      shelf=pref('obl.shelf')==='local'?'local':'catalog';
       shelfInitialized=true;
     }
     $('#account').hidden=shelfOffline||publicRead||serverState.shared_library===true;
@@ -532,7 +560,7 @@ $('#loginForm').onsubmit=async e=>{
 
 $('#shelves').onclick=e=>{
   if(!e.target.dataset.shelf)return;
-  shelf=e.target.dataset.shelf;$('#search').value='';$('#searchLanguage').value='';
+  shelf=e.target.dataset.shelf;rememberPref('obl.shelf',shelf);$('#search').value='';$('#searchLanguage').value='';
   searchShelf();
 };
 const shelfView=$('#shelfView');

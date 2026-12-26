@@ -105,6 +105,8 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc cargo build 
 
 ## 可选：同步官方公版书库到 Gitee
 
+如果仓库提供「仓库镜像管理」，可在 Gitee 设置 Pull 镜像，选择 GitHub 上的 `openbook-public-library`，开启「自动从 GitHub 同步仓库」。镜像会同步分支、标签和提交历史，应使用专门的镜像仓库。[Gitee 镜像配置说明](https://help.gitee.com/repository/settings/sync-between-gitee-github)
+
 GitHub 的公版书库是上游；官网、Gitee 和这项维护工具都不是阅读、独立部署或投稿的前置条件。需要国内镜像时，维护者先在 Gitee 准备一个自己有权维护的**空公共仓库**（不初始化 README），然后在主程序仓库根目录运行（Python 3.9+、Git）：
 
 ~~~sh

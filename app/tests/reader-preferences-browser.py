@@ -7,6 +7,14 @@ from browser_parity import choose_view, open_advanced
 from playwright.sync_api import expect
 from contract import direct_fixture, server, write_json
 
+def choose_draft(page, name):
+    page.locator('#size').click()
+    open_advanced(page)
+    page.locator('#set-target').fill(name)
+    page.locator('#set-target').press('Tab')
+    expect(page.locator('#branch-chip')).to_have_attribute('title',re.compile(name))
+    page.locator('#preferences button[aria-label=关闭]').click()
+
 
 def verify_preferences_layout(page):
     # Wait for the responsive mode switch and dialog rendering before measuring.
@@ -132,9 +140,7 @@ def exercise(binary, automation, root):
             for key in switches: page.locator('#'+key).uncheck()
             page.locator('#set-en').check()
             page.locator('#preferences button[aria-label=关闭]').click()
-            page.locator('#branch-chip').click()
-            page.locator('#set-target').fill('我的乙稿')
-            page.locator('#settings-submit').click()
+            choose_draft(page,'我的乙稿')
             def desk_state():
                 page.locator('#size').click()
                 open_advanced(page)
@@ -224,8 +230,9 @@ def local_editions(binary,automation,root):
             expect(label).to_contain_text('一版分部')
             page.locator('#branch-chip').click()
             page.locator('#set-base').select_option('V1')
-            page.locator('#set-target').fill('独立一版稿')
             page.locator('#settings-submit').click()
+            expect(page.locator('#branch-chip')).to_have_attribute('title',re.compile('底本 V1'))
+            choose_draft(page,'独立一版稿')
             # Search/export must request unloaded chapters from the newly selected base, prior to reload.
             page.locator('#find-book').click()
             page.locator('#find-text').fill('一版前言')

@@ -3,6 +3,7 @@
 const MiB=1024*1024, maxTotal=160*MiB, maxFile=32*MiB, maxFiles=2500;
 const enc=new TextEncoder(), utf8=new TextDecoder('utf-8',{fatal:true});
 const fail=(ok,msg='书稿格式无效')=>{if(!ok)throw Error(msg)};
+const unavailableDirectory=handle=>new Error('找不到已选书库「'+handle.name+'」中的目录项。请选择实际书库目录，避免使用目录链接。');
 const plain=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const part=p=>typeof p==='string'&&p.length>0&&enc.encode(p).length<=180&&!p.startsWith('.')&&!/[. ]$/.test(p)&&!/[\u0000-\u001f\u007f<>:"\\|?*%#/]/.test(p);
 const pathOK=p=>typeof p==='string'&&enc.encode(p).length<=600&&p.split('/').length<=12&&p.split('/').every(part);
@@ -103,7 +104,12 @@ async function importedGroups(files){
     if(!packed&&!parts.includes('数据')&&parts.at(-1)!=='manifest.json')continue;
     fail(pathOK(path)&&f.size<=maxFile);total+=f.size;fail(total<=maxTotal,'导入文件过大');
     if(packed){for(const [p,b] of await unzip(f))add(p,b);}
-    else add(path,new Uint8Array(await f.arrayBuffer()));
+    else {
+      let bytes;
+      try{bytes=await f.arrayBuffer();}
+      catch(error){if(error.name==='NotFoundError')throw Error('找不到导入文件「'+f.name+'」，请重新选择书稿');throw error;}
+      add(path,new Uint8Array(bytes));
+    }
   }
   return groups;
 }
@@ -168,6 +174,9 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   async function setDirectory(handle){
     fail(handle?.kind==='directory'&&typeof handle.getDirectoryHandle==='function','请选择本机书库文件夹');
     fail(await permission(handle)==='granted','尚未授权访问此文件夹');
+    // A saved grant can outlive a moved directory or an unavailable link.
+    try{for await(const entry of handle.entries())break;}
+    catch(error){if(error.name==='NotFoundError')throw unavailableDirectory(handle);throw error;}
     await rememberDirectory(handle);
     directory=handle;invalidateDirectory();
     return directoryStatus();
@@ -242,21 +251,22 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   }
   async function scanDirectory(selected,key){
     const records=new Map(),skipped=[];let visited=0;
-    async function index(root,data,relativeName){
+    async function index(root,relativeName){
       try{
+        const data=await getChild(root,'数据');if(!data)return;
         const record=await indexBook(root,data,key,relativeName);
         if(!record)return;
         const previous=records.get(record.id);
         if(!previous||record.order>previous.order||(record.order===previous.order&&root.name>previous.root.name))records.set(record.id,record);
-      }catch(error){skipped.push(String(root.name||'书稿')+': '+error.message);}
+      }catch(error){skipped.push(String(root.name||'书稿')+': '+(error.name==='NotFoundError'?'文件已移动或不可读':error.message));}
     }
-    const ownData=await getChild(selected,'数据');
-    if(ownData)await index(selected,ownData,'');
-    for await(const [name,handle] of selected.entries()){
-      fail(++visited<=1000,'文件夹项目太多；请选择更具体的书库目录');
-      if(handle.kind!=='directory'||name==='数据'||!part(name))continue;
-      const data=await getChild(handle,'数据');if(data)await index(handle,data,name);
-    }
+    await index(selected,'');
+    try{
+      for await(const [name,handle] of selected.entries()){
+        fail(++visited<=1000,'文件夹项目太多；请选择更具体的书库目录');
+        if(handle.kind==='directory'&&name!=='数据'&&part(name))await index(handle,name);
+      }
+    }catch(error){if(error.name==='NotFoundError')throw unavailableDirectory(selected);throw error;}
     return {records,skipped};
   }
   async function ensureDirectory(){
@@ -342,6 +352,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   async function importFiles(selected){
     const destination=captureDestination();
     fail(destination.handle&&await permission(destination.handle)==='granted','请先选择并授权书库文件夹');
+    await ensureDirectory();
     const groups=await importedGroups(Array.from(selected));fail(groups.size>0,'请选择标准书目录或书籍 ZIP');
     const prepared=[];
     for(const [name,g] of groups){
@@ -360,6 +371,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
       else writes.set(id,result);
     }
     try{for(const result of writes.values())await writeDirectory(result,destination);}
+    catch(error){if(error.name==='NotFoundError')throw unavailableDirectory(destination.handle);throw error;}
     finally{invalidateDirectory();}
     return prepared.map(x=>x.record.id);
   }

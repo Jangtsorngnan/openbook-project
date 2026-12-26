@@ -156,6 +156,9 @@ with sync_playwright() as pw:
         assert((await reopened.books()).length===0,'empty selected library is valid');
         const otherNames=[];for await(const [n] of alternate.entries())otherNames.push(n);
         assert(otherNames.length===0,'in-flight acquisition never writes to newly selected folder');
+        await root.removeEntry('alternate-library');
+        let missing=false;try{await reopened.syncDirectory()}catch(e){missing=e.message.includes('找不到已选书库')}
+        assert(missing,'missing authorized folder reports an actionable error');
         const originalNames=[];for await(const [n] of folder.entries())originalNames.push(n);
         assert(JSON.stringify(originalNames.sort())===JSON.stringify(names.sort()),'changed destination did not write old folder either');
         await reopened.setDirectory(folder);

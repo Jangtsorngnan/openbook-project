@@ -77,12 +77,12 @@ def exercise(binary, automation, root):
             page.locator('#einkToggleReader').click()
             page.locator('#preferences [aria-label=关闭]').click()
             assert not page.evaluate("()=>document.documentElement.classList.contains('eink-mode')")
-            # Re-enabling always starts in tap-to-jump mode.
+            # The last explicitly selected reading style survives re-enabling.
             page.locator('#size').click()
             open_advanced(page)
             page.locator('#einkToggleReader').click()
-            expect(page.locator('#einkScrollToggle')).to_have_text('点击翻页')
+            expect(page.locator('#einkScrollToggle')).to_have_text('连续滚动')
             page.locator('#preferences [aria-label=关闭]').click()
-            expect(page.locator('#einkBar')).to_be_visible()
+            expect(page.locator('#einkBar')).to_be_hidden()
         finally: browser.close()
     print('PASS Web e-ink relative 80% jumps, selection, resize, chapter edges and continuous fallback')

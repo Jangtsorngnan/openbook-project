@@ -12,9 +12,10 @@ ROOT=Path(__file__).resolve().parents[1]
 def raw(x): return json.dumps(x,ensure_ascii=False).encode()
 def digest(b): return hashlib.sha256(b).hexdigest()
 def fixture(title):
-    data={'数据/原文/C001.json':raw([{'id':'C001-B1','kind':'heading','level':1,'text':'An independent book'}]),
-          '数据/V1/C001.json':raw({'C001-B1':title+'译文'}),
-          '数据/JA/C001.json':raw({'C001-B1':'別の翻訳'}),
+    paragraphs=[{'id':f'C001-B{i}','kind':'paragraph','text':f'Original passage {i}. '+('The paragraph continues. '*80)} for i in (2,3)]
+    data={'数据/原文/C001.json':raw([{'id':'C001-B1','kind':'heading','level':1,'text':'An independent book'},*paragraphs]),
+          '数据/V1/C001.json':raw({'C001-B1':title+'译文',**{f'C001-B{i}':f'译文第{i}段。'+('以下是续文。'*100) for i in (2,3)}}),
+          '数据/JA/C001.json':raw({'C001-B1':'別の翻訳',**{f'C001-B{i}':f'日本語の段落{i}。'+('本文は続きます。'*100) for i in (2,3)}}),
           '数据/项目.json':raw({'source_language':'en','target_language':'zh','edition_languages':{'V1':'zh','JA':'ja'},**({'description':'作品介绍 <script>恶意文本</script>', 'source_edition':{'title':'原作版','isbn':'978-0-306-40615-7'}, 'edition_metadata':{'V1':{'description':'中文译本说明'},'JA':{'description':'日译版独立说明'}},'reference_editions':[{'title':'参考书','isbn':'0306406152'}]} if title=='甲书' else {})})}
     size=sum(map(len,data.values()))
     manifest=raw(dict(schema=1,id='same-id',edition='V1',bytes=size,chapters=['C001'],files=[dict(path=k,bytes=len(v),sha256=digest(v)) for k,v in data.items()]))
@@ -41,7 +42,7 @@ def main():
     try:
         with sync_playwright() as p:
             browser=p.chromium.launch(executable_path=os.environ.get('OPENBOOK_TEST_CHROMIUM') or shutil.which('chromium'),args=['--no-sandbox'])
-            page=browser.new_page(viewport={'width':390,'height':844})
+            page=browser.new_page(viewport={'width':390,'height':844},ignore_https_errors=base.startswith('https://'))
             def respond(route):
                 u=urlsplit(route.request.url);i=int(u.hostname.startswith('registered-b'));path=unquote(u.path).lstrip('/')
                 requests.append((i,path));body=data[i].get(path)
@@ -79,6 +80,59 @@ def main():
             expect(page.locator('#book-bibliography')).not_to_contain_text('中文译本说明')
             assert all(i==0 and '未选' not in path for i,path in requests)
             assert not any('/api/book/' in r for r in site_api)
+            page.locator('#size').click()
+            page.locator('#preferences [data-view=desk]').click()
+            if page.locator('#preferences').is_visible():page.locator('#preferences [aria-label=关闭]').click()
+            page.locator('#refLanguage').select_option('V1')
+            expect(page.locator('#ws-list [data-id=C001-B1] .ws-cur')).to_contain_text('甲书译文')
+            def select_words(target):
+                page.locator(target).evaluate("""el=>{
+                    const node=document.createTreeWalker(el,NodeFilter.SHOW_TEXT).nextNode();
+                    const range=document.createRange();
+                    range.setStart(node,0);range.setEnd(node,Math.min(2,node.length));
+                    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+                }""")
+            def highlighted(target, mode):
+                page.wait_for_function("""({target,mode})=>Array.from(CSS.highlights.get(mode)||[]).some(
+                    range=>range.startContainer.parentElement.closest(target))""",arg=dict(target=target,mode=mode))
+            select_words('#content [data-id=C001-B1]')
+            highlighted('#ws-list','sent-approx')
+            assert not page.evaluate("CSS.highlights.has('sent-exact')")
+            page.locator('#extraRefAdd').click()
+            expect(page.locator('#extraRefText')).to_have_text('An independent book')
+            select_words('#extraRefText')
+            highlighted('#content','sent-approx')
+            select_words('#ws-list [data-id=C001-B1] .ws-cur')
+            highlighted('#content','sent-approx')
+            assert not page.evaluate("CSS.highlights.has('sent-exact')")
+            # A different paragraph in the primary reference drives the extra pane.
+            other_ref='#ws-list [data-id=C001-B3] .ws-cur'
+            page.locator('#content [data-id=C001-B2]').click()
+            expect(page.locator('#extraRefId')).to_have_text('C001-B2')
+            page.locator('#extraReference .extra-ref-body').evaluate('el=>el.scrollTop=el.scrollHeight')
+            select_words(other_ref)
+            expect(page.locator('#extraRefId')).to_have_text('C001-B3')
+            expect(page.locator('#extraRefText')).to_contain_text('Original passage 3')
+            highlighted('#extraRefText','sent-exact')
+            select_words('#extraRefText')
+            highlighted('#content','sent-exact')
+            highlighted('#ws-list','sent-exact')
+            page.evaluate('getSelection().removeAllRanges()')
+            page.locator('#content [data-id=C001-B3]').click()
+            expect(page.locator('#extraRefId')).to_have_text('C001-B3')
+            extra=page.locator('#extraReference')
+            height=extra.bounding_box()['height']
+            split=page.locator('#extraRefSplit');edge=split.bounding_box()
+            x,y=edge['x']+edge['width']/2,edge['y']+edge['height']/2
+            page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+60,steps=3);page.mouse.up()
+            assert extra.bounding_box()['height']>height,extra.bounding_box()
+            page.locator('#extraRefHead').drag_to(page.locator('#reader-wrap'),source_position={'x':4,'y':8},target_position={'x':30,'y':40})
+            expect(extra).to_have_attribute('data-dock','left')
+            expect(page.locator('#extraRefId')).to_have_text('C001-B3')
+            width=extra.bounding_box()['width'];split.press('ArrowRight')
+            assert extra.bounding_box()['width']>width,extra.bounding_box()
+            page.locator('#content [data-id=C001-B2]').evaluate("el=>el.scrollIntoView({block:'center',behavior:'instant'})")
+            expect(page.locator('#extraRefId')).to_have_text('C001-B2')
             page.goto(base+'/public-read?source='+REGISTRY[1]['id']);page.locator('#grid .card a').first.click()
             expect(page.locator('#content')).to_contain_text('乙书译文');expect(page.locator('#book-bibliography')).to_have_attribute('hidden','')
             broken=True;page.goto(base+'/public-read?source='+REGISTRY[1]['id']);page.locator('#grid .card a').first.click()
@@ -90,9 +144,10 @@ def main():
             REGISTRY[0]['kind']='official'
             broken=False
             browser=p.chromium.launch(executable_path=os.environ.get('OPENBOOK_TEST_CHROMIUM') or shutil.which('chromium'),args=['--no-sandbox'])
-            page=browser.new_page(viewport={'width':390,'height':844})
+            page=browser.new_page(viewport={'width':390,'height':844},ignore_https_errors=base.startswith('https://'))
             OFFICIAL='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json'
             page.route('https://raw.githubusercontent.com/**',lambda route:route.abort())
+            page.route('https://gitee.com/api/**',lambda route:route.abort())
             page.route('https://registered-*.example/**',respond)
             if len(sys.argv)>1:
                 page.route('**/api/public-sources',lambda route:route.fulfill(json=REGISTRY))

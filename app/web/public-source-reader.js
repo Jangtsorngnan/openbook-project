@@ -126,9 +126,11 @@ async function openBook(source,b,summary,local){
 }
 const officialUrl='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/catalog.json';
 const officialRegistryUrl='https://raw.githubusercontent.com/jangtsorngnan/openbook-public-library/main/sources.json';
+const officialMirrorUrl='https://gitee.com/bywms233_admin/openbook-public-library/raw/main/catalog.json';
+const officialMirrorContents='https://gitee.com/api/v5/repos/bywms233_admin/openbook-public-library/contents/';
 const registryCacheKey='obl.publicRegistry.v1',registryLimit=64*1024,registryMax=31;
 async function defaultSource(){
-  return {id:await sha(enc.encode(officialUrl)),name:'公版书库',url:officialUrl,kind:'official'};
+  return {id:await sha(enc.encode(officialUrl)),name:'官方 GitHub',url:officialUrl,kind:'official'};
 }
 async function sourceRead(source,path,limit,expected,validateBytes,{deadline}={}){
   // Bound only live catalog probes; book files retain their normal timeout.
@@ -141,6 +143,16 @@ async function sourceRead(source,path,limit,expected,validateBytes,{deadline}={}
   // A stale registration is useful for browsing its previously validated
   // catalog, not for initiating new remote traffic from an unverified source.
   valid(!source.stale||source.url===officialUrl,'登记目录离线，仅显示已缓存书目和已下载副本；重新联网或主动私人订阅后再获取');
+  if(source.kind==='official'&&source.url===officialMirrorUrl){
+    // Raw Gitee URLs redirect to a signed CDN that does not expose CORS.
+    const contents=new URL(here(officialMirrorContents,path));
+    contents.searchParams.set('ref','main');
+    const file=json(await read(contents.href,2*limit+8192,undefined,requestOptions()));
+    valid(file?.type==='file'&&file.encoding==='base64'&&size(file.size,limit)&&typeof file.content==='string','Gitee 镜像文件不可用');
+    const bytes=Uint8Array.from(atob(file.content),c=>c.charCodeAt(0));
+    valid(bytes.length===file.size&&(!expected||await sha(bytes)===expected),'Gitee 镜像文件校验失败');
+    validateBytes?.(bytes);return bytes;
+  }
   const direct=path==='catalog.json'?source.url:here(source.url,path);
   if(source.kind==='official'&&source.url===officialUrl&&source.transport_url){
     const proxy=new URL(source.transport_url,location.origin);
@@ -268,6 +280,9 @@ async function sourceRegistry(local){
     // Even when a stale optional index is used, the builtin is always usable.
     Object.assign(found,fallback,{stale:false});
   }else results.unshift(fallback);
+  const mirror={id:await sha(enc.encode(officialMirrorUrl)),name:'官方 Gitee',url:officialMirrorUrl,kind:'official',description:'官方公版书库的 Gitee 镜像'};
+  results=[...results.filter(s=>s.id!==mirror.id)];
+  results.splice(results.findIndex(s=>s.id===fallback.id)+1,0,mirror);
   // Only live entries approved in the public registry can be automatic backups.
   // A private subscription is never promoted, even if its data claims official.
   results=results.map(s=>({...s,autoFallback:s.kind==='official'&&!s.stale}));
@@ -359,9 +374,9 @@ export async function saveCatalogBookToFolder(local,source,book){
   valid(id===book.id,'书籍标识与来源不匹配');
   return saveFromSource(local,transport,entry,id,book,destination);
 }
-export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false}={}){
+export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chosen=new URLSearchParams(location.search).get('source'),onSourceChange}={}){
   const sources=onlyLocal?[]:await sourceRegistry(local);
-  const params=new URLSearchParams(location.search), chosen=params.get('source'), select=document.querySelector('#publicSourcePicker');
+  const select=document.querySelector('#publicSourcePicker');
   if(!onlyLocal)select.replaceChildren();let source,sourceCount=0;
   const groups=new Map(), fallback=await defaultSource();
   const labels={official:'官方',community:'社区',custom:'自定义'};
@@ -372,14 +387,17 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false}={})
       const groupName=labels[s.kind]+(category?' · '+category:'');
       let group=groups.get(groupName);
       if(!group){group=document.createElement('optgroup');group.label=groupName;groups.set(groupName,group);select.append(group);}
-      const o=document.createElement('option');o.value=s.id;o.textContent=s.name+(s.stale?'（缓存）':'');
+      const o=document.createElement('option');o.value=s.id;o.textContent='订阅：'+s.name+(s.stale?'（缓存）':'');
       const cacheLabel=s.stale?' · 登记缓存 '+(s.cacheAt===null?'时间未知':new Date(s.cacheAt).toLocaleDateString()):'';
       o.title=(typeof s.description==='string'?s.description.slice(0,160):'')+cacheLabel;
       group.append(o);sourceCount++;
       if(s.id===chosen||(!chosen&&(!source||s.id===fallback.id)))source=s;
     }catch{/* Invalid entries do not hide the reader. */}
   }
-  if(!onlyLocal){select.hidden=sourceCount<2;select.onchange=()=>{const u=new URL(location.href);u.searchParams.set('source',select.value);u.hash='';location.assign(u)};}
+  if(!onlyLocal){select.hidden=sourceCount<2;select.onchange=()=>{
+    onSourceChange?.(select.value);
+    const u=new URL(location.href);u.searchParams.set('source',select.value);u.hash='';location.assign(u);
+  };}
   const details=new Map();let error=null,books=[];
   if(!source)error=Error('来源已撤回，请选择其他来源');
   else {
@@ -400,8 +418,9 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false}={})
     select.title=(typeof source.description==='string'?source.description.slice(0,160):'')+(source.stale?' · 登记缓存 '+(source.cacheAt===null?'时间未知':new Date(source.cacheAt).toLocaleDateString()):'');
   }
   const aliases=new Map();
+  const identity=source?.url===officialMirrorUrl?fallback.id:source?.id;
   const summaries=await Promise.all(books.map(async(b,i)=>{
-    const legacyId='p'+source.id+'-'+b.id,id='r'+await sha(enc.encode(source.id+':'+b.id)),langs=languageMap(b.edition_languages);
+    const legacyId='p'+identity+'-'+b.id,id='r'+await sha(enc.encode(identity+':'+b.id)),langs=languageMap(b.edition_languages);
     aliases.set(legacyId,id);
     const s={id,legacyId,title:b.title,author:typeof b.author==='string'?b.author:'',color:i%4,local:false,public:true,cover:!!previewType(b.cover),start:'first',edition:safePart(b.edition)?b.edition:'V1',editions:Object.keys(langs),source_language:languageTag(b.source_language),translation_languages:languageList(b.translation_languages),edition_languages:langs,public_tags:Array.isArray(b.tags)?b.tags.filter(v=>typeof v==='string'):[],public_source:source.name};
     details.set(id,{b,s});return s;
@@ -420,6 +439,8 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false}={})
   },async save(id){
     valid(local&&details.has(id),'无法保存此书');
     const destination=local.captureDestination();
+    valid(destination.handle,'请先在私人书架选择本地书库文件夹');
+    valid((await local.directoryStatus()).permission==='granted','请重新授权书库文件夹');
     const {b,s}=details.get(id);
     if(active?.id===id){active.book.then(v=>v.close()).catch(()=>{});active=null;}
     return saveFromSource(local,source,b,id,s,destination);

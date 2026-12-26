@@ -84,7 +84,7 @@
         if((await store?.directoryStatus())?.configured){
           const descriptor=sources.find(item=>item.id===source);
           if(!descriptor)throw Error('请先刷新书库来源');
-          const {saveCatalogBookToFolder}=await import('/web/public-source-reader.js?v=9');
+          const {saveCatalogBookToFolder}=await import('/web/public-source-reader.js?v=13');
           await saveCatalogBookToFolder(store,descriptor,book);
           localReader=null;
         }else await api(path,'POST',{revision:book.revision});
@@ -139,7 +139,7 @@
       return;
     }
     if(current!==generation||!visible)return;
-    await import('/web/public-source-reader.js?v=9').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
+    await import('/web/public-source-reader.js?v=13').then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
     syncLanguageFilter([],data.languages||[]);
     results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));
@@ -231,7 +231,7 @@
   async function browserImport(input){
     const local=await browserApi();
     if(!local)return;
-    try{const ids=await local.importFiles([...input.files]);await OpenBookOffline.send('shell').catch(()=>{});localReader=null;await route();if(browserMode)await browserSources();else{await loadSources();drawCopies()}$('#copiesStatus').textContent=ids.length+' 本已加入所选书库'}
+    try{const ids=await local.importFiles([...input.files]);OpenBookOffline.send('shell').catch(()=>{});localReader=null;await route();if(browserMode)await browserSources();else{await loadSources();drawCopies()}$('#copiesStatus').textContent=ids.length+' 本已加入所选书库'}
     catch(e){localReader=null;await route().catch(()=>{});$('#copiesStatus').textContent=e.message}finally{input.value=''}
   }
   async function refreshDirectoryUI(){
@@ -239,7 +239,9 @@
     const local=supported?await browserApi():null;
     details.hidden=!local;$('#directoryUnavailable').hidden=!!local;if(!local)return;
     const state=await local.directoryStatus();
-    $('#directoryStatus').textContent=state.configured?state.name+(state.permission==='granted'?' · 已授权':' · 需要重新授权'):'尚未选择文件夹';
+    $('#directoryName').hidden=!state.configured;
+    $('#directoryName').textContent=state.name;
+    $('#directoryStatus').textContent=state.configured?(state.permission==='granted'?'已授权':'需要重新授权'):'尚未选择文件夹';
     $('#directoryChoose').textContent=state.configured?'更换书库':'选择书库';
     $('#importActions').hidden=state.permission!=='granted';
     $('#directoryAuthorize').hidden=!state.configured||state.permission==='granted';
@@ -247,19 +249,26 @@
     $('#directoryForget').hidden=!state.configured;
   }
   let choosingDirectory=false;
-  async function updateDirectory(action){
+  async function updateDirectory(action,{returnToShelf=false}={}){
     if(choosingDirectory)return;
     choosingDirectory=true;
     const details=$('#privateDirectory'),status=$('#copiesStatus');
+    status.textContent='正在读取本地书库…';
     details.querySelectorAll('button').forEach(b=>b.disabled=true);
     try{
       const local=await browserApi();if(!local)throw Error('当前浏览器存储不可用');
       const result=await action(local);
-      localReader=null;await OpenBookOffline.send('shell').catch(()=>{});await route();
-      if(browserMode)await browserSources();else{await loadSources();drawCopies();}
-      status.textContent=result?.ids
-        ?result.ids.length+' 本'+(result.skipped.length?'，跳过 '+result.skipped.length+' 本（'+result.skipped[0]+'）':'')
+      const summary=result
+        ?(result.ids.length?'已读取 '+result.ids.length+' 本书':'此文件夹没有找到可读书稿')+
+          (result.skipped.length?'，跳过 '+result.skipped.length+' 本（'+result.skipped[0]+'）':'')
         :'已断开书库';
+      const showShelf=!result||(returnToShelf&&result.ids.length&&!result.skipped.length);
+      if(showShelf){
+        shelf='local';$('#search').value='';$('#searchLanguage').value='';$('#advancedSearch').open=false;
+        if(dialog.open)dialog.close();
+        message(summary);
+      }else status.textContent=summary;
+      localReader=null;OpenBookOffline.send('shell').catch(()=>{});await route();
       await refreshDirectoryUI();
     }catch(e){status.textContent=e.message||String(e);await refreshDirectoryUI().catch(()=>{});}
     finally{choosingDirectory=false;details.querySelectorAll('button').forEach(b=>b.disabled=false);}
@@ -268,15 +277,16 @@
     // Call the picker before any awaited operation to retain user activation.
     let handle;
     try{handle=await window.showDirectoryPicker({mode:'readwrite',id:'openbook-private'});}
-    catch(e){if(e.name!=='AbortError')$('#copiesStatus').textContent=e.message;return;}
-    await updateDirectory(async local=>{await local.setDirectory(handle);return local.syncDirectory();});
+    catch(e){$('#copiesStatus').textContent=e.name==='AbortError'?'未完成文件夹选择或授权':e.message;return;}
+    await updateDirectory(async local=>{await local.setDirectory(handle);return local.syncDirectory();},{returnToShelf:true});
   };
-  $('#directoryAuthorize').onclick=()=>updateDirectory(async local=>{await local.requestDirectoryAccess();return local.syncDirectory();});
+  $('#directoryAuthorize').onclick=()=>updateDirectory(async local=>{await local.requestDirectoryAccess();return local.syncDirectory();},{returnToShelf:true});
   $('#directorySync').onclick=()=>updateDirectory(local=>local.syncDirectory());
   $('#directoryForget').onclick=()=>updateDirectory(local=>local.forgetDirectory());
   $('#importLocalBooks').onchange=e=>browserImport(e.target);
   $('#importLocalFiles').onchange=e=>browserImport(e.target);
   $('#sourcesButton').onclick=()=>{
+    $('#copiesStatus').textContent='';
     dialog.showModal();$('#browserImport').hidden=false;$('#clearCatalog').hidden=browserMode;refreshDirectoryUI().catch(()=>{});
     if(browserMode)browserSources().catch(e=>$('#copiesStatus').textContent=e.message);
     else mutate('正在读取…',async()=>{await loadSources();drawCopies()});

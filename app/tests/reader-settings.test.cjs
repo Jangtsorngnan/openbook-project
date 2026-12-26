@@ -7,14 +7,15 @@ const extract=(from,to)=>src.slice(src.indexOf(from),src.indexOf(to));
 test('layout controls and editable versions have separate destinations',()=>{
   const book=html.match(/<dialog id="settings-dialog">([\s\S]*?)<\/dialog>/)[1];
   const global=html.match(/<dialog id="preferences">([\s\S]*?)<\/dialog>/)[1];
-  for(const id of ['set-base','set-target','set-cycle','set-ref-attach']){
+  for(const id of ['set-language','set-base']){
     assert.ok(book.includes(`id="${id}"`));
     assert.ok(!global.includes(`id="${id}"`));
   }
-  for(const id of ['set-font','set-ws-font','fontSize','numbers']){
+  for(const id of ['set-font','set-ws-font','fontSize','numbers','set-target','refAuto']){
     assert.ok(global.includes(`id="${id}"`));
     assert.ok(!book.includes(`id="${id}"`));
   }
+  assert.ok(!html.includes('id="set-cycle"'));
 });
 
 test('legacy layout migrates while version settings do not leak between equally named editions',()=>{

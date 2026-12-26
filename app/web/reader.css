@@ -276,8 +276,6 @@
   .radio-card{ display:flex; align-items:flex-start; gap:7px; border:1px solid var(--line); border-radius:8px; padding:9px 10px; cursor:pointer; background:#fffdf8; line-height:1.45; }
   .radio-card b{ display:block; font-size:12.5px; }
   .radio-card small{ display:block; font-size:10.5px; color:var(--muted); margin-top:1px; line-height:1.5; }
-  .cycle-list{ display:flex; flex-wrap:wrap; gap:7px 14px; padding:7px 10px; border:1px solid var(--line); border-radius:7px; background:#fffdf8; font-size:12px; min-height:36px; align-items:center; }
-  .cycle-list label{ display:inline-flex; align-items:center; gap:5px; cursor:pointer; }
   .check-line{ display:flex !important; align-items:center; gap:7px; font-weight:600; font-size:12.5px !important; cursor:pointer; }
   .check-line input{ accent-color:var(--accent); }
   .dlg-msg{ font-size:12px; color:var(--red); margin:4px 0 0; }
@@ -380,9 +378,9 @@
   .blk:is(.src-view,.alt-view)::after{background:color-mix(in srgb,var(--tone) 38%,white)}
   .blk:is(.src-view,.alt-view).focus::after{background:var(--tone)}
   .blk:is(.src-view,.alt-view).focus{background:color-mix(in srgb,var(--tone) 8%,transparent)}
-  :is(.radio-card,.cycle-list label) input{margin:0}
+  .radio-card input{margin:0}
   .radio-card{align-items:center}
-  :is(.radio-card,.cycle-list label):has(input:checked){color:var(--tone)}
+  .radio-card:has(input:checked){color:var(--tone)}
   .radio-card:has(input:checked){background:color-mix(in srgb,var(--tone) 8%,white);border-color:var(--tone)}
   :is(.branch-chip,.btn.ghost,.dlg-x,.chapter-nav button,.blk-copy-btn):hover:not(:disabled){
     background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent);
@@ -461,7 +459,6 @@ body:not(.drawer) #closeToc{display:none}
 #settings-form .dlg-body{scrollbar-width:thin}
 #settings-form .set-path{background:#f1f3ed;border-color:var(--line);min-height:37px;display:flex;align-items:center}
 #settings-form .field-row{grid-template-columns:repeat(2,minmax(0,1fr))}
-#settings-form .radio-card,#settings-form .cycle-list{background:#fafbf7}
 #settings-form .field>label,.check-line{font-weight:500;color:#44574c}
 #settings-form .btn{font-size:14px}
 #settings-form .check-line{font-weight:400}
@@ -662,6 +659,25 @@ html.eink-mode.eink-paginated body:not([data-view=desk]) #reader-wrap{
 #panel #ws-mode{overflow:auto;scrollbar-width:none;flex:1}
 #panel #ws-focus-label{display:none}
 #panel .ws-list{min-height:0}
+#refLanguage,#extraRefLanguage{min-width:0;max-width:100%;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--green);font:12px var(--ui);padding:4px 6px}
+#refLanguage:not([hidden]),#extraRefLanguage{flex:1 1 100px}
+#refLanguage:not([hidden])~#ws-focus-label{display:none}
+.ws-head:has(#refLanguage:not([hidden])) #ws-mode{display:none}
+#extraRefAdd,#extraRefDock,#extraRefClose{padding:3px 5px;color:var(--green);line-height:1.25}
+#extraRefHead{cursor:grab;padding:9px 10px;gap:5px;min-height:40px}
+#extraRefHead:active{cursor:grabbing}
+#extraReference:not([hidden]){position:relative;display:flex;flex:0 1 var(--extra-ref-height,33%);flex-direction:column;min-height:112px;min-width:0;background:var(--paper);border-bottom:1px solid var(--line)}
+.extra-ref-body{flex:1;min-height:0;overflow:auto;padding:12px 15px 16px;line-height:1.65;font-size:var(--ws-fs,16px)}
+#extraRefId{display:block;margin-bottom:5px;font:11px var(--ui);color:var(--muted)}
+#extraReference[data-dock=left]:not([hidden]){flex:0 0 var(--extra-ref-width,var(--side-w));height:100%;border:0;border-right:1px solid var(--line)}
+#extraRefSplit{height:8px;flex:0 0 8px;cursor:row-resize;touch-action:none;display:grid;place-items:center;background:var(--line)}
+#extraRefSplit::after{content:"";width:28px;height:2px;border-radius:2px;background:var(--muted);opacity:.65}
+#extraReference[data-dock=left] #extraRefSplit{position:absolute;top:0;bottom:0;right:0;width:8px;height:auto;cursor:col-resize}
+#extraReference[data-dock=left] #extraRefSplit::after{width:2px;height:28px}
+#shell[data-extra-drop=left] #reader-wrap{box-shadow:inset 3px 0 var(--green)}
+#shell[data-extra-drop=right] #reader-wrap{box-shadow:inset -3px 0 var(--green)}
+body.extra-ref-left:not(.drawer) #toc{display:none}
+@media(min-width:901px){#panel:has(#extraReference:not([hidden])) #aiDrawer:not([hidden]){flex:1}}
 #preferences .layouts button{padding-inline:9px}
 #advancedPreferences{border-top:1px solid var(--line);margin-top:10px}
 #advancedPreferences>summary{padding:12px 0;color:var(--green);cursor:pointer;font-weight:600}
@@ -719,7 +735,6 @@ html.dark-theme:not(.eink-mode) :is(#searchField,#searchLanguage){color-scheme:d
   .expand-row{ display:flex; gap:16px; align-items:center; font-size:12.5px; color:var(--ink-soft); }
   .expand-row select{ width:auto !important; padding:4px 8px !important; }
 #reader .check-line+.check-line,#reader .expand-row{margin-top:8px}
-#settings-form .expand-row{flex-wrap:wrap;gap:9px 15px}
 #preferences .expand-row{flex-wrap:wrap;gap:8px 14px}
 
 /* One copy menu; focus action follows a selected/explicitly focused paragraph. */
@@ -727,8 +742,7 @@ html.dark-theme:not(.eink-mode) :is(#searchField,#searchLanguage){color-scheme:d
   body[data-view=pure] #blk-copy:not([hidden]){display:flex!important;right:100%;left:auto}
   body:has(#blk-copy:not([hidden])) :is(#selection-tools,#selection-ask-ai){display:none!important}
 }
-#settings-dialog.reading-version .version-edit-controls{display:none}
-#settings-dialog.reading-version .field-row{grid-template-columns:minmax(0,1fr)}
+#draftSetting input{width:min(48%,15rem);min-width:0}
 @media(max-width:390px){#tb-center #branch-chip{padding:4px 3px}}
 
 /* Low-frequency book metadata stays inside the existing TOC. */

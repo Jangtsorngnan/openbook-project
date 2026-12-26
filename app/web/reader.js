@@ -177,6 +177,11 @@ const Reader=(() => {
     }
     if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
   }
+  const readonlyText=new WeakMap();
+  function paintReadonlyText(el,text){
+    if(readonlyText.get(el)===text)return;
+    setRichText(el,text);readonlyText.set(el,text);
+  }
   function serializeEl(el) {
     let out = '';
     const walk = node => {
@@ -323,9 +328,8 @@ const Reader=(() => {
       ? s.switchButtons.filter(x => allSteps.includes(x))
       : defaultSwitchButtons(base, target);
     if (!state.switchButtons.length) state.switchButtons = defaultSwitchButtons(base, target);
-    const canOpp = state.switchButtons.includes('current') && state.switchButtons.includes('source');
-    state.refFollow = s.refFollow !== false && canOpp;
-    state.refMode = allSteps.includes(s.refMode) ? s.refMode : 'source';
+    state.refFollow = s.refFollow !== false;
+    state.refMode = allSteps.includes(s.refMode)||state.versions.includes(s.refMode) ? s.refMode : 'source';
     const attRaw = typeof s.refAttach === 'string' ? s.refAttach : (s.refShowBase === true ? base : '');
     state.refAttach = allSteps.includes(attRaw) && state.switchButtons.includes(attRaw) ? attRaw : '';
     state.refOverrides.clear();
@@ -458,7 +462,7 @@ const Reader=(() => {
   }
   function pickLanguage(mode,remember=true){
     if(asReader()){
-      state.primary=mode;readRefMode=mode==='en'?'current':'source';
+      state.primary=mode;readRefMode=preferredReadReference(mode);
       if(remember){state.readerLanguage=mode;setPref('obl.readerLanguage',mode)}
       clearSentenceHighlights();renderTopbar();anchored(()=>renderReading(state.current));
     }else{state.editorLanguage=mode;setPrimary(mode)}
@@ -559,6 +563,11 @@ const Reader=(() => {
   }
   function protectedText(){return small.matches&&locked}
   const refKey=()=> 'obl.ref.'+view;
+  const readRefKey=()=> 'obl.readReference.'+state.book.id;
+  function preferredReadReference(primary){
+    const saved=state.book&&pref(readRefKey());
+    return saved==='current'||saved==='source'?saved:primary==='en'?'current':'source';
+  }
   function referenceEnabled(){
     const saved=pref(refKey());return saved===null?view==='desk':saved==='1';
   }
@@ -573,6 +582,7 @@ const Reader=(() => {
     mobileToolsOpen=small.matches&&show;
     refPane.hidden=!refOpen;
     $('#refEnabled').checked=refEnabled;
+    $('#refAutoSetting').hidden=!refOpen||asReader();
     $('#auxSplit').hidden=small.matches?!show:!(aiOpen&&refOpen);
     panelEl.hidden=!show;
     const tools=$('#auxToggle');
@@ -580,7 +590,7 @@ const Reader=(() => {
     tools.setAttribute('aria-expanded',String(mobileToolsOpen));
     document.body.classList.toggle('aux-open',show);
     if(show&&asReader()&&refOpen)syncReadReference();
-    layoutReaderCenter();scheduleReferenceLayout();scheduleAiContext();
+    syncExtraReference();layoutReaderCenter();scheduleReferenceLayout();scheduleAiContext();
   }
   function setReference(on){
     setPref(refKey(),on?'1':'0');syncAuxPanels();
@@ -642,8 +652,30 @@ const Reader=(() => {
     row.append(body);wsList.replaceChildren(row);$('#ws-focus-label').textContent=b.id;
     wsList.scrollTop=0;
   }
+  function bindPointerResize(handle,start){
+    handle.onpointerdown=e=>{
+      if(e.button!==0)return;
+      const apply=start(),x=e.clientX,y=e.clientY;
+      let frame=0,dx=0,dy=0;
+      e.preventDefault();handle.setPointerCapture(e.pointerId);
+      handle.onpointermove=p=>{
+        if(p.pointerId!==e.pointerId)return;
+        dx=p.clientX-x;dy=p.clientY-y;
+        if(!frame)frame=requestAnimationFrame(()=>{frame=0;apply(dx,dy,false);});
+      };
+      const end=p=>{
+        if(p.pointerId!==e.pointerId)return;
+        if(frame)cancelAnimationFrame(frame);
+        handle.onpointermove=handle.onpointerup=handle.onpointercancel=handle.onlostpointercapture=null;
+        apply(dx,dy,true);
+      };
+      handle.onpointerup=handle.onpointercancel=handle.onlostpointercapture=end;
+    };
+  }
   function bindAuxTools(){
     $('#refEnabled').addEventListener('change',e=>setReference(e.target.checked,true));
+    $('#refAuto').onchange=e=>setReferenceFollow(e.target.checked);
+    $('#set-target').onchange=saveDraftName;
     $('#refClose').onclick=()=>setReference(false);
     $('#auxToggle').onclick=()=>{
       if(mobileToolsOpen){closeMobileTools();return}
@@ -671,13 +703,10 @@ const Reader=(() => {
       if(save){setPref('obl.tools.ratio',splitRatio);if(active)scheduleAiContext();}
     }
     adjust(Number(readJSON('obl.tools.ratio',.56))||.56,false);
-    splitter.addEventListener('pointerdown',e=>{
-      if(e.button!==0)return;
-      e.preventDefault();splitter.setPointerCapture(e.pointerId);
-      const start=e.clientY,ratio=splitRatio;
-      const move=p=>adjust(ratio+(small.matches?-1:1)*(p.clientY-start)/Math.max(1,small.matches?$('#shell').clientHeight:panelEl.clientHeight),false);
-      const end=()=>{splitter.removeEventListener('pointermove',move);splitter.removeEventListener('pointerup',end);splitter.removeEventListener('pointercancel',end);adjust(splitRatio)};
-      splitter.addEventListener('pointermove',move);splitter.addEventListener('pointerup',end);splitter.addEventListener('pointercancel',end);
+    bindPointerResize(splitter,()=>{
+      const ratio=splitRatio,mobile=small.matches;
+      const size=Math.max(1,mobile?$('#shell').clientHeight:panelEl.clientHeight);
+      return (_dx,dy,save)=>adjust(ratio+(mobile?-dy:dy)/size,save);
     });
     splitter.ondblclick=()=>adjust(.56);
     splitter.onkeydown=e=>{
@@ -694,6 +723,9 @@ const Reader=(() => {
     $('#desk-display-settings').hidden=reading;
     $('#desk-advanced-settings').hidden=reading;
     $('#refEnabled').checked=referenceEnabled();
+    $('#refAuto').checked=state.refFollow;
+    $('#draftSetting').hidden=reading;
+    if(!reading){$('#set-target').value=state.target;$('#settings-msg').hidden=true;}
     if(!reading)fillDeskDisplaySettings();
   }
   function bindModes(){
@@ -1207,7 +1239,8 @@ const Reader=(() => {
     $('#tb-bookname').textContent=$('#toc-bookname').textContent=book.title;
     renderBibliography(book);
     applySettings({fontSize:19,wsFont:16,pageOffset:0,target:defaultTarget,...settings,base:book.edition});
-    if(asReader()){state.primary=state.readerLanguage;readRefMode=state.primary==='en'?'current':'source'}
+    readRefMode=preferredReadReference(state.readerLanguage);
+    if(asReader())state.primary=state.readerLanguage;
     $('#shelf').hidden=true;$('#reader').hidden=false;document.body.classList.add('reading');
     active=true;applyMode();renderTopbar();
     const restore=jump&&blockElSafe(jump,code);
@@ -1304,11 +1337,11 @@ const Reader=(() => {
     const steps = refSteps();
     if (state.refFollow) {
       // 正文显示原文 → 参照区现译；正文显示任何译本 → 参照区原文
-      const want = (id && displayOf(id) === 'source') ? 'current' : 'source';
-      return steps.includes(want) ? want : (steps[0] || 'source');
+      const want = displayOf(id) === 'source' ? 'current' : 'source';
+      return want;
     }
     const m = state.refMode;
-    if (steps.includes(m)) return m;
+    if (steps.includes(m)||state.versions.includes(m)) return m;
     return steps.includes('source') ? 'source' : (steps[0] || 'source');
   }
   function refDisplayOf(id) {
@@ -1319,11 +1352,20 @@ const Reader=(() => {
     const box = $('#ws-mode');
     if (!box) return;
     box.replaceChildren();
+    const language=$('#refLanguage');
+    language.hidden=true;
     if (!state.book) return;
     if(asReader()){
       for(const [mode,label] of [['source','原文'],['current','译文']]){
         const b=document.createElement('button');b.type='button';b.className='ws-mode-btn '+stepClass(mode)+(mode===readRefMode?' on':'');b.dataset.disp=mode;b.textContent=label;b.setAttribute('aria-pressed',String(mode===readRefMode));box.append(b);
       }return;
+    }
+    if(hasReferenceLanguages()){
+      language.replaceChildren(new Option('现译','current'),...referenceChoices().map(c=>new Option(c.label,c.value)));
+      if(state.refFollow){const auto=new Option('自动对照','',false,true);auto.disabled=true;language.prepend(auto);}
+      else language.value=state.refMode;
+      language.hidden=false;
+      return;
     }
     if (state.refFollow) {
       const tag = document.createElement('span');
@@ -1345,10 +1387,93 @@ const Reader=(() => {
       box.appendChild(b);
     }
   }
-  function refreshWsAll() {
-    clearSentenceHighlights();
+  function refreshWsAll(resetSelection=true) {
+    if(resetSelection)clearSentenceHighlights();
     renderWsMode();
     if (state.current) state.wsRows.forEach((_row, id) => updateWsRowView(id));
+    syncExtraReference();
+    scheduleSentenceSelection();
+  }
+  function setReferenceFollow(follow){
+    state.refFollow=follow;state.refOverrides.clear();
+    if(!follow)loadReferenceEdition(state.refMode);
+    persistSettings();refreshWsAll();layoutReaderCenter();scheduleReferenceLayout();
+  }
+
+  const referenceLoads=new WeakMap();
+  let alignedExtraId=null;
+  function referenceChoices(){
+    const source=BookLanguages.code(state.book?.source_language);
+    return [{value:'source',language:source,label:source?BookLanguages.full(source)+' · 原文':'原文'},
+      ...Array.from(BookLanguages.editionMap(state.book),([value,language])=>({
+        value,language,label:language?BookLanguages.full(language)+' · '+value:value
+      }))];
+  }
+  function hasReferenceLanguages(){return new Set(referenceChoices().map(c=>c.language).filter(Boolean)).size>1;}
+  function loadReferenceEdition(edition){
+    const ch=state.current,book=state.book,versions=state.raw?.versions;
+    if(!ch||!book?.canChoose||!versions?.[edition]||edition===book.edition)return;
+    if(Object.keys(versions[edition][ch.code]?.map||{}).length)return;
+    let loads=referenceLoads.get(ch);
+    if(!loads){loads=new Map();referenceLoads.set(ch,loads);}
+    if(loads.has(edition))return;
+    loads.set(edition,'loading');
+    requestChapter({...book,edition},ch.code).then(rows=>{
+      const map=Object.create(null);
+      for(const row of rows)if(typeof row.translated==='string'&&row.translated.trim())map[row.id]=row.translated;
+      versions[edition][ch.code]={map};loads.set(edition,'ready');
+    }).catch(()=>loads.set(edition,'failed')).finally(()=>{
+      if(state.current===ch)refreshWsAll(false);
+    });
+  }
+  function extraReferenceChoices(){
+    const choices=referenceChoices();
+    const language=step=>choices.find(c=>c.value===(step==='current'?state.base:step))?.language;
+    const current=language(defaultDisplay()),reference=language(refAutoOf(null));
+    return choices.filter(c=>c.language&&c.language!==current&&c.language!==reference);
+  }
+  function extraReferenceKey(){return 'obl.extraReference.'+state.book.id;}
+  function syncExtraReference(){
+    const pane=$('#extraReference'),add=$('#extraRefAdd'),select=$('#extraRefLanguage');
+    const choices=active&&!asReader()&&!small.matches&&referenceEnabled()&&state.book?extraReferenceChoices():[];
+    const saved=choices.length?pref(extraReferenceKey()):null;
+    const choice=saved&&(choices.find(c=>c.value===saved)||choices[0]);
+    const left=!!choice&&pref('obl.extraReferenceDock')==='left';
+    add.hidden=!choices.length;
+    add.setAttribute('aria-expanded',String(!!choice));
+    pane.hidden=!choice;
+    pane.dataset.dock=left?'left':'right';
+    $('#extraRefSplit').setAttribute('aria-orientation',left?'vertical':'horizontal');
+    document.body.classList.toggle('extra-ref-left',left);
+    if(!choice)return;
+    const slot=left?readerWrap:$('#aiDrawer');
+    if(pane.nextElementSibling!==slot)slot.before(pane);
+    if(Array.from(select.options,o=>o.value).join('\n')!==choices.map(c=>c.value).join('\n')){
+      select.replaceChildren(...choices.map(c=>new Option(c.label,c.value)));
+    }
+    select.value=choice.value;
+    paintExtraReference();
+  }
+  function paintExtraReference(){
+    if($('#extraReference').hidden||!state.current)return;
+    const ch=state.current,edition=$('#extraRefLanguage').value;
+    const block=state.blockById.get(alignedExtraId||state.focusId)||ch.blocks.find(b=>!['figure','note','gap'].includes(b.kind));
+    const text=$('#extraRefText');
+    const id=block?.id||'';
+    if(text.dataset.id!==id||text.dataset.display!==edition)text.parentElement.scrollTop=0;
+    if(text.dataset.id!==id){text.dataset.id=id;$('#extraRefId').textContent=id;}
+    if(text.dataset.display!==edition)text.dataset.display=edition;
+    if(!block||block.kind==='figure'){
+      text.removeAttribute('data-alignable');
+      if(!block)paintReadonlyText(text,'本章没有可对照的段落');
+      else{readonlyText.delete(text);text.replaceChildren(makeFigure(block,true));}
+      return;
+    }
+    if(edition!=='source')loadReferenceEdition(edition);
+    const translation=edition==='source'?block.text:state.raw.versions[edition]?.[ch.code]?.map?.[block.id];
+    const load=referenceLoads.get(ch)?.get(edition);
+    text.toggleAttribute('data-alignable',!!translation?.trim());
+    paintReadonlyText(text,translation||(load==='loading'?'正在读取…':load==='failed'?'暂时无法读取此版本':'此段暂无译文'));
   }
   function blockEl(id) {
     if (!id) return null;
@@ -1751,7 +1876,7 @@ const Reader=(() => {
       cur.className = 'ws-cur';
       cur.contentEditable = 'false';
       cur.spellcheck = false;
-      setRichText(cur, ch.workMap[b.id] ?? '');
+      paintReadonlyText(cur, ch.workMap[b.id] ?? '');
       const wnotes = document.createElement('div');
       wnotes.className = 'ws-notes';
       for (const raw of markersOf(b.text || '')) {
@@ -1911,7 +2036,7 @@ const Reader=(() => {
     if (cur) {
       cur.contentEditable = 'false';
       cur.spellcheck = false;
-      if (disp !== 'source') setRichText(cur, stepTextOf(ch, id, disp));
+      if (disp !== 'source') paintReadonlyText(cur, stepTextOf(ch, id, disp));
     }
     const attach = row.querySelector('.ws-attach');
     let showAttach = false;
@@ -1977,6 +2102,7 @@ const Reader=(() => {
   function setFocus(id, opts = {}) {
     if (!state.current || !state.blockById.has(id)) return;
     if (state.blockById.get(id)?.kind==='figure'&&!opts.explicitFigure)return;
+    deferredFocus=false;
     if (state.focusId === id) {
       if (opts.scrollPage) scrollPageToBlock(blockEl(id), opts.focusPage);
       positionToggleForFocus();
@@ -1994,6 +2120,7 @@ const Reader=(() => {
       if (ob) ob.classList.remove('focus');
     }
     state.focusId = id;
+    paintExtraReference();
     scheduleAiContext();
     if (oldFocusId) updateWsRowView(oldFocusId);
     const el = blockEl(id);
@@ -2012,10 +2139,9 @@ const Reader=(() => {
 
   function pickCenterBlock() {
     if(asReader()||!active)return;
-    if (trackingPane) return;
+    if(trackingPane){deferredFocus=true;return;}
+    deferredFocus=false;
     if (!state.current) return;
-    const blks = content.querySelectorAll('.blk');
-    if (!blks.length) return;
     const wr = readerWrap.getBoundingClientRect();
     const mid = wr.top + wr.height / 2;
     // 滞回带：焦点段中心还在屏幕中段附近时不换段，避免滚动时焦点频繁跳动
@@ -2029,13 +2155,7 @@ const Reader=(() => {
         return;
       }
     }
-    let best = null, bestD = Infinity;
-    for (const el of blks) {
-      const r = el.getBoundingClientRect();
-      if (r.bottom < wr.top || r.top > wr.bottom) continue;
-      const d = Math.abs((r.top + r.bottom) / 2 - mid);
-      if (d < bestD) { bestD = d; best = el; }
-    }
+    const best=visibleTextBlock();
     if (best && best.dataset.id) {
       if (state.focusId !== best.dataset.id) setFocus(best.dataset.id, { instant: true, wsScroll: false });
       else positionToggleForFocus();
@@ -2095,6 +2215,8 @@ const Reader=(() => {
     quickBar.hidden = true;
     setPref(KEY.lastChapter(state.book.path),code);
     renderChapter(ch);
+    if(!asReader()&&!state.refFollow)loadReferenceEdition(state.refMode);
+    syncExtraReference();
     renderToc();
     scheduleAiContext();
     const restore = (opts.restoreFocus && state.focusRec && state.focusRec.code === ch.code) ? state.focusRec : null;
@@ -2473,100 +2595,18 @@ const Reader=(() => {
   }
   function openSettingsDialog() {
     if (!state.book) return;
-    const reading=asReader(),dlg=$('#settings-dialog');
-    dlg.classList.toggle('reading-version',reading);
-    $('#settings-title').textContent=(reading?'译文版本 · ':'本书版本 · ')+state.book.name;
-    $('#settings-submit').textContent=reading?'确定':'保存版本设置';
-    document.querySelector('label[for=set-base]').textContent=reading?'译文版本':'底本（只读）';
-    const chosen=reading?state.book.edition:state.base;
-    const grouped=BookLanguages.groups(state.book),language=$('#set-language');
+    const chosen=state.book.edition,grouped=BookLanguages.groups(state.book),language=$('#set-language');
     language.replaceChildren();
-    const known=[...grouped.keys()].some(Boolean);
-    $('#set-language-field').hidden=!known;
-    for(const [lang] of grouped){
-      const option=document.createElement('option');option.value=lang;option.textContent=BookLanguages.full(lang);language.append(option);
-    }
+    const showLanguage=grouped.size>1&&[...grouped.keys()].some(Boolean);
+    $('#set-language-field').hidden=!showLanguage;
+    for(const [lang] of grouped)language.append(new Option(BookLanguages.full(lang),lang));
     language.value=BookLanguages.editionMap(state.book).get(chosen)||'';
     editionChoices(language.value,chosen);
-    $('#set-target').value=state.target||suggestTarget($('#set-base').value);
-    $('#set-ref-follow').checked=state.refFollow!==false;
-    $('#settings-msg').hidden=true;
-    renderCycleChoices(state.switchButtons);
-    renderAttachChoices(state.refAttach);
-    syncRefControls();
-    dlg.showModal();
-    if(!reading)setTimeout(()=>{const t=$('#set-target');t.focus();t.select()},30);
-    else (known?language:$('#set-base')).focus();
+    $('#settings-dialog').showModal();
+    (showLanguage?language:$('#set-base')).focus();
   }
-  function renderCycleChoices(selected) {
-    const box = $('#set-cycle');
-    box.replaceChildren();
-    const target = $('#set-target').value.trim();
-    const base = $('#set-base').value;
-    const vers = cycleEditions(base).filter(v => v !== target);
-    const items = [['current', '现本'], ['source', '原文'], ...vers.map(v => {
-      const lang=BookLanguages.editionMap(state.book).get(v);
-      return [v,v+(lang?' · '+BookLanguages.label(lang):'')+(v===base?'（底本）':'')];
-    })];
-    const fallback = defaultSwitchButtons($('#set-base').value || null, target);
-    const sel = new Set(Array.isArray(selected) ? selected : fallback);
-    for (const [val, label] of items) {
-      const lab = document.createElement('label');
-      lab.className = stepClass(val,base);
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.value = val;
-      cb.checked = sel.has(val);
-      lab.append(cb, document.createTextNode(label));
-      box.appendChild(lab);
-    }
-  }
-  function selectedSwitchButtons() {
-    return [...$('#set-cycle').querySelectorAll('input[type="checkbox"]:checked')].map(c => c.value);
-  }
-  // “参照区附带”下拉：只列上面参与按钮里勾选的项
-  function renderAttachChoices(selected) {
-    const sel = $('#set-ref-attach');
-    if (!sel) return;
-    const cur = selected !== undefined ? selected : sel.value;
-    const checked = selectedSwitchButtons();
-    const target = $('#set-target').value.trim();
-    const opts = ['current', 'source', ...cycleEditions($('#set-base').value).filter(v => v !== target)].filter(x => checked.includes(x));
-    sel.replaceChildren();
-    const none = document.createElement('option');
-    none.value = '';
-    none.textContent = '不附带';
-    sel.appendChild(none);
-    for (const st of opts) {
-      const o = document.createElement('option');
-      o.value = st;
-      o.textContent = st === 'current' ? '现本' : st === 'source' ? '原文' : (st === $('#set-base').value ? `底本 ${st}` : st);
-      sel.appendChild(o);
-    }
-    sel.value = opts.includes(cur) ? cur : '';
-  }
-  function syncRefControls() {
-    const checked = selectedSwitchButtons();
-    const cb = $('#set-ref-follow');
-    const canOpp = checked.includes('current') && checked.includes('source');
-    cb.disabled = !canOpp;
-    if (!canOpp) cb.checked = false;
-    renderAttachChoices($('#set-ref-attach').value || '');
-  }
-  $('#set-cycle').addEventListener('change', () => syncRefControls());
-  function baseChanged(){
-    const base=$('#set-base').value,target=$('#set-target');
-    if(!asReader()&&(!BookLanguages.sameLanguage(state.book,base,target.value)||target.value===base)){
-      const saved=readJSON(KEY.bookSettings(state.book.id+'@'+base),{})?.target;
-      target.value=saved&&saved!==base&&BookLanguages.sameLanguage(state.book,base,saved)?saved:suggestTarget(base);
-    }
-    const chosen=selectedSwitchButtons().filter(x=>x==='current'||x==='source'||cycleEditions(base).includes(x));
-    if(base&&!chosen.includes(base))chosen.push(base);
-    renderCycleChoices(chosen);syncRefControls();
-  }
-  $('#set-language').addEventListener('change',()=>{editionChoices($('#set-language').value,$('#set-base').value);baseChanged()});
-  $('#set-base').addEventListener('change',baseChanged);
-  async function switchReaderEdition(edition,settings){
+  $('#set-language').onchange=()=>editionChoices($('#set-language').value,$('#set-base').value);
+  async function switchReaderEdition(edition){
     if(!state.book.canChoose||!state.versions.includes(edition))return;
     if(!await leaveDraft())return;
     const previous=state.book.edition,id=state.book.id,chapter=state.current.code;
@@ -2575,57 +2615,40 @@ const Reader=(() => {
       id:anchor?.dataset.id||null,dy:anchor?anchor.getBoundingClientRect().top-readerWrap.getBoundingClientRect().top:0,y:scrollTop
     });
     else if(state.focusId)writeJSON(KEY.focus(id+'@'+edition),{code:chapter,id:state.focusId,scrollTop});
-    if(settings)writeJSON(KEY.bookSettings(id+'@'+edition),settings);
     setPref('obl.edition.'+id,edition);
     $('#settings-dialog').close();
     await route();
     if(state.book?.id===id&&state.book.edition!==edition)setPref('obl.edition.'+id,previous);
   }
-  $('#set-target').addEventListener('input', () => { renderCycleChoices(selectedSwitchButtons()); syncRefControls(); });
-  $('#settings-form').addEventListener('submit', async e => {
+  $('#settings-form').onsubmit=async e=>{
     e.preventDefault();
-    const base = $('#set-base').value || null;
-    const target = $('#set-target').value.trim();
-    const msg = $('#settings-msg');
-    const fail = t => { msg.hidden = false; msg.textContent = t; };
-    if(asReader()){
-      if(base&&base!==state.book.edition)await switchReaderEdition(base);
-      else $('#settings-dialog').close();
-      return;
-    }
-    if (!target) return fail('请填写现本名称。');
-    if (!/^[A-Za-z0-9_\-\u4e00-\u9fa5][A-Za-z0-9_\-\u4e00-\u9fa5.]*$/.test(target)) return fail('版本名只能含中文、字母、数字、下划线、短横线、点。');
-    if (['原文','参考','资源','源文件','工作','交付','清洗','对照','脚本','备份','术语库','索引'].includes(target)) return fail('该名称已保留。');
-    if (base && target.toLowerCase() === base.toLowerCase()) return fail('现本名称不能和底本相同。');
-    if(!BookLanguages.sameLanguage(state.book,base,target))return fail('不同语言的已有译本不能互作底本和现本，请选择同语言译本或新的校订稿。');
-    if(state.book.canChoose&&!state.book.local&&state.versions.includes(target))return fail('公开只读书库的已有译本请作为底本选择，个人现本请使用新名称。');
-    const pickedBtns = selectedSwitchButtons();
-    if (!pickedBtns.length) return fail('至少勾选一个参与按钮。');
-    if ($('#set-ref-follow').checked && !(pickedBtns.includes('current') && pickedBtns.includes('source'))) {
-      return fail('“正文与参照区相反（原 ⇄ 现）”需要同时勾选“现本”和“原文”。');
-    }
-    msg.hidden = true;
-    const s = {
-      base, target,
-      switchButtons: pickedBtns,
-      refFollow: $('#set-ref-follow').checked,
-      refMode: state.refMode,
-      refAttach: $('#set-ref-attach').value || '',
-    };
-    if(state.book.canChoose&&!state.book.local&&base!==state.book.edition){await switchReaderEdition(base,s);return;}
-    await flushAll();
-    if(state.chapters.some(ch=>ch.error))return fail('请先导出未保存的修改');
-    state.settingsReady = false;
-    applySettings({
-      primary:state.editorLanguage || state.primary,fontSize:state.fontSize,wsFont:state.panelFontSize,
-      pageOffset:state.pageOffsetPct,
-      notesOpen:state.notesOpen,sentenceLocate:state.sentenceLocate,autoSave:state.autoSave,...s,
-    });
-    state.settingsReady = true;
-    persistSettings();
-    $('#settings-dialog').close();
-  });
-
+    const edition=$('#set-base').value;
+    if(edition&&edition!==state.book.edition)await switchReaderEdition(edition);
+    else $('#settings-dialog').close();
+  };
+  async function saveDraftName(){
+    if(!state.book||asReader())return;
+    const input=$('#set-target'),msg=$('#settings-msg'),target=input.value.trim(),base=state.base;
+    const fail=text=>{msg.hidden=false;msg.textContent=text;};
+    if(target===state.target){msg.hidden=true;return;}
+    if(!/^[A-Za-z0-9_\-\u4e00-\u9fa5][A-Za-z0-9_\-\u4e00-\u9fa5.]*$/.test(target))return fail('译稿名称只能含中文、字母、数字、下划线、短横线、点。');
+    if(['原文','参考','资源','源文件','工作','交付','清洗','对照','脚本','备份','术语库','索引'].includes(target))return fail('该名称已保留。');
+    if(base&&target.toLowerCase()===base.toLowerCase())return fail('个人译稿需要用不同的名称。');
+    if(!BookLanguages.sameLanguage(state.book,base,target))return fail('不同语言的译本不能互作底本和现本。');
+    if(state.book.canChoose&&!state.book.local&&state.versions.includes(target))return fail('请为个人译稿使用新名称。');
+    const book=state.book;
+    input.disabled=true;
+    try{
+      await flushAll();
+      if(state.book!==book)return;
+      if(state.chapters.some(ch=>ch.error))return fail('请先导出未保存的修改。');
+      const scrollTop=readerWrap.scrollTop;
+      if(state.current)state.current.scrollTop=scrollTop;
+      applySettings({...readSettings(),base,target});
+      persistSettings();
+      msg.hidden=true;
+    }finally{input.disabled=false;}
+  }
   // ------------------------------------------------------------------ 书库
   const PANEL_KEY = 'reader.panelW';
   const defaultPanel=()=>Math.min(475,Math.max(294,innerWidth*(innerWidth<=1390 ? .239 : .265)));
@@ -2646,7 +2669,8 @@ const Reader=(() => {
     }
     const tocEl = $('#toc');
     const tocCollapsed = document.body.classList.contains('toc-collapsed');
-    const L = tocCollapsed||innerWidth<1110 ? 0 : tocEl.getBoundingClientRect().width;
+    const L = document.body.classList.contains('extra-ref-left')?$('#extraReference').getBoundingClientRect().width:
+      tocCollapsed||innerWidth<1110 ? 0 : tocEl.getBoundingClientRect().width;
     const R = innerWidth<=900?0:panelEl.getBoundingClientRect().width;
     const gutter=innerWidth<900?36:44;
     readerWrap.style.paddingLeft=readerWrap.style.paddingRight=gutter+'px';
@@ -2692,6 +2716,13 @@ const Reader=(() => {
 
   // ------------------------------------------------------------------ 原句定位
   let sentenceSelRaf = 0;
+  function scheduleSentenceSelection(){
+    if(sentenceSelRaf)return;
+    sentenceSelRaf=requestAnimationFrame(()=>{
+      sentenceSelRaf=0;
+      syncCopyControls();updateSentenceHighlights();scheduleAiContext();
+    });
+  }
   function supportsHighlight() {
     return typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight !== 'undefined';
   }
@@ -2872,20 +2903,21 @@ const Reader=(() => {
       cuts.push(from.at(-1).end);
       return to.map((target,k)=>({start:cuts[k],end:cuts[k+1],target}));
     }
-    let last;
+    const recent=[];
     return function locate(selected, other, l, r, isSource) {
       const [source,translation] = isSource ? [selected,other] : [other,selected];
-      if (!last || last.source!==source || last.translation!==translation) {
-        last = {source,translation,groups:build(source,translation)};
-      }
+      const found=recent.findIndex(pair=>pair.source===source&&pair.translation===translation);
+      const pair=found<0?{source,translation,groups:build(source,translation)}:recent.splice(found,1)[0];
+      recent.unshift(pair);
+      if(recent.length>3)recent.pop();
       if (l>r) [l,r]=[r,l];
       while (l<r && /\s/.test(selected[l])) l++;
       while (r>l && /\s/.test(selected[r-1])) r--;
-      if (l>=r || !last.groups) return null;
+      if (l>=r || !pair.groups) return null;
       const side = isSource ? 0 : 1;
       const spans = [];
       let first,final;
-      for (const group of last.groups) {
+      for (const group of pair.groups) {
         const rows = group.sides[side];
         if (rows[0].start>=r) break;
         if (rows.at(-1).end<=l) continue;
@@ -2973,113 +3005,115 @@ const Reader=(() => {
   }
 
   function contextForSelection() {
-    const sel = window.getSelection();
-    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
-    const range = sel.getRangeAt(0);
-    const elOf = n => (n && n.nodeType === 1 ? n : (n && n.parentElement)) || null;
-    const sEl = elOf(range.startContainer);
-    const eEl = elOf(range.endContainer);
-    if (!sEl || !eEl) return null;
-    const pick = cls => {
-      const a = sEl.closest('.' + cls), b = eEl.closest('.' + cls);
-      return a && b && a === b ? a : null;
+    const range=readingRange();
+    if(!range)return null;
+    const element=node=>node.nodeType===1?node:node.parentElement;
+    const start=element(range.startContainer),end=element(range.endContainer);
+    const within=selector=>{
+      const a=start.closest(selector);
+      return a&&a===end.closest(selector)?a:null;
     };
     if(pairMode()){
-      const cell=pick('read-cell'),row=cell?.closest('.pair');
-      if(!cell||!row)return null;
-      const isSource=cell.classList.contains('side-source');
-      return {id:row.dataset.id,selectedEl:cell,otherEl:row.querySelector(isSource?'.side-translation':'.side-source'),range,isSource};
+      const selectedEl=within('.read-cell'),row=selectedEl?.closest('.pair');
+      if(!row)return null;
+      const step=selectedEl.classList.contains('side-source')?'source':'current';
+      const otherEl=row.querySelector(step==='source'?'.side-translation':'.side-source');
+      return {range,selectedEl,step,pane:readerWrap,targets:[{el:otherEl,step:step==='source'?'current':'source',pane:readerWrap}]};
     }
-    const blk = pick('blk');
-    if (blk && !sEl.closest('.blk-note') && !sEl.closest('.blk-figure')) {
-      const id = blk.dataset.id;
-      if (!id || !state.blockById.has(id)) return null;
-      const row = state.wsRows.get(id);
-      if (!row) return null;
-      const midSrc = displayOf(id) === 'source';
-      const refSrc = refDisplayOf(id) === 'source';
-      if (midSrc === refSrc) return null;
-      const otherEl = midSrc ? row.querySelector('.ws-cur') : row.querySelector('.ws-src');
-      if (!otherEl) return null;
-      return { id, selectedEl: blk, otherEl, range, isSource:midSrc };
+    if(asReader())return null;
+    const primary=within('.blk');
+    const reference=within('.ws-src,.ws-cur');
+    const extra=within('#extraRefText[data-alignable]');
+    const referenceRow=reference?.closest('.ws-row');
+    const id=primary?.dataset.id||referenceRow?.dataset.id||extra?.dataset.id;
+    if(!id||state.blockChapter.get(id)!==state.current)return null;
+    const main=primary||blockEl(id);
+    if(!main?.classList.contains('blk')||start.closest('.blk-note,.ws-note')||end.closest('.blk-note,.ws-note'))return null;
+    if(reference&&(refPane.hidden||(referenceRow.dataset.display==='source')!==reference.classList.contains('ws-src')))return null;
+    const extraBody=$('#extraReference .extra-ref-body');
+    const selectedEl=primary||reference||extra;
+    const pane=primary?readerWrap:reference?wsList:extraBody;
+    const step=reference?referenceRow.dataset.display:selectedEl.dataset.display;
+    const targets=[{el:main,step:main.dataset.display,pane:readerWrap}];
+    const row=!refPane.hidden&&state.wsRows.get(id);
+    if(row){
+      const shown=row.dataset.display;
+      targets.push({el:row.querySelector(shown==='source'?'.ws-src':'.ws-cur'),step:shown,pane:wsList});
     }
-    for (const cls of ['ws-src', 'ws-cur']) {
-      const el = pick(cls);
-      if (!el) continue;
-      const row = el.closest('.ws-row');
-      if (!row || !row.dataset.id) return null;
-      const id = row.dataset.id;
-      const mid = blockEl(id);
-      if (!mid) return null;
-      const refSrc = el.classList.contains('ws-src');
-      const midSrc = displayOf(id) === 'source';
-      if (refSrc === midSrc) return null;
-      return { id, selectedEl: el, otherEl: mid, range, isSource:refSrc };
+    if(!$('#extraReference').hidden){
+      if(!extra&&alignedExtraId!==id){alignedExtraId=id;paintExtraReference();}
+      const el=$('#extraRefText[data-alignable]');
+      if(el)targets.push({el,step:el.dataset.display,pane:extraBody});
     }
-    return null;
+    return {range,selectedEl,step,pane,targets:targets.filter(t=>t.pane!==pane)};
   }
 
-  let trackingPane = null;
-  let lastFollow = null;
-  function clearSentenceHighlights() {
-    trackingPane = null;
-    lastFollow = null;
-    if (supportsHighlight()) {
-      for (const name of ['sent-exact','sent-approx']) CSS.highlights.delete(name);
+  let trackingPane=null,deferredFocus=false;
+  const followEdges=new Map();
+  function clearSentenceHighlights(resetReference=true) {
+    trackingPane=null;
+    followEdges.clear();
+    if(typeof CSS!=='undefined'&&CSS.highlights){
+      CSS.highlights.delete('sent-exact');CSS.highlights.delete('sent-approx');
     }
+    if(resetReference&&alignedExtraId){alignedExtraId=null;paintExtraReference();}
   }
 
-  // 只滚动对面的窗格。用户正在拖动的窗格不参与双向滚动联动。
-  function followSentence(ctx, range, edge, backward) {
-    const pane = trackingPane === readerWrap ? wsList : readerWrap;
-    if (lastFollow?.el===ctx.otherEl && lastFollow.edge===edge) return;
-    lastFollow = {el:ctx.otherEl, edge};
+  // Keep the pane holding the native selection still.
+  function followSentence(pane,el,range,edge,backward) {
+    const last=followEdges.get(pane);
+    if(last?.el===el&&last.edge===edge&&last.backward===backward)return;
+    followEdges.set(pane,{el,edge,backward});
     const view=pane.getBoundingClientRect();
     const box=range.getBoundingClientRect();
-    if (!view.height || !box.height) return;
+    if(!view.height||!box.height)return;
     const pad=Math.min(32,view.height*.10);
-    if (box.top>=view.top+pad && box.bottom<=view.bottom-pad) return;
+    if(box.top>=view.top+pad&&box.bottom<=view.bottom-pad)return;
     let target=(box.top+box.bottom-view.top-view.bottom)/2;
-    if (box.height>view.height-2*pad) {
-      target=backward ? box.bottom-view.bottom+pad : box.top-view.top-pad;
-    }
+    if(box.height>view.height-2*pad)target=backward?box.bottom-view.bottom+pad:box.top-view.top-pad;
     pane.scrollBy({top:target,behavior:'instant'});
   }
 
-  function selectionMatch(ctx) {
-    const selected=serializeEl(ctx.selectedEl), other=serializeEl(ctx.otherEl);
-    if (!selected.trim() || !other.trim() || other==='—') return null;
-    const a=offsetFromPoint(ctx.selectedEl,ctx.range.startContainer,ctx.range.startOffset);
-    const b=offsetFromPoint(ctx.selectedEl,ctx.range.endContainer,ctx.range.endOffset);
-    return sentenceMap(selected,other,a,b,ctx.isSource);
-  }
-
   function updateSentenceHighlights() {
-    const ctx = state.sentenceLocate && state.current && contextForSelection();
-    const match = ctx && selectionMatch(ctx);
-    if (!match || !supportsHighlight()) { clearSentenceHighlights(); return; }
-    trackingPane=readerWrap.contains(ctx.selectedEl) ? readerWrap : wsList;
-    clearTimeout(focusTimer);
-    const lines = {exact:[],approx:[]};
-    const selection = window.getSelection();
-    const backward = selection.focusNode === ctx.range.startContainer &&
-                     selection.focusOffset === ctx.range.startOffset;
-    const edge=backward ? match.spans[0] : match.spans.at(-1);
-    let active;
-    for (const s of match.spans) {
-      const range=rangeForOffsets(ctx.otherEl,s.start,s.end);
-      if (!range) continue;
-      lines[s.mode].push(range);
-      if (s===edge) active=range;
+    const ctx=state.sentenceLocate&&state.current&&supportsHighlight()&&contextForSelection();
+    if(!ctx?.targets.length){
+      clearSentenceHighlights(!ctx);
+      if(!ctx&&deferredFocus&&performance.now()>=state.suppressAutoFocusUntil)pickCenterBlock();
+      return;
     }
-    for (const [mode,ranges] of Object.entries(lines)) {
+    const selected=serializeEl(ctx.selectedEl);
+    const {startContainer,startOffset,endContainer,endOffset}=ctx.range;
+    const a=offsetFromPoint(ctx.selectedEl,startContainer,startOffset);
+    const b=offsetFromPoint(ctx.selectedEl,endContainer,endOffset);
+    if(!selected.slice(a,b).trim()){clearSentenceHighlights();return;}
+    const selection=window.getSelection(),backward=selection.focusNode===startContainer&&selection.focusOffset===startOffset;
+    const lines={exact:[],approx:[]},follow=[];
+    for(const target of ctx.targets){
+      if(!target.el||target.step===ctx.step)continue;
+      const other=serializeEl(target.el);
+      if(!other.trim()||other==='—')continue;
+      const identical=selected===other;
+      const translationPair=ctx.step!=='source'&&target.step!=='source';
+      const first=ctx.step==='source'||(translationPair&&ctx.step<target.step);
+      const spans=identical?[{start:a,end:b,mode:'exact'}]:sentenceMap(selected,other,a,b,first)?.spans||[];
+      const edge=backward?spans[0]:spans.at(-1);
+      for(const span of spans){
+        const range=rangeForOffsets(target.el,span.start,span.end);
+        if(!range)continue;
+        lines[translationPair&&!identical?'approx':span.mode].push(range);
+        if(span===edge&&target.pane!==ctx.pane)follow.push({target,range,edge:backward?span.end:span.start});
+      }
+    }
+    if(!lines.exact.length&&!lines.approx.length){clearSentenceHighlights(false);return;}
+    trackingPane=ctx.pane;
+    clearTimeout(focusTimer);
+    for(const [mode,ranges] of Object.entries(lines)){
       const name='sent-'+mode;
-      if (ranges.length) CSS.highlights.set(name,new Highlight(...ranges));
+      if(ranges.length)CSS.highlights.set(name,new Highlight(...ranges));
       else CSS.highlights.delete(name);
     }
-    if(!pairMode()&&active)followSentence(ctx,active,edge.start,backward);
+    for(const {target,range,edge} of follow)followSentence(target.pane,target.el,range,edge,backward);
   }
-
   // 原生选区决定复制范围。句子匹配仅负责高亮。
   const selectionTools=$('#selection-tools');
   const selectionAskAi=$('#selection-ask-ai');
@@ -3093,7 +3127,8 @@ const Reader=(() => {
     if(!active||!sel?.rangeCount||sel.isCollapsed)return null;
     const range=sel.getRangeAt(0);
     const within=pane=>pane.contains(range.startContainer)&&pane.contains(range.endContainer);
-    return within(content)||within(wsList)?range:null;
+    const extra=$('#extraRefText[data-alignable]');
+    return within(content)||(!refPane.hidden&&within(wsList))||(extra&&!$('#extraReference').hidden&&within(extra))?range:null;
   }
   function syncReadActions(){
     if(!active||!asReader()||pairMode())return;
@@ -3121,7 +3156,7 @@ const Reader=(() => {
     if(!text)return null;
     const element=n=>n.nodeType===1?n:n.parentElement;
     const a=element(range.startContainer),b=element(range.endContainer);
-    const selector='.blk-note,.ws-note,.reading-note,.blk,.read-cell,.ws-src,.ws-cur,.ws-attach';
+    const selector='.blk-note,.ws-note,.reading-note,.blk,.read-cell,.ws-src,.ws-cur,.ws-attach,#extraRefText[data-alignable]';
     const first=a.closest(selector),last=b.closest(selector);
     const idFor=el=>el?.dataset.note||el?.closest('[data-id]')?.dataset.id;
     const source=el=>el.matches('.side-source,.ws-src,.src-note,.blk[data-display=source]')||
@@ -3130,7 +3165,7 @@ const Reader=(() => {
     function add(el){
       const id=idFor(el);
       if(!id||!state.blockById.has(id))return;
-      const step=el.matches('.ws-attach')?state.refAttach:
+      const step=el.id==='extraRefText'?el.dataset.display:el.matches('.ws-attach')?state.refAttach:
         el.matches('.ws-cur,.ws-note')?el.closest('.ws-row')?.dataset.display:
         el.matches('.blk-note')?displayOf(el.dataset.parent):el.matches('.blk')?el.dataset.display:source(el)?'source':'current';
       ids.add(id);sides.add(step==='source');
@@ -3291,12 +3326,79 @@ const Reader=(() => {
     wsList.addEventListener('scroll',()=>closeCopyMenu(),{passive:true});
   }
 
+  function bindExtraReference(){
+    const extra=$('#extraReference'),dock=$('#extraRefDock'),head=$('#extraRefHead');
+    const splitter=$('#extraRefSplit'),shell=$('#shell');
+    const refresh=()=>{syncExtraReference();layoutReaderCenter();scheduleReferenceLayout();};
+    const change=value=>{setPref(extraReferenceKey(),value);refresh();};
+    const move=side=>{setPref('obl.extraReferenceDock',side);refresh();};
+    const sideAt=x=>{
+      const area=readerWrap.getBoundingClientRect();
+      return x<area.left+area.width/2?'left':'right';
+    };
+    $('#extraRefAdd').onclick=()=>change(extra.hidden?extraReferenceChoices()[0]?.value||'':'');
+    $('#extraRefClose').onclick=()=>{change('');$('#extraRefAdd').focus({preventScroll:true});};
+    $('#extraRefLanguage').onchange=e=>change(e.target.value);
+    dock.onclick=()=>move(extra.dataset.dock==='left'?'right':'left');
+
+    let dragging=false;
+    const finish=()=>{dragging=false;delete shell.dataset.extraDrop;};
+    head.ondragstart=e=>{dragging=true;e.dataTransfer.setData('text/plain','语言对照');e.dataTransfer.effectAllowed='move';};
+    head.ondragend=finish;
+    shell.addEventListener('dragover',e=>{
+      if(!dragging)return;
+      e.preventDefault();e.dataTransfer.dropEffect='move';
+      const side=sideAt(e.clientX);
+      if(shell.dataset.extraDrop!==side)shell.dataset.extraDrop=side;
+    });
+    shell.addEventListener('drop',e=>{
+      if(!dragging)return;
+      e.preventDefault();finish();move(sideAt(e.clientX));
+    });
+
+    let width=readJSON('obl.extraRefWidth',null),height=readJSON('obl.extraRefHeight',.33);
+    function size(left,value,save){
+      if(left){
+        width=Math.round(Math.min(Math.min(420,innerWidth*.32),Math.max(200,value)));
+        extra.style.setProperty('--extra-ref-width',width+'px');
+        if(save)writeJSON('obl.extraRefWidth',width);
+        layoutReaderCenter();positionToggleForFocus();
+      }else{
+        height=Math.min(.60,Math.max(.18,value));
+        extra.style.setProperty('--extra-ref-height',height*100+'%');
+        if(save)writeJSON('obl.extraRefHeight',height);
+        scheduleReferenceLayout();
+      }
+    }
+    if(Number.isFinite(width))extra.style.setProperty('--extra-ref-width',width+'px');
+    if(Number.isFinite(height))extra.style.setProperty('--extra-ref-height',height*100+'%');
+    else height=.33;
+    bindPointerResize(splitter,()=>{
+      const left=extra.dataset.dock==='left',start=left?extra.offsetWidth:height;
+      const extent=Math.max(1,panelEl.clientHeight);
+      return (dx,dy,save)=>size(left,start+(left?dx:dy/extent),save);
+    });
+    const reset=()=>{
+      const left=extra.dataset.dock==='left';
+      if(left){width=null;extra.style.removeProperty('--extra-ref-width');writeJSON('obl.extraRefWidth',null);layoutReaderCenter();}
+      else size(false,.33,true);
+    };
+    splitter.ondblclick=reset;
+    splitter.onkeydown=e=>{
+      const left=extra.dataset.dock==='left';
+      const keys=left?['ArrowLeft','ArrowRight']:['ArrowUp','ArrowDown'];
+      if(e.key==='Home'){e.preventDefault();reset();return;}
+      const i=keys.indexOf(e.key);
+      if(i<0)return;
+      e.preventDefault();size(left,(left?extra.offsetWidth:height)+(i?1:-1)*(left?20:.05),true);
+    };
+  }
   function bindUI() {
     bindCopy();
     setPanelWidth(+readJSON(PANEL_KEY, defaultPanel()),false);
     initPanelResizer();
     $('#btn-toc').addEventListener('click', () => {
-      if(asReader()||innerWidth<1110){
+      if(asReader()||innerWidth<1110||document.body.classList.contains('extra-ref-left')){
         document.body.classList.toggle('drawer');
         document.body.classList.toggle('toc-collapsed',!document.body.classList.contains('drawer'));
         return;
@@ -3318,27 +3420,27 @@ const Reader=(() => {
     if (readJSON(KEY.tocCollapsed, false)) document.body.classList.add('toc-collapsed');
     $('#mode-zh').addEventListener('click', () => pickLanguage('zh'));
     $('#mode-en').addEventListener('click', () => pickLanguage('en'));
+    $('#refLanguage').onchange=e=>{
+      state.refMode=e.target.value;
+      setReferenceFollow(false);
+    };
+    bindExtraReference();
     $('#ws-mode').addEventListener('click', e => {
       const btn = e.target.closest('.ws-mode-btn');
       if (!btn || !state.book) return;
-      if(asReader()){readRefMode=btn.dataset.disp;renderWsMode();syncReadReference();return;}
-      state.refFollow = false;
+      if(asReader()){
+        readRefMode=btn.dataset.disp;setPref(readRefKey(),readRefMode);
+        renderWsMode();syncReadReference();return;
+      }
       state.refMode = btn.dataset.disp;
-      state.refOverrides.clear();
-      persistSettings();
-      refreshWsAll();
+      setReferenceFollow(false);
     });
     $('#branch-chip').addEventListener('click', () => { if (state.book) openSettingsDialog(); });
     $('#btn-save').addEventListener('click', doSave);
     document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog')?.close()));
     document.addEventListener('selectionchange', () => {
       if(!$('#aiDrawer').hidden&&readingRange())window.OpenBookAI?.captureSelection();
-      if (sentenceSelRaf) return;
-      sentenceSelRaf = requestAnimationFrame(() => {
-        sentenceSelRaf = 0;
-        syncCopyControls();
-        updateSentenceHighlights();scheduleAiContext();
-      });
+      scheduleSentenceSelection();
     });
     document.addEventListener('keydown', e => {
       if(!active||asReader()||$('#reader').inert)return;

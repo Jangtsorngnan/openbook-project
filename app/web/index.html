@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=23"><link rel="stylesheet" href="/web/reader.css?v=23"><link rel="stylesheet" href="/web/ai.css?v=5"><script defer src="/web/reader.js?v=33"></script>
-<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=40"></script><script defer src="/web/library-sources.js?v=12"></script><script defer src="/web/ai.js?v=6"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=23"><link rel="stylesheet" href="/web/reader.css?v=26"><link rel="stylesheet" href="/web/ai.css?v=5"><script defer src="/web/reader.js?v=38"></script>
+<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=48"></script><script defer src="/web/library-sources.js?v=18"></script><script defer src="/web/ai.js?v=6"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
@@ -30,7 +30,7 @@
         <button type="button" id="nextCatalogPage">下一页</button>
       </div>
 </section>
-<span hidden data-offline-module="/web/public-source-reader.js?v=9"></span><span hidden data-offline-module="/web/browser-library.js?v=5"></span><span hidden data-offline-module="/web/sha256.js?v=1"></span><div id="grid" class="books"></div><p id="empty" role="status" hidden>暂无图书</p>
+<span hidden data-offline-module="/web/public-source-reader.js?v=13"></span><span hidden data-offline-module="/web/browser-library.js?v=7"></span><span hidden data-offline-module="/web/sha256.js?v=1"></span><div id="grid" class="books"></div><p id="empty" role="status" hidden>暂无图书</p>
 </main>
 <dialog id="sourcesDialog" aria-labelledby="sourcesTitle">
   <div class="dlgTitle"><b id="sourcesTitle">导入与订阅</b><button type="button" id="closeSources" aria-label="关闭">×</button></div>
@@ -38,7 +38,7 @@
     <section id="browserImport" hidden aria-labelledby="privateImportTitle">
       <h3 id="privateImportTitle">本地书库</h3>
       <div id="privateDirectory" hidden>
-        <p class="source-hint" id="directoryStatus" role="status"></p>
+        <div><strong id="directoryName" hidden></strong> <span class="source-hint" id="directoryStatus" role="status"></span></div>
         <div class="options"><button type="button" id="directoryChoose">选择书库</button><button type="button" id="directoryAuthorize" hidden>重新授权</button><button type="button" id="directorySync" hidden>刷新书架</button><button type="button" id="directoryForget" hidden>断开书库</button></div>
         <div class="source-import-actions" id="importActions" hidden>
           <label class="source-button">导入书稿文件夹<input class="source-file" id="importLocalBooks" type="file" webkitdirectory multiple></label>
@@ -322,11 +322,22 @@
 
       <button type="button" id="refClose" title="收起参照区" aria-label="收起参照区">×</button>
       <div id="ws-mode" class="ws-mode" role="group" aria-label="参照区切换"></div>
+      <select id="refLanguage" aria-label="参照语言与版本" hidden></select>
+      <button type="button" id="extraRefAdd" title="增加一栏语言对照" aria-label="增加一栏语言对照" aria-expanded="false" aria-controls="extraReference" hidden>＋</button>
       <span id="ws-focus-label"></span>
       <div class="reference-copy"><button type="button" class="ref-copy-title copy-open" aria-label="更多复制方式" title="更多复制方式" aria-expanded="false" aria-controls="copy-menu">复制<svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
     </div>
     <div id="ws-list" class="ws-list"></div>
     </section>
+  </aside>
+  <aside id="extraReference" aria-label="语言对照" hidden>
+    <div class="ws-head" id="extraRefHead" draggable="true">
+      <select id="extraRefLanguage" aria-label="附加参照语言与版本"></select>
+      <button type="button" id="extraRefDock" aria-label="切换语言对照位置" title="切换左侧和右上">↔</button>
+      <button type="button" id="extraRefClose" aria-label="收起语言对照">×</button>
+    </div>
+    <div class="extra-ref-body"><small id="extraRefId"></small><div id="extraRefText"></div></div>
+    <div id="extraRefSplit" role="separator" aria-label="调整语言对照大小" aria-orientation="horizontal" tabindex="0"></div>
   </aside>
 </div>
 <div id="einkBar" role="region" aria-label="墨水屏翻页控制" hidden>
@@ -352,7 +363,7 @@
 <dialog id="settings-dialog">
   <form id="settings-form" method="dialog">
     <div class="dlg-head">
-      <h2 id="settings-title">本书版本</h2>
+      <h2 id="settings-title">打开译本</h2>
       <button type="button" class="dlg-x" data-close aria-label="关闭">×</button>
     </div>
     <div class="dlg-body">
@@ -360,32 +371,14 @@
         <label for="set-language">译文语言</label>
         <select id="set-language"></select>
       </div>
-      <div class="field-row">
       <div class="field">
-        <label for="set-base">底本（只读）</label>
+        <label for="set-base">译本</label>
         <select id="set-base"></select>
       </div>
-      <div class="field version-edit-controls">
-        <label for="set-target">现本（本机）</label>
-        <input id="set-target" type="text" autocomplete="off" spellcheck="false" placeholder="例如 V3">
-      </div>
-      </div>
-      <div class="field version-edit-controls">
-        <label>段落切换</label>
-        <div id="set-cycle" class="cycle-list"></div>
-      </div>
-      <div class="field version-edit-controls">
-        <label>参照区</label>
-        <label class="check-line"><input type="checkbox" id="set-ref-follow" checked> 自动对照原文与现译</label>
-        <div class="expand-row">
-          <label>附带 <select id="set-ref-attach"><option value="">不附带</option></select></label>
-        </div>
-      </div>
-      <p class="dlg-msg" id="settings-msg" hidden></p>
     </div>
     <div class="dlg-foot">
       <button type="button" class="btn ghost" data-close>取消</button>
-      <button type="submit" class="btn primary" id="settings-submit">保存版本设置</button>
+      <button type="submit" class="btn primary" id="settings-submit">打开译本</button>
     </div>
   </form>
 </dialog>
@@ -430,6 +423,11 @@
 </div>
 <details id="advancedPreferences"><summary>高级设置</summary>
 <label class="setting" id="refSetting">参照区<input id="refEnabled" type="checkbox" role="switch"></label>
+<label class="setting" id="refAutoSetting" hidden>自动对照原文与现译<input id="refAuto" type="checkbox" role="switch"></label>
+<div id="draftSetting" hidden>
+  <label class="setting" for="set-target">个人译稿<input id="set-target" type="text" autocomplete="off" spellcheck="false"></label>
+  <p class="dlg-msg" id="settings-msg" role="status" hidden></p>
+</div>
 <div class="setting"><span>墨水屏</span><button type="button" id="einkToggleReader" class="eink-btn" aria-pressed="false" title="切换软件墨水屏模式">关闭</button></div>
 <div class="setting" id="einkScrollSetting" hidden><span>阅读方式</span><button type="button" id="einkScrollToggle" class="eink-btn" aria-pressed="true" title="切换跳屏翻页或连续滚动">点击翻页</button></div>
 <div id="desk-advanced-settings" hidden>
