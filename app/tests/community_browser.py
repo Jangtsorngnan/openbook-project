@@ -7,7 +7,7 @@ import tempfile
 from urllib.parse import urlsplit
 from playwright.sync_api import expect,sync_playwright
 from community_http import (SECOND,provider_response,setup,server,trees,KEY,CHAPTER,EDITION,FIRST,BEFORE,
-                            NEW,DRAFT,NOTE,EXT,EXT2,bundle,submit,task_req,assert_ok,provider,command_provider,KEY_AI)
+                            NEW,DRAFT,NOTE,EXT,EXT2,bundle,submit,task_req,assert_ok,provider,command_provider,KEY_AI,apply,mgr_claim,mgr_propose,mgr_proposal)
 
 def isolate_unrelated_sources(page,origin):
     # Only real local site API/review requests pass through. Supply disposable
@@ -255,12 +255,82 @@ def e2e(binary, chromium, width):
                 browser.close()
     print("PASS community browser workflow at",width,flush=True)
 
+def manager_e2e(binary,chromium,width):
+    # Actual independent external client over HTTP; no provider enabled or mocked.
+    with tempfile.TemporaryDirectory(prefix="openbook-manager-browser-") as tmp:
+        data=Path(tmp)/"site";setup(data);before=trees(data)
+        with server(data,binary,ai=False,recipients=[EXT,EXT2]) as c,sync_playwright() as p:
+            sub=dict(apply(c),version=1)
+            browser=p.chromium.launch(executable_path=chromium,args=["--no-sandbox"])
+            admin=browser.new_page(viewport={"width":width,"height":850},service_workers="block")
+            errors=[];admin.on("pageerror",lambda e:errors.append(str(e)))
+            origin=f"http://127.0.0.1:{c.port}"
+            isolate_unrelated_sources(admin,origin)
+            login=admin.request.post(origin+"/api/login",headers={"X-OBL":"1","Content-Type":"application/json"},
+                                     data={"password":"fictional-密码-fixture"})
+            assert login.ok
+            admin.goto(origin)
+            a=desk(admin,origin,errors)
+            command=a.locator("#reviewCommand")
+            expect(command.locator(":scope > summary")).to_be_visible()
+            command.locator(":scope > summary").click()
+            command.get_by_text("选择稿件 · 0",exact=True).click()
+            command.get_by_role("checkbox",name="选择稿件 "+sub["id"],exact=True).check()
+            command.get_by_label("管理命令").fill("审查所列投稿，建议授权")
+            command.get_by_text("外部 Agent 管理授权",exact=True).click()
+            command.get_by_label("外部管理接收方").select_option(EXT["id"])
+            command.get_by_label("允许 授权").check()
+            command.get_by_label("外部管理有效分钟").fill("5")
+            action=command.get_by_role("button",name="生成外部管理授权")
+            # UI must require explicit consent to sharing management metadata.
+            expect(action).to_be_disabled()
+            command.get_by_label("同意外部管理元数据授权").check()
+            expect(action).to_be_enabled()
+            action.click()
+            credential=a.get_by_label("外部管理凭证")
+            expect(credential).to_be_visible(timeout=10000)
+            job=json.loads(credential.input_value())
+            assert job["task"] and job["token"] and job["recipient"]==EXT
+            assert "authorize" in job["allowed_actions"] and not {"close","discard","publish"}&set(job["allowed_actions"])
+            assert c.inspect(sub)["status"]=="requested","UI delegated before human approval"
+            assert a.evaluate("(el)=>el.scrollWidth<=el.clientWidth+1")
+            a.get_by_role("button",name="返回队列").click()
+            assert a.get_by_label("外部管理凭证").count()==0,"credential should only be displayed once"
+            claim=mgr_claim(c,job)
+            assert claim["items"]==[{"ordinal":1,"book":KEY,"edition":EDITION,"chapter":CHAPTER,"status":"requested"}]
+            assert NOTE not in json.dumps(claim,ensure_ascii=False)
+            plan=mgr_propose(c,job,mgr_proposal(c,job,"authorize",[1]))
+            assert plan["accepted"] and plan["requires_confirmation"] and "plan" not in plan
+            assert c.inspect(sub)["status"]=="requested","external proposal actually authorized"
+            a.get_by_role("button",name="刷新",exact=True).click()
+            live=a.get_by_text("有效授权 · 1",exact=True)
+            expect(live).to_be_visible(timeout=10000)
+            if not live.evaluate("(el)=>el.closest('details')?.open"):
+                live.click()
+            view=a.get_by_role("button",name="查看管理提案",exact=True)
+            expect(view).to_be_visible()
+            view.click()
+            preview=a.locator("#reviewCommandPreview")
+            expect(preview).to_contain_text(sub["id"])
+            expect(preview).to_contain_text("授权")
+            assert c.inspect(sub)["status"]=="requested","viewing proposal executed it"
+            preview.get_by_role("button",name="确认并执行",exact=True).click()
+            expect(a.locator("#reviewCommandResult")).to_contain_text("已完成",timeout=10000)
+            assert c.inspect(sub)["status"]=="authorized","human confirmation did not execute"
+            assert a.evaluate("(el)=>el.scrollWidth<=el.clientWidth+1") and not errors,errors
+            assert trees(data)==before,"manager changed book files"
+            browser.close()
+    print("PASS external manager workflow (AI off) at",width,flush=True)
+
 if __name__=="__main__":
     parser=ArgumentParser(description=__doc__)
     parser.add_argument("--rust-bin",type=Path,required=True)
     parser.add_argument("--chromium",default="/usr/bin/chromium")
     args=parser.parse_args()
-    for width in (390,1440): e2e(args.rust_bin.resolve(strict=True),args.chromium,width)
+    for width in (390,1440):
+        e2e(args.rust_bin.resolve(strict=True),args.chromium,width)
+        manager_e2e(args.rust_bin.resolve(strict=True),args.chromium,width)
+
 
 
 

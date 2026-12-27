@@ -6,24 +6,24 @@ use std::collections::BTreeSet;
 const PLAN_TTL: u64 = 15 * 60;
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Target {
-    id: String,
-    version: u64,
+pub(super) struct Target {
+    pub(super) id: String,
+    pub(super) version: u64,
     book: String,
     edition: String,
     chapter: String,
     status: String,
 }
 impl Target {
-    fn from_sub(s: &Submission) -> Self {
+    pub(super) fn from_sub(s: &Submission) -> Self {
         Self { id:s.id.clone(), version:s.version, book:s.book.clone(), edition:s.edition.clone(), chapter:s.chapter.clone(), status:s.status.clone() }
     }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Intent {
-    action: String,
-    items: Vec<usize>,
+pub(super) struct Intent {
+    pub(super) action: String,
+    pub(super) items: Vec<usize>,
     #[serde(default)]
     feedback: Option<String>,
 }
@@ -36,6 +36,8 @@ struct Plan {
     bases: Vec<Option<String>>,
     feedback: Option<String>,
     expires: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_task: Option<String>,
 }
 fn invalid() -> ApiError {
     ApiError::bad_request("无法生成明确的操作方案，请缩小范围或重新说明")
@@ -46,7 +48,7 @@ fn is_active(s: &str) -> bool {
 fn is_mutation(action: &str) -> bool {
     matches!(action, "authorize" | "return" | "close" | "discard")
 }
-fn validate_intent(v: &Value, count: usize) -> Result<Intent> {
+pub(super) fn validate_intent(v: &Value, count: usize) -> Result<Intent> {
     let mut i: Intent = serde_json::from_value(v.clone()).map_err(|_| invalid())?;
     if !matches!(i.action.as_str(), "sample" | "proofread" | "query" | "inspect" | "flag" | "draft" | "authorize" | "return" | "close" | "discard") {
         return Err(invalid());
@@ -90,7 +92,7 @@ fn profile(v: &Value, enabled: bool) -> Result<Value> {
     if r["mode"] != "byok" { return Err(denied()); }
     Ok(r)
 }
-fn metadata(items: &[Target]) -> Value {
+pub(super) fn metadata(items: &[Target]) -> Value {
     json!(items.iter().enumerate().map(|(n,t)| json!({
         "ordinal":n+1,"book":t.book,"edition":t.edition,"chapter":t.chapter,"status":t.status
     })).collect::<Vec<_>>())
@@ -184,13 +186,57 @@ async fn plan_proof(
 }
 
 impl AdminService<'_> {
+    /// Internal shared planner: external callers can create a preview only after
+    /// their own manager capability is verified. This method never applies changes.
+    pub(super) fn finalize_command_intent(
+        &self, scope: &[Target], intent: Intent, origin: Option<(&str, u64)>
+    ) -> Result<Value> {
+        let mut items = Vec::new();
+        let mut bases = Vec::new();
+        for n in intent.items {
+            let t = &scope[n-1];
+            let sub = self.get(&t.id)?;
+            if Target::from_sub(&sub) != *t { return Err(stale()); }
+            eligibility(&sub, &intent.action)?;
+            if matches!(intent.action.as_str(), "sample" | "proofread") {
+                // This only offers navigation; verify that the actual public chapter still exists.
+                sub.chapter(self.state)?;
+            }
+            let base = if matches!(intent.action.as_str(), "authorize" | "return") {
+                Some(sub.chapter(self.state)?.hash)
+            } else { None };
+            items.push(t.clone());
+            bases.push(base);
+        }
+        let mut response = json!({"action":intent.action,"items":items,"feedback":intent.feedback,"requires_confirmation":false});
+        if !is_mutation(&intent.action) {
+            // Flag/draft are suggestions only; no state or draft changed.
+            return Ok(response);
+        }
+        let expires = origin.map(|(_, expires)| expires).unwrap_or(u64::MAX).min(now()+PLAN_TTL);
+        if expires <= now() { return Err(stale()); }
+        let p = Plan { action:intent.action, items, bases, feedback:intent.feedback, expires, origin_task:origin.map(|(task,_)| task.to_owned()) };
+        let data = serde_json::to_string(&p).map_err(db_error)?;
+        let hash = digest(&data);
+        let id = hex::encode(rand::random::<[u8;16]>());
+        self.db.execute("DELETE FROM command_plans WHERE expires<=?",[now()]).map_err(db_error)?;
+        let count: u64 = self.db.query_row("SELECT count(*) FROM command_plans",[],|r|r.get(0)).map_err(db_error)?;
+        if count >= 100 { return Err(ApiError::conflict("待确认方案过多，请稍后重试")); }
+        self.db.execute("INSERT INTO command_plans VALUES(?,?,?)",params![id,p.expires,data]).map_err(db_error)?;
+        response["requires_confirmation"] = json!(true);
+        response["plan"] = json!(id);
+        response["digest"] = json!(hash);
+        response["expires"] = json!(p.expires);
+        Ok(response)
+    }
     pub(super) fn command_action(&self, action: &str, v: &Value) -> Result<Value> {
         if !self.admin { return Err(denied()); }
         match action {
             "command_profiles" => {
-                let entries = tasks::recipients(self.state.ai_enabled)?.into_iter().map(|r| json!(r))
-                    .filter(|r| r["mode"] == "byok").collect::<Vec<_>>();
-                Ok(json!({"recipients":entries}))
+                let profiles = tasks::recipients(self.state.ai_enabled)?.into_iter().map(|r| json!(r)).collect::<Vec<_>>();
+                let entries = profiles.iter().filter(|r| r["mode"] == "byok").collect::<Vec<_>>();
+                let external = profiles.iter().filter(|r| r["mode"] == "external").collect::<Vec<_>>();
+                Ok(json!({"recipients":entries,"external_recipients":external}))
             }
             "command_scope" => {
                 let chosen = v["items"].as_array().filter(|a| (1..=20).contains(&a.len())).ok_or_else(invalid)?;
@@ -211,41 +257,7 @@ impl AdminService<'_> {
                 let scope: Vec<Target> = serde_json::from_value(v["scope"].clone()).map_err(|_| invalid())?;
                 if !(1..=20).contains(&scope.len()) { return Err(invalid()); }
                 let intent = validate_intent(&v["intent"], scope.len())?;
-                let mut items = Vec::new();
-                let mut bases = Vec::new();
-                for n in intent.items {
-                    let t = &scope[n-1];
-                    let sub = self.get(&t.id)?;
-                    if Target::from_sub(&sub) != *t { return Err(stale()); }
-                    eligibility(&sub, &intent.action)?;
-                    if matches!(intent.action.as_str(), "sample" | "proofread") {
-                        // This only offers navigation; verify that the actual public chapter still exists.
-                        sub.chapter(self.state)?;
-                    }
-                    let base = if matches!(intent.action.as_str(), "authorize" | "return") {
-                        Some(sub.chapter(self.state)?.hash)
-                    } else { None };
-                    items.push(t.clone());
-                    bases.push(base);
-                }
-                let mut response = json!({"action":intent.action,"items":items,"feedback":intent.feedback,"requires_confirmation":false});
-                if !is_mutation(&intent.action) {
-                    // Flag/draft are suggestions only; no state or draft changed.
-                    return Ok(response);
-                }
-                let p = Plan { action:intent.action, items, bases, feedback:intent.feedback, expires:now()+PLAN_TTL };
-                let data = serde_json::to_string(&p).map_err(db_error)?;
-                let hash = digest(&data);
-                let id = hex::encode(rand::random::<[u8;16]>());
-                self.db.execute("DELETE FROM command_plans WHERE expires<=?",[now()]).map_err(db_error)?;
-                let count: u64 = self.db.query_row("SELECT count(*) FROM command_plans",[],|r|r.get(0)).map_err(db_error)?;
-                if count >= 100 { return Err(ApiError::conflict("待确认方案过多，请稍后重试")); }
-                self.db.execute("INSERT INTO command_plans VALUES(?,?,?)",params![id,p.expires,data]).map_err(db_error)?;
-                response["requires_confirmation"] = json!(true);
-                response["plan"] = json!(id);
-                response["digest"] = json!(hash);
-                response["expires"] = json!(p.expires);
-                Ok(response)
+                self.finalize_command_intent(&scope, intent, None)
             }
             "command_execute" => {
                 if v["confirm"] != true { return Err(denied()); }
@@ -262,6 +274,11 @@ impl AdminService<'_> {
                     if let Some(base) = base {
                         if sub.chapter(self.state)?.hash != *base { return Err(stale()); }
                     } else if matches!(p.action.as_str(),"authorize"|"return") { return Err(stale()); }
+                }
+                if let Some(task) = &p.origin_task {
+                    // A separately authorized human must still be confirming
+                    // the exact live proposal; revoke/expiry cannot be bypassed.
+                    self.consume_manager_plan(task, id, expected, &p.action, &p.items, p.expires)?;
                 }
                 // dispatch is invoked inside the surrounding SQLite transaction.
                 // Any failure rolls back the entire batch and leaves the plan unconsumed.

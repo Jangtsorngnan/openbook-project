@@ -115,6 +115,38 @@ struct Task {
     instruction: String,
     versions: BTreeMap<String, u64>,
     claimed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manager: Option<ManagerGrant>,
+}
+#[derive(Serialize, Deserialize)]
+struct ManagerGrant {
+    targets: Vec<command::Target>,
+    bases: Vec<String>,
+    allowed_actions: BTreeSet<String>,
+    claimed: bool,
+    proposal: Option<ManagerProposal>,
+}
+#[derive(Serialize, Deserialize)]
+struct ManagerProposal {
+    intent_digest: String,
+    receipt: Value,
+    preview: Value,
+    executed: bool,
+}
+const MANAGER_ACTIONS: &[&str] = &["query", "inspect", "flag", "draft", "authorize", "return"];
+fn manager_actions(v: &Value) -> Result<BTreeSet<String>> {
+    let rows = v.as_array().filter(|a| (1..=MANAGER_ACTIONS.len()).contains(&a.len())).ok_or_else(denied)?;
+    let mut out = BTreeSet::new();
+    for value in rows {
+        let action = value.as_str().filter(|s| MANAGER_ACTIONS.contains(s)).ok_or_else(denied)?;
+        if !out.insert(action.to_owned()) { return Err(denied()); }
+    }
+    Ok(out)
+}
+fn manager_shape(v: &Value, fields: &[&str]) -> Result<()> {
+    let object = v.as_object().filter(|o| o.len() == fields.len()).ok_or_else(denied)?;
+    if !fields.iter().all(|key| object.contains_key(*key)) { return Err(denied()); }
+    Ok(())
 }
 fn number(v: &Value, name: &str, max: u64) -> Result<u64> {
     v[name]
@@ -141,6 +173,165 @@ fn validate_model_coverage(sub: &Submission, v: &Value) -> Result<()> {
     Ok(())
 }
 impl AdminService<'_> {
+    // Validate the original selected scope, not only a proposed subset. Each
+    // revision and actual public chapter is frozen before any metadata leaves.
+    fn manager_bases(&self, targets: &[command::Target]) -> Result<Vec<String>> {
+        if !(1..=20).contains(&targets.len()) { return Err(stale()); }
+        let mut seen = BTreeSet::new();
+        targets.iter().map(|target| {
+            let sub = self.get(&target.id)?;
+            if !seen.insert(target.id.clone()) || command::Target::from_sub(&sub) != *target {
+                return Err(stale());
+            }
+            Ok(sub.chapter(self.state)?.hash)
+        }).collect()
+    }
+    fn validate_manager(&self, task: &Task) -> Result<()> {
+        if task.mode != "manager" || task.expires <= now() { return Err(denied()); }
+        let manager = task.manager.as_ref().ok_or_else(denied)?;
+        let recipient = task.recipient.as_ref().ok_or_else(denied)?;
+        if recipient.mode != "external" ||
+            selected_recipient(Some(&json!(recipient.id)), self.state.ai_enabled)?.as_ref() != Some(recipient)
+        { return Err(denied()); }
+        if manager.targets.len()!=task.versions.len() || manager.targets.iter().any(|t|task.versions.get(&t.id)!=Some(&t.version))
+            || self.manager_bases(&manager.targets)? != manager.bases || task.expires<=now()
+        { return Err(stale()); }
+        Ok(())
+    }
+    fn save_manager_task(&self, task: &Task) -> Result<()> {
+        self.db.execute("UPDATE tasks SET data=? WHERE id=?",params![json!(task).to_string(),task.task]).map_err(db_error)?;
+        Ok(())
+    }
+    fn manager_grant(&self, v: &Value) -> Result<Value> {
+        if !self.admin || v["confirm"] != true { return Err(denied()); }
+        manager_shape(v, &["items","instruction","recipient","minutes","allowed_actions","confirm"])?;
+        let recipient = upload_recipient(v.get("recipient"), self.state.ai_enabled)?.ok_or_else(denied)?;
+        if recipient.mode != "external" { return Err(denied()); }
+        for item in v["items"].as_array().filter(|a|(1..=20).contains(&a.len())).ok_or_else(denied)? {
+            manager_shape(item,&["id","version"])?;
+        }
+        let scopes = self.command_action("command_scope", v)?;
+        let targets: Vec<command::Target> = serde_json::from_value(scopes).map_err(db_error)?;
+        let bases = self.manager_bases(&targets)?;
+        let allowed_actions = manager_actions(&v["allowed_actions"])?;
+        let expires = now() + 60 * number(v,"minutes",15)?;
+        let versions = targets.iter().map(|target| (target.id.clone(), target.version)).collect();
+        let task = Task {
+            task: hex::encode(rand::random::<[u8;16]>()),
+            mode: "manager".into(),
+            recipient: Some(recipient.clone()),
+            expires,
+            remaining: 1,
+            instruction: field(v, "instruction", 1500)?.into(),
+            versions,
+            claimed: BTreeSet::new(),
+            manager: Some(ManagerGrant { targets, bases, allowed_actions:allowed_actions.clone(), claimed:false, proposal:None }),
+        };
+        let token = secret();
+        self.db.execute("DELETE FROM tasks WHERE expires<=?",[now()]).map_err(db_error)?;
+        let active:u64=self.db.query_row("SELECT count(*) FROM tasks",[],|row|row.get(0)).map_err(db_error)?;
+        if active>=100 { return Err(ApiError::conflict("有效授权过多，请先撤销或等待过期")); }
+        self.db.execute("INSERT INTO tasks VALUES(?,?,?,?)",params![task.task,digest(&token),task.expires,json!(task).to_string()]).map_err(db_error)?;
+        for (id, ver) in &task.versions {
+            self.audit(id,"admin",&format!("manager_grant/{}/{}min/{}",recipient.id,v["minutes"],allowed_actions.iter().cloned().collect::<Vec<_>>().join(",")),*ver,&task.task)?;
+        }
+        Ok(json!({"task":task.task,"token":token,"recipient":recipient,"expires":expires,"allowed_actions":allowed_actions}))
+    }
+    fn manager_task(&self, key: &str) -> Result<(Task,String)> {
+        let (data, hash):(String,String)=self.db.query_row(
+            "SELECT data,hash FROM tasks WHERE id=? AND expires>?",
+            params![key,now()],|r|Ok((r.get(0)?,r.get(1)?))
+        ).map_err(|_|denied())?;
+        let task:Task=serde_json::from_str(&data).map_err(db_error)?;
+        if task.mode != "manager" || task.task != key || task.manager.is_none() || task.expires<=now() { return Err(denied()); }
+        Ok((task,hash))
+    }
+    fn manager_action(&self, action: &str, v: &Value) -> Result<Value> {
+        if action == "manager_grant" { return self.manager_grant(v); }
+        manager_shape(v, if action == "manager_propose" { &["task","intent"] } else { &["task"] })?;
+        let key = field(v,"task",32)?;
+        let (mut task, hash) = self.manager_task(key)?;
+        if action == "manager_preview" {
+            if !self.admin { return Err(denied()); }
+            self.validate_manager(&task)?;
+            let manager=task.manager.as_ref().ok_or_else(denied)?;
+            let proposal=manager.proposal.as_ref().filter(|p|!p.executed).ok_or_else(stale)?;
+            let mut preview=proposal.preview.clone();
+            preview["task"]=json!(task.task);
+            preview["recipient"]=json!(task.recipient);
+            preview["allowed_actions"]=json!(manager.allowed_actions);
+            return Ok(preview);
+        }
+        if self.admin || self.token.len()!=64 || hash != digest(&self.token) { return Err(denied()); }
+        if action == "manager_claim" {
+            self.validate_manager(&task)?;
+            let manager=task.manager.as_mut().ok_or_else(denied)?;
+            // Retrying a lost response is harmless while the same grant is live.
+            if manager.proposal.is_some() { return Err(stale()); }
+            let first_claim=!manager.claimed;
+            manager.claimed=true;
+            let claim=json!({"instruction":task.instruction,"items":command::metadata(&manager.targets),
+                "allowed_actions":manager.allowed_actions,"expires":task.expires});
+            if first_claim {
+                self.save_manager_task(&task)?;
+                for (id, ver) in &task.versions { self.audit(id,"manager","manager_claim",*ver,key)?; }
+            }
+            return Ok(claim);
+        }
+        if action != "manager_propose" { return Err(denied()); }
+        let manager=task.manager.as_ref().ok_or_else(denied)?;
+        if !manager.claimed { return Err(denied()); }
+        let intent=command::validate_intent(&v["intent"],manager.targets.len())?;
+        if !manager.allowed_actions.contains(&intent.action) || !MANAGER_ACTIONS.contains(&intent.action.as_str()) {
+            return Err(denied());
+        }
+        let intent_digest=digest(serde_json::to_vec(&intent).map_err(db_error)?);
+        if let Some(p)=&manager.proposal {
+            if p.intent_digest!=intent_digest { return Err(stale()); }
+            // Same receipt, no extra plan. After successful execution the
+            // proposal's original versions changed; replay reveals no new data.
+            if !p.executed { self.validate_manager(&task)?; }
+            else {
+                let recipient=task.recipient.as_ref().ok_or_else(denied)?;
+                if selected_recipient(Some(&json!(recipient.id)),self.state.ai_enabled)?.as_ref()!=Some(recipient) {
+                    return Err(denied());
+                }
+            }
+            return Ok(p.receipt.clone());
+        }
+        self.validate_manager(&task)?;
+        let preview=self.finalize_command_intent(&manager.targets,intent,Some((key,task.expires)))?;
+        if task.expires<=now() { return Err(stale()); }
+        let receipt=json!({"accepted":true,"action":preview["action"],"count":preview["items"].as_array().ok_or_else(stale)?.len(),
+            "requires_confirmation":preview["requires_confirmation"],"expires":preview["expires"].as_u64().unwrap_or(task.expires)});
+        task.manager.as_mut().ok_or_else(denied)?.proposal=Some(ManagerProposal {
+            intent_digest,receipt:receipt.clone(),preview,executed:false
+        });
+        task.remaining=0;
+        self.save_manager_task(&task)?;
+        for (id,ver) in &task.versions { self.audit(id,"manager","manager_propose",*ver,key)?; }
+        Ok(receipt)
+    }
+    /// Consume the matching manager proposal inside command_execute's same
+    /// transaction. Later failure rolls back this state along with the command.
+    pub(super) fn consume_manager_plan(
+        &self, key:&str, plan:&str, expected:&str, action:&str, targets:&[command::Target], expires:u64
+    )->Result<()> {
+        if !self.admin || !matches!(action,"authorize"|"return") { return Err(denied()); }
+        let (mut task,_)=self.manager_task(key)?;
+        self.validate_manager(&task)?;
+        if expires>task.expires { return Err(stale()); }
+        let manager=task.manager.as_mut().ok_or_else(denied)?;
+        if !manager.claimed || !manager.allowed_actions.contains(action) { return Err(denied()); }
+        let proposal=manager.proposal.as_mut().filter(|p|!p.executed).ok_or_else(stale)?;
+        let p=&proposal.preview;
+        if p["plan"]!=plan || p["digest"]!=expected || p["action"]!=action || p["items"]!=json!(targets)
+            || p["expires"]!=expires || p["requires_confirmation"]!=true
+        { return Err(stale()); }
+        proposal.executed=true;
+        self.save_manager_task(&task)
+    }
+
     fn grant(&self, v: &Value) -> Result<Value> {
         let mode = field(v, "mode", 12)?;
         if v["confirm"] != true
@@ -163,6 +354,7 @@ impl AdminService<'_> {
             instruction: field(v, "instruction", 1500)?.into(),
             versions: BTreeMap::new(),
             claimed: BTreeSet::new(),
+            manager: None,
         };
         for i in items {
             let sub = self.get(field(i, "id", 32)?)?;
@@ -197,6 +389,9 @@ impl AdminService<'_> {
         )
     }
     pub(super) fn task_action(&self, action: &str, v: &Value) -> Result<Value> {
+        if matches!(action,"manager_grant"|"manager_claim"|"manager_propose"|"manager_preview") {
+            return self.manager_action(action,v);
+        }
         if action == "grant" && self.admin {
             return self.grant(v);
         }
@@ -211,7 +406,19 @@ impl AdminService<'_> {
                 .map_err(db_error)?
             {
                 let t: Task = serde_json::from_str(&row.map_err(db_error)?).map_err(db_error)?;
-                entries.push(json!({"task":t.task,"mode":t.mode,"recipient":t.recipient,"remaining":t.remaining,"claimed":t.claimed.len(),"expires":t.expires,"ids":t.versions.keys().collect::<Vec<_>>()}));
+                let mut entry=json!({"task":t.task,"mode":t.mode,"recipient":t.recipient,"remaining":t.remaining,"claimed":t.claimed.len(),"expires":t.expires,"ids":t.versions.keys().collect::<Vec<_>>()});
+                if let Some(manager)=&t.manager {
+                    entry["manager_state"]=json!(match &manager.proposal {
+                        Some(p) if p.executed => "executed",
+                        Some(_) => "proposed",
+                        None if manager.claimed => "claimed",
+                        None => "issued",
+                    });
+                    entry["has_proposal"]=json!(manager.proposal.as_ref().is_some_and(|p|!p.executed));
+                    entry["allowed_actions"]=json!(manager.allowed_actions);
+                    entry["claimed"]=json!(if manager.claimed {1} else {0});
+                }
+                entries.push(entry);
             }
             return Ok(json!({"tasks":entries}));
         }
@@ -226,6 +433,9 @@ impl AdminService<'_> {
             .map_err(|_| denied())?;
         let mut t: Task = serde_json::from_str(&data).map_err(db_error)?;
         if self.admin && action == "revoke" {
+            if let Some(plan)=t.manager.as_ref().and_then(|m|m.proposal.as_ref()).and_then(|p|p.preview["plan"].as_str()) {
+                self.db.execute("DELETE FROM command_plans WHERE id=?",[plan]).map_err(db_error)?;
+            }
             self.db
                 .execute("DELETE FROM tasks WHERE id=?", [key])
                 .map_err(db_error)?;
@@ -404,6 +614,16 @@ pub(super) async fn run(state: Arc<AppState>, headers: HeaderMap, v: Value) -> R
 #[cfg(test)]
 mod recipient_tests {
     use super::*;
+    #[test]
+    fn manager_action_and_shape_whitelists_are_closed() {
+        assert_eq!(manager_actions(&json!(["query","return"])).unwrap().len(),2);
+        for bad in [json!([]),json!(["query","query"]),json!(["close"]),json!(["discard"]),json!(["publish"]),json!(["sample"]),json!(["exec"])] {
+            assert!(manager_actions(&bad).is_err());
+        }
+        assert!(manager_shape(&json!({"task":"a","intent":{}}),&["task","intent"]).is_ok());
+        assert!(manager_shape(&json!({"task":"a","intent":{},"confirm":true}),&["task","intent"]).is_err());
+        assert!(manager_shape(&json!({"task":"a","id":"b"}),&["task","intent"]).is_err());
+    }
     #[test]
     fn recipient_config_and_frozen_endpoint_matching() {
         let raw = r#"[{"id":"approved","mode":"byok","label":"Approved provider","endpoint":"https://example.com/v1/","model":"m1"}]"#;
