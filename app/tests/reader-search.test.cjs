@@ -20,8 +20,8 @@ test('literal bilingual search, pagination, edition, chapter jump and cache',asy
   const src=web('reader.js'),nodes={},calls=[];
   const $=id=>nodes[id]??={open:true,children:[],append(...items){this.children.push(...items)},close(){this.open=false},remove(){}};
   const current={code:'C001',blocks:[{id:'A',text:'a+b',translated:'A+B'}]};
-  const ctx={$,asReader:()=>true,location:{},url:(b,c)=>'#/read/'+b+'/'+c,
-    state:{current,chapters:[current,{code:'C002',blocks:[]}],book:{id:'demo',edition:'V3',local:true}},
+  const ctx={$,asReader:()=>true,location:{},url:(b,c,origin)=>'#/read/'+b+'/'+c+'/~'+origin,
+    state:{current,chapters:[current,{code:'C002',blocks:[]}],book:{id:'demo',edition:'V3',local:true,readOrigin:'private'}},
     document:{createElement:()=>({append(){},remove(){}}),addEventListener(){}},
     api:async route=>{calls.push(route);return Array.from({length:50},(_,i)=>({id:'P'+i,text:'a+b'}))}};
   vm.runInNewContext(src.slice(src.indexOf('  function requestChapter'),src.indexOf('  async function loadReader')),ctx);
@@ -35,7 +35,7 @@ test('literal bilingual search, pagination, edition, chapter jump and cache',asy
   assert.equal($('#find-count').textContent,'0 条结果');
   assert.deepEqual(calls,['book/demo/chapter/C002?edition=V3']);
   items[2].onclick();
-  assert.equal(ctx.location.hash,'#/read/demo/C002/P0');
+  assert.equal(ctx.location.hash,'#/read/demo/C002/~private/P0');
 });
 
 test('workbench search includes saved drafts and selected target in unloaded chapters only where relevant',async()=>{

@@ -164,8 +164,9 @@ def check(browser):
         # Reading changes the chapter link from the initial placeholder to the
         # saved chapter. Require BOTH canonical identity and the resumed chapter,
         # not equality with the pre-read placeholder.
-        saved_href=href.rsplit('/',1)[0]+'/C001'
         canonical_id=href.split('/')[2]
+        assert href==f'#/read/{canonical_id}/first/~public',href
+        saved_href=f'#/read/{canonical_id}/C001/~public'
         assert page.evaluate("(id)=>localStorage.getItem('obl.chapter.'+id)",canonical_id)=='C001'
         # HTTP 200 invalid catalog also falls back rather than replacing cache.
         f.server_ok=True;f.server_invalid=True;reset_requests();open_catalog()
