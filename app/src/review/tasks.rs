@@ -122,6 +122,24 @@ fn number(v: &Value, name: &str, max: u64) -> Result<u64> {
         .filter(|n| (1..=max).contains(n))
         .ok_or_else(|| ApiError::bad_request("任务时限或稿次上限无效"))
 }
+// Inner model results are never saved when a paragraph is unaccounted for.
+// External Harness proposals intentionally retain their existing protocol.
+fn validate_model_coverage(sub: &Submission, v: &Value) -> Result<()> {
+    let invalid = || ApiError::bad_request("模型未完整报告所授权段落，请人工检查");
+    let expected: BTreeSet<&str> = sub.changes.iter().map(|change| change.id.as_str()).collect();
+    let reviewed = v.get("reviewed").and_then(Value::as_array).ok_or_else(invalid)?;
+    if expected.len() != sub.changes.len() || reviewed.len() != expected.len() {
+        return Err(invalid());
+    }
+    let mut seen = BTreeSet::new();
+    for value in reviewed {
+        let id = value.as_str().ok_or_else(invalid)?;
+        if !expected.contains(id) || !seen.insert(id) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
 impl AdminService<'_> {
     fn grant(&self, v: &Value) -> Result<Value> {
         let mode = field(v, "mode", 12)?;
@@ -262,6 +280,9 @@ impl AdminService<'_> {
         if !t.claimed.contains(id) {
             return Err(denied());
         }
+        if action == "finish_model" {
+            validate_model_coverage(&sub, v)?;
+        }
         let report = field(v, "report", 6000)?.to_owned();
         let edits = v["edits"]
             .as_array()
@@ -298,7 +319,26 @@ impl Submission {
             return Err(denied());
         }
         let originals = self.verify(s, &self.changes)?;
-        let ctx = json!({"edition":self.edition,"originals":originals,"changes":self.changes});
+        let mut ctx = json!({"edition":self.edition,"originals":originals,"changes":self.changes});
+        // The public site copy may have already declared language codes.
+        // Do not pull private Skill files, glossary, references, or other chapters
+        // into a submission's explicitly scoped model context.
+        if recipient.mode == "byok" {
+            let folder = s.books_dir.join(&self.book);
+            let path = store::canonical_inside(&folder, &s.books_dir).ok_or_else(stale)?;
+            let stored = store::load_site_book_stored(&path).map_err(|_| stale())?;
+            if !stored.public || stored.id != self.book || stored.edition != self.edition {
+                return Err(stale());
+            }
+            if let Some(lang) = store::normalize_language(stored.extra.get("source_language")) {
+                ctx["source_language"] = json!(lang);
+            }
+            let target = stored.extra.get("edition_languages").and_then(Value::as_object)
+                .and_then(|m| m.get(&self.edition)).or_else(|| stored.extra.get("target_language"));
+            if let Some(lang) = store::normalize_language(target) {
+                ctx["target_language"] = json!(lang);
+            }
+        }
         if ctx.to_string().len() > 64000 {
             return Err(ApiError::too_large("超出自动校对范围，请人工审核"));
         }
@@ -342,13 +382,18 @@ pub(super) async fn run(state: Arc<AppState>, headers: HeaderMap, v: Value) -> R
     if !routes::is_admin_req(&state, &headers) {
         return Err(denied());
     }
-    let proposal = json!({"id":req["id"],"task":req["task"],"report":response["report"],"edits":response["edits"]});
+    let proposal = json!({"id":req["id"],"task":req["task"],"reviewed":response["reviewed"],"report":response["report"],"edits":response["edits"]});
     let finish = state.clone();
-    tokio::task::spawn_blocking(move || {
+    let mut result = tokio::task::spawn_blocking(move || {
         execute(&finish, true, String::new(), "finish_model", &proposal)
     })
     .await
-    .map_err(db_error)?
+    .map_err(db_error)??;
+    // Usage is optional provider response metadata, not part of the saved draft.
+    if let Some(usage) = response.get("usage") {
+        result["usage"] = usage.clone();
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

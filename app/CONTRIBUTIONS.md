@@ -40,12 +40,17 @@ OBL_DATA=/path/to/site-data OBL_ENABLE_REVIEW=1 ./target/release/openbook-server
 
 管理员在当前投稿队列直接勾选同一授权接收方的 1–20 稿，填写自然语言要求，一次确认；默认 15 分钟，稿次按所选数量确定，授权时限可展开调整。历史记录另行分页查看。外部工具领取限权任务，只写建议；内置模型使用已获准的接口、模型及当次输入的 API Key，不提供任意工具调用。领取稿件消耗一个稿次；内置模型每稿最多请求一次、输出上限 2048 tokens，失败需重新授权，稿次不是金额或总 token 上限，费用以供应商实际计费为准。建议可在审核详情逐段采纳或丢弃，撤销凭证停止后续领取和提交；不保证追回已交给接收方的内容。
 
+### AI 管理（可选）
+
+管理员可在审核队列展开「AI 管理」，明确勾选最多 20 份当前投稿，选择已登记模型并输入当次密钥、指令；同意仅将所选公开书目、版次、章节、处理状态等必要管理元数据交给该模型。书稿正文、投稿说明、回执、内部 ID 和密钥不进入模型对话。模型只产生有限操作方案，查看、标记及草拟建议不写入；授权、退修、结束和丢弃建议需预览准确对象与后果，再确认一次。方案 15 分钟内有效且只能成功执行一次；执行复核每稿版本，授权/退修另核对底本；任一项冲突则整批回滚。关闭 AI 后手工管理仍完整，暂不含自动发布、跨章抽检或外部 Agent 的高权限管理。
+
 ### HTTP 接入
 
 均为 `POST /api/review/{action}`，JSON 请求，带 `Content-Type: application/json` 和 `X-OBL: 1`。同源管理员会话执行管理操作；投稿回执与任务凭证独立，用 `Authorization: Bearer <凭证>`，不得写入 URL、公开仓、日志或聊天记录。未授权操作拒绝；版本冲突时重新读取，不猜段号，不自动重试发布。
 
 - 访客：`apply` 提交 `book, edition, chapter, note`；保存返回的 `id, receipt`。默认由服务端生成回执；仅需支持丢失响应重试的客户端可附加 `request_key`（密码学安全随机 32 字节编码为 64 位小写十六进制，它本身就是私密回执，相同请求才能重试）。`status` 返回当前版本；`upload` 带 `version, bundle, rights: true, recipient`（仅人工为 `null`，其他必须为 `status` 返回的精确接收方对象）；`withdraw` 带当前 `version`。
 - 管理员：`list`（默认当前投稿、`history:true` 查看历史，支持 `offset`、`limit`，每页最多 50 条）、`inspect`（`id`）、`authorize`、`return`（含 `feedback`）、`discard`、`prepare`（`selected` 段号、`use_draft` 采用建议段号、`confirm: true`）、`reexport`、`close`（含 `feedback`）；有写入或重新导出时提供当前 `id, version`。`grant` 接受 `items:[{id,version}], instruction, mode, recipient`（已登记 ID）、`minutes, budget, confirm:true`；`tasks` 查看任务，`revoke` 带 `task` 撤销。`byok` 的 `run` 带 `task, id, llm:{base_url,model,api_key}`，服务端仅认可授权接收方。
+- 管理命令：管理员 `command_profiles` 查看可用 BYOK；`command_plan` 接受 `items:[{id,version}], recipient`（完整登记对象）、`instruction, consent:true, llm:{base_url,model,api_key}`，只返回查询结果或待确认方案。仅在真实管理员确认准确预览后以 `command_execute` 提供 `plan,digest,confirm:true`；旧方案不自动重试。
 - 外部 Agent：管理者授权后私下提供返回的任务 ID、凭证与授权投稿 ID；Agent 使用任务 Bearer 调 `claim`，仅读本稿审核上下文，再用 `propose` 保存报告与改稿候选。不得领取其他稿件或代替管理员决定发布。
 
 外部工具的两个请求体示意（ID 用实际授权响应值替换，凭证仅置于安全传输头中）：

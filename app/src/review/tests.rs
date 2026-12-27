@@ -246,6 +246,14 @@ fn byok_grant_rejects_recipient_tampering_without_charging() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = setup(dir.path());
     Arc::get_mut(&mut s).expect("setup owns the only Arc").ai_enabled = true;
+    // Public metadata hints only; don't send arbitrary stored values.
+    let metadata = dir.path().join("books/demo/book.json");
+    let mut info: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+    info["source_language"] = json!("English");
+    info["target_language"] = json!("ja");
+    info["edition_languages"] = json!({"V1":"zh"});
+    info["private_note"] = json!("not for model");
+    fs::write(&metadata, info.to_string()).unwrap();
     let a = apply(&s);
     let admin = |action: &str, v: Value| execute(&s, true, String::new(), action, &v);
     admin("authorize", json!({"id":a["id"],"version":1})).unwrap();
@@ -263,9 +271,31 @@ fn byok_grant_rejects_recipient_tampering_without_charging() {
     assert!(begin("https://example.com/v1", "different").is_err());
     let remaining = || admin("tasks",json!({})).unwrap()["tasks"][0]["remaining"].as_u64().unwrap();
     assert_eq!(remaining(), 1);
-    assert!(begin("https://example.com/v1/chat/completions", "test-model").is_ok());
+    let claimed = begin("https://example.com/v1/chat/completions", "test-model").unwrap();
+    assert_eq!(claimed["context"]["source_language"], "en");
+    assert_eq!(claimed["context"]["target_language"], "zh");
+    assert!(!claimed.to_string().contains("not for model"));
     assert_eq!(remaining(), 0);
     assert!(begin("https://example.com/v1/chat/completions", "test-model").is_err());
+
+    let proposal = json!({"task":grant["task"],"id":a["id"],"report":"校对候选","edits":[{"id":"p","text":"建议[^1]"}]});
+    assert!(admin("finish_model",proposal.clone()).is_err());
+    for reviewed in [json!([]),json!(["unknown"]),json!(["p","p"]),json!([0]),json!("p"),Value::Null] {
+        let mut invalid = proposal.clone();
+        invalid["reviewed"] = reviewed;
+        assert!(admin("finish_model",invalid).is_err());
+    }
+    let unchanged = admin("inspect",json!({"id":a["id"]})).unwrap();
+    assert!(unchanged["draft"].is_null());
+    assert_eq!(unchanged["version"],3);
+    let mut valid = proposal;
+    valid["reviewed"] = json!(["p"]);
+    admin("finish_model",valid.clone()).unwrap();
+    let inspected = admin("inspect",json!({"id":a["id"]})).unwrap();
+    assert_eq!(inspected["changes"][0]["text"],"新[^1]");
+    assert_eq!(inspected["draft"]["edits"]["p"],"建议[^1]");
+    assert_eq!(inspected["version"],4);
+    assert!(admin("finish_model",valid).is_err());
 }
 
 #[test]

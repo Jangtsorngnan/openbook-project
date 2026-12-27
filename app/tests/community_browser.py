@@ -7,7 +7,7 @@ import tempfile
 from urllib.parse import urlsplit
 from playwright.sync_api import expect,sync_playwright
 from community_http import (setup,server,trees,KEY,CHAPTER,EDITION,FIRST,BEFORE,
-                            NEW,DRAFT,NOTE,EXT,EXT2,bundle,submit,task_req,assert_ok)
+                            NEW,DRAFT,NOTE,EXT,EXT2,bundle,submit,task_req,assert_ok,provider,command_provider,KEY_AI)
 
 def isolate_unrelated_sources(page,origin):
     # Only real local site API/review requests pass through. Supply disposable
@@ -53,121 +53,143 @@ def desk(page,origin,errors):
 def e2e(binary, chromium, width):
     with tempfile.TemporaryDirectory(prefix="openbook-review-browser-") as tmp:
         data=Path(tmp)/"site";setup(data);before=trees(data)
-        with server(data,binary) as c,sync_playwright() as p:
-            browser=p.chromium.launch(executable_path=chromium,args=["--no-sandbox"])
-            errors=[]
-            guest=browser.new_page(viewport={"width":width,"height":850},service_workers="block")
-            admin=browser.new_page(viewport={"width":width,"height":850},service_workers="block")
-            for page in (guest,admin):
-                page.on("pageerror",lambda e:errors.append(str(e)))
-            origin=f"http://127.0.0.1:{c.port}"
-            for page in (guest,admin):
-                isolate_unrelated_sources(page,origin)
-            guest.goto(origin)
-            g=desk(guest,origin,errors)
-            g.get_by_label("站内书目").select_option(KEY)
-            g.get_by_label("章节").select_option(CHAPTER)
-            g.get_by_placeholder("说明校订范围及授权依据，请勿填写私人资料").fill(NOTE)
-            request_keys=[]
-            def lose_first_reply(route):
-                body=route.request.post_data_json
-                request_keys.append(body["request_key"])
-                if len(request_keys)==1:
-                    reply=route.fetch();assert reply.ok
-                    route.abort()
-                else:route.continue_()
-            guest.route("**/api/review/apply",lose_first_reply)
-            g.get_by_role("button",name="申请校订").click()
-            expect(g.get_by_role("status")).to_contain_text("fetch",ignore_case=True,timeout=10000)
-            g.get_by_role("button",name="申请校订").click()
-            expect(g.get_by_text("已申请，请保存私密回执")).to_be_visible(timeout=10000)
-            assert len(request_keys)==2 and request_keys[0]==request_keys[1],"lost-response retry changed receipt key"
-            guest.unroute("**/api/review/apply",lose_first_reply)
-            receipt=g.get_by_label("私密回执",exact=True).input_value()
-            assert receipt
-            login=admin.request.post(origin+"/api/login",headers={"X-OBL":"1","Content-Type":"application/json"},
-              data={"password":"fictional-密码-fixture"})
-            assert login.ok
-            admin.goto(origin)
-            a=desk(admin,origin,errors)
-            expect(a.get_by_text("投稿队列",exact=True)).to_be_visible(timeout=10000)
-            expect(a.locator(".review-open")).to_have_count(1)
-            a.locator(".review-open").click()
-            a.get_by_role("button",name="授权单次交稿").click()
-            expect(a.get_by_text("可交稿",exact=True)).to_be_visible()
-            g.get_by_role("button",name="查看进度").click()
-            expect(g.get_by_text("可交稿",exact=True)).to_be_visible()
-            g.get_by_label("选择单章改稿").set_input_files({"name":"revision.json","mimeType":"application/json",
-              "buffer":json.dumps(bundle(),ensure_ascii=False).encode()})
-            expect(g.get_by_text(NEW,exact=True)).to_be_visible()
-            g.get_by_label("投稿授权").check()
-            g.get_by_label("校对接收方").select_option(EXT["id"])
-            g.get_by_role("button",name="私密交稿").click()
-            expect(g.get_by_text("待审核",exact=True)).to_be_visible(timeout=10000)
-            a.get_by_role("button",name="‹ 投稿队列").click()
-            a.locator(".review-open").click()
-            expect(a.get_by_text("原文 · Original one",exact=True)).to_be_visible()
-            expect(a.get_by_text("投稿 · "+NEW,exact=True)).to_be_visible()
-            # Actual admin UI selects an inline queue item and authorizes the
-            # external harness; mismatched recipients cannot be co-selected.
-            sub=c.ok("list")["items"][0]
-            other=submit(c,EXT2["id"],text="其他接收方的投稿")
-            a.get_by_role("button",name="‹ 投稿队列").click()
-            pick=a.get_by_role("checkbox",name=sub["id"],exact=True)
-            incompatible=a.get_by_role("checkbox",name=other["id"],exact=True)
-            expect(pick).to_be_visible()
-            expect(incompatible).to_be_enabled()
-            pick.check()
-            expect(incompatible).to_be_disabled()
-            pick.uncheck()
-            expect(incompatible).to_be_enabled()
-            pick.check()
-            instruction=a.get_by_label("校对任务",exact=True)
-            expect(instruction).to_be_visible()
-            instruction.fill("检查术语，只提供校对建议")
-            admin.on("dialog",lambda dialog:dialog.accept())
-            a.get_by_role("button",name="核对并授权").click()
-            expect(a.get_by_text("外部 Agent 授权",exact=True)).to_be_visible(timeout=10000)
-            job=json.loads(a.locator("textarea[readonly]").input_value())
-            assert job["recipient"]["id"]==EXT["id"]
-            assert job["items"]==[{"id":sub["id"],"version":sub["version"]}]
-            task=next(t for t in c.ok("tasks")["tasks"] if t["task"]==job["task"])
-            assert task["remaining"]==1
-            a.get_by_role("button",name="返回队列").click()
-            assert_ok(c.guest("claim",task_req(job,sub),token=job["token"]))
-            assert_ok(c.guest("propose",task_req(job,sub,report="synthetic review",edits=[{"id":FIRST,"text":DRAFT}]),token=job["token"]))
-            a.get_by_role("button",name="刷新").click()
-            expect(a.get_by_text("待核对建议",exact=True)).to_be_visible()
-            a.locator(".review-open").filter(has_text=sub["id"][:8]).click()
-            expect(a.get_by_text("采用建议 · "+DRAFT,exact=True)).to_be_visible()
-            a.get_by_label("采用建议 "+FIRST).check()
-            expect(a.get_by_label(FIRST,exact=True)).to_be_checked()
-            with admin.expect_download() as dl:
-                a.get_by_role("button",name="导出选中改稿").click()
-            result=json.loads(Path(dl.value.path()).read_bytes())
-            assert result["changes"]==[{"chapter":CHAPTER,"id":FIRST,"previous":BEFORE[FIRST],"text":DRAFT}],result
-            expect(a.get_by_text("已导出候选稿",exact=True)).to_be_visible()
-            with admin.expect_download() as redl:
-                a.get_by_role("button",name="重新下载候选稿").click()
-            assert json.loads(Path(redl.value.path()).read_bytes())==result,"re-export UI lost chosen payload"
-            g.get_by_role("button",name="刷新").click()
-            expect(g.get_by_text("已导出候选稿",exact=True)).to_be_visible()
-            # Archive toggle only shows closed records; active candidate stays active.
-            c.ok("close",{"id":other["id"],"version":other["version"],"feedback":"结束合成投稿"})
-            a.get_by_role("button",name="‹ 投稿队列").click()
-            expect(a.locator(".review-open")).to_have_count(1)
-            expect(a.locator(".review-open").filter(has_text=sub["id"][:8])).to_be_visible()
-            a.get_by_role("button",name="历史记录").click()
-            expect(a.locator(".review-open")).to_have_count(1)
-            expect(a.locator(".review-open").filter(has_text=other["id"][:8])).to_be_visible()
-            a.get_by_role("button",name="当前投稿").click()
-            expect(a.locator(".review-open").filter(has_text=sub["id"][:8])).to_be_visible()
-            assert trees(data)==before,"UI and Agent changed official/private data"
-            assert not errors,errors
-            # No horizontal overflow in either role's modal.
-            for dlg in (g,a):
-                assert dlg.evaluate("(el)=>el.scrollWidth <= el.clientWidth+1")
-            browser.close()
+        with provider([(200,command_provider("close",[1],"结束合成投稿"))]) as (llm,calls):
+            profile={"id":"ui-command-model","mode":"byok","label":"Synthetic browser command",
+                     "endpoint":llm["base_url"]+"/chat/completions","model":llm["model"]}
+            with server(data,binary,recipients=[EXT,EXT2,profile]) as c,sync_playwright() as p:
+                browser=p.chromium.launch(executable_path=chromium,args=["--no-sandbox"])
+                errors=[]
+                guest=browser.new_page(viewport={"width":width,"height":850},service_workers="block")
+                admin=browser.new_page(viewport={"width":width,"height":850},service_workers="block")
+                for page in (guest,admin):
+                    page.on("pageerror",lambda e:errors.append(str(e)))
+                origin=f"http://127.0.0.1:{c.port}"
+                for page in (guest,admin):
+                    isolate_unrelated_sources(page,origin)
+                guest.goto(origin)
+                g=desk(guest,origin,errors)
+                g.get_by_label("站内书目").select_option(KEY)
+                g.get_by_label("章节").select_option(CHAPTER)
+                g.get_by_placeholder("说明校订范围及授权依据，请勿填写私人资料").fill(NOTE)
+                request_keys=[]
+                def lose_first_reply(route):
+                    body=route.request.post_data_json
+                    request_keys.append(body["request_key"])
+                    if len(request_keys)==1:
+                        reply=route.fetch();assert reply.ok
+                        route.abort()
+                    else:route.continue_()
+                guest.route("**/api/review/apply",lose_first_reply)
+                g.get_by_role("button",name="申请校订").click()
+                expect(g.get_by_role("status")).to_contain_text("fetch",ignore_case=True,timeout=10000)
+                g.get_by_role("button",name="申请校订").click()
+                expect(g.get_by_text("已申请，请保存私密回执")).to_be_visible(timeout=10000)
+                assert len(request_keys)==2 and request_keys[0]==request_keys[1],"lost-response retry changed receipt key"
+                guest.unroute("**/api/review/apply",lose_first_reply)
+                receipt=g.get_by_label("私密回执",exact=True).input_value()
+                assert receipt
+                login=admin.request.post(origin+"/api/login",headers={"X-OBL":"1","Content-Type":"application/json"},
+                  data={"password":"fictional-密码-fixture"})
+                assert login.ok
+                admin.goto(origin)
+                a=desk(admin,origin,errors)
+                expect(a.get_by_text("投稿队列",exact=True)).to_be_visible(timeout=10000)
+                expect(a.locator(".review-open")).to_have_count(1)
+                a.locator(".review-open").click()
+                a.get_by_role("button",name="授权单次交稿").click()
+                expect(a.get_by_text("可交稿",exact=True)).to_be_visible()
+                g.get_by_role("button",name="查看进度").click()
+                expect(g.get_by_text("可交稿",exact=True)).to_be_visible()
+                g.get_by_label("选择单章改稿").set_input_files({"name":"revision.json","mimeType":"application/json",
+                  "buffer":json.dumps(bundle(),ensure_ascii=False).encode()})
+                expect(g.get_by_text(NEW,exact=True)).to_be_visible()
+                g.get_by_label("投稿授权").check()
+                g.get_by_label("校对接收方").select_option(EXT["id"])
+                g.get_by_role("button",name="私密交稿").click()
+                expect(g.get_by_text("待审核",exact=True)).to_be_visible(timeout=10000)
+                a.get_by_role("button",name="‹ 投稿队列").click()
+                a.locator(".review-open").click()
+                expect(a.get_by_text("原文 · Original one",exact=True)).to_be_visible()
+                expect(a.get_by_text("投稿 · "+NEW,exact=True)).to_be_visible()
+                # Actual admin UI selects an inline queue item and authorizes the
+                # external harness; mismatched recipients cannot be co-selected.
+                sub=c.ok("list")["items"][0]
+                other=submit(c,EXT2["id"],text="其他接收方的投稿")
+                a.get_by_role("button",name="‹ 投稿队列").click()
+                pick=a.get_by_role("checkbox",name=sub["id"],exact=True)
+                incompatible=a.get_by_role("checkbox",name=other["id"],exact=True)
+                expect(pick).to_be_visible()
+                expect(incompatible).to_be_enabled()
+                pick.check()
+                expect(incompatible).to_be_disabled()
+                pick.uncheck()
+                expect(incompatible).to_be_enabled()
+                pick.check()
+                instruction=a.get_by_label("校对任务",exact=True)
+                expect(instruction).to_be_visible()
+                instruction.fill("检查术语，只提供校对建议")
+                admin.on("dialog",lambda dialog:dialog.accept())
+                a.get_by_role("button",name="核对并授权").click()
+                expect(a.get_by_text("外部 Agent 授权",exact=True)).to_be_visible(timeout=10000)
+                job=json.loads(a.locator("textarea[readonly]").input_value())
+                assert job["recipient"]["id"]==EXT["id"]
+                assert job["items"]==[{"id":sub["id"],"version":sub["version"]}]
+                task=next(t for t in c.ok("tasks")["tasks"] if t["task"]==job["task"])
+                assert task["remaining"]==1
+                a.get_by_role("button",name="返回队列").click()
+                assert_ok(c.guest("claim",task_req(job,sub),token=job["token"]))
+                assert_ok(c.guest("propose",task_req(job,sub,report="synthetic review",edits=[{"id":FIRST,"text":DRAFT}]),token=job["token"]))
+                a.get_by_role("button",name="刷新").click()
+                expect(a.get_by_text("待核对建议",exact=True)).to_be_visible()
+                a.locator(".review-open").filter(has_text=sub["id"][:8]).click()
+                expect(a.get_by_text("采用建议 · "+DRAFT,exact=True)).to_be_visible()
+                a.get_by_label("采用建议 "+FIRST).check()
+                expect(a.get_by_label(FIRST,exact=True)).to_be_checked()
+                with admin.expect_download() as dl:
+                    a.get_by_role("button",name="导出选中改稿").click()
+                result=json.loads(Path(dl.value.path()).read_bytes())
+                assert result["changes"]==[{"chapter":CHAPTER,"id":FIRST,"previous":BEFORE[FIRST],"text":DRAFT}],result
+                expect(a.get_by_text("已导出候选稿",exact=True)).to_be_visible()
+                with admin.expect_download() as redl:
+                    a.get_by_role("button",name="重新下载候选稿").click()
+                assert json.loads(Path(redl.value.path()).read_bytes())==result,"re-export UI lost chosen payload"
+                g.get_by_role("button",name="刷新").click()
+                expect(g.get_by_text("已导出候选稿",exact=True)).to_be_visible()
+                # Archive toggle only shows closed records; active candidate stays active.
+                a.get_by_role("button",name="‹ 投稿队列").click()
+                command=a.locator("#reviewCommand")
+                command.locator(":scope > summary").click()
+                command.get_by_label("管理模型接收方").select_option(profile["id"])
+                command.get_by_text("选择稿件 · 0",exact=True).click()
+                command.get_by_role("checkbox",name="选择稿件 "+other["id"],exact=True).check()
+                command.get_by_label("管理命令").fill("结束这一份稿件")
+                command.get_by_label("管理模型 API Key").fill(KEY_AI)
+                command.get_by_label("同意发送管理元数据").check()
+                command.get_by_role("button",name="生成操作计划").click()
+                preview=a.locator("#reviewCommandPreview")
+                expect(preview.get_by_text("结束处理",exact=True)).to_be_visible(timeout=10000)
+                expect(preview.get_by_text("结束合成投稿",exact=True)).to_be_visible()
+                expect(preview).to_contain_text(other["id"])
+                assert c.inspect(other)["status"]=="pending","UI preview committed before confirmation"
+                assert len(calls)==1
+                preview.get_by_role("button",name="确认并执行").click()
+                result_panel=a.locator("#reviewCommandResult")
+                expect(result_panel.get_by_text("已完成 · 结束处理",exact=True)).to_be_visible(timeout=10000)
+                assert c.inspect(other)["status"]=="closed","UI command didn't execute real closing"
+                a.get_by_role("button",name="返回队列").click()
+                expect(a.locator(".review-open")).to_have_count(1)
+                expect(a.locator(".review-open").filter(has_text=sub["id"][:8])).to_be_visible()
+                a.get_by_role("button",name="历史记录").click()
+                expect(a.locator(".review-open")).to_have_count(1)
+                expect(a.locator(".review-open").filter(has_text=other["id"][:8])).to_be_visible()
+                a.get_by_role("button",name="当前投稿").click()
+                expect(a.locator(".review-open").filter(has_text=sub["id"][:8])).to_be_visible()
+                assert trees(data)==before,"UI and Agent changed official/private data"
+                assert not errors,errors
+                # No horizontal overflow in either role's modal.
+                for dlg in (g,a):
+                    assert dlg.evaluate("(el)=>el.scrollWidth <= el.clientWidth+1")
+                browser.close()
     print("PASS community browser workflow at",width,flush=True)
 
 if __name__=="__main__":
@@ -176,5 +198,6 @@ if __name__=="__main__":
     parser.add_argument("--chromium",default="/usr/bin/chromium")
     args=parser.parse_args()
     for width in (390,1440): e2e(args.rust_bin.resolve(strict=True),args.chromium,width)
+
 
 

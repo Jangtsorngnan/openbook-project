@@ -22,6 +22,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod tasks;
+mod command;
 type Result<T> = std::result::Result<T, ApiError>;
 const DAY: u64 = 86400;
 const REQUEST_TTL: u64 = 3 * DAY;
@@ -478,6 +479,9 @@ impl AdminService<'_> {
         if !self.admin {
             return Err(denied());
         }
+        if matches!(action, "command_profiles" | "command_scope" | "command_finalize" | "command_execute") {
+            return self.command_action(action, v);
+        }
         if action == "list" {
             const MAX_PAGE: u64 = 50;
             const MAX_OFFSET: u64 = 10_000;
@@ -600,6 +604,7 @@ impl AdminService<'_> {
 fn init_schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT,scope_book TEXT NOT NULL DEFAULT '',scope_edition TEXT NOT NULL DEFAULT '',scope_chapter TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, hash TEXT, expires INTEGER, data TEXT);
+ CREATE TABLE IF NOT EXISTS command_plans(id TEXT PRIMARY KEY,expires INTEGER NOT NULL,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS audit(at INTEGER,id TEXT,actor TEXT,action TEXT,version INTEGER,hash TEXT);
  CREATE INDEX IF NOT EXISTS history ON audit(id);
  CREATE INDEX IF NOT EXISTS submissions_status ON submissions(status);").map_err(db_error)?;
@@ -706,7 +711,7 @@ pub(crate) async fn handle(
         if !enabled(&s) {
             return Err(denied());
         }
-        if matches!(action.as_str(), "begin_model" | "finish_model") {
+        if matches!(action.as_str(), "begin_model" | "finish_model" | "command_scope" | "command_finalize") {
             return Err(denied());
         }
         if action == "run" {
@@ -714,6 +719,11 @@ pub(crate) async fn handle(
         }
         let admin =
             !headers.contains_key(header::AUTHORIZATION) && routes::is_admin_req(&s, &headers);
+        if action == "command_plan" {
+            if !admin { return Err(denied()); }
+            s.ai_rate_limiter.check_and_record(crate::ai::AiRateBucket::Review, peer.ip())?;
+            return command::plan(s, headers, v).await;
+        }
         let token = headers
             .get(header::AUTHORIZATION)
             .and_then(|h| h.to_str().ok())

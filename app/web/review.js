@@ -217,6 +217,124 @@ export function openReview({admin,books,ai}){
     selectionChanged();
     return panel;
   }
+  // Opt-in, explicit scope: command planning never sends draft text to the provider.
+  function commandDesk(items){
+    const panel=node('details'),summary=node('summary','AI 管理'),controls=node('div');
+    panel.id='reviewCommand';
+    panel.append(summary,hint('通过自然语言查询队列或准备有限管理操作。不会自动执行、校对正文或发布。'),controls);
+    const profileSelect=node('select');
+    profileSelect.setAttribute('aria-label','管理模型接收方');
+    profileSelect.add(new Option('请选择接收方',''));
+    const key=input('管理模型 API Key','password'),instruction=node('textarea');
+    instruction.rows=2;
+    instruction.setAttribute('aria-label','管理命令');
+    instruction.placeholder='例如：查待审，找出需要人工核对的稿件';
+    instruction.maxLength=1000;
+    const consent=input('同意发送管理元数据','checkbox');
+    const scope=node('details'),scopeTitle=node('summary','选择稿件 · 0');
+    scope.append(scopeTitle);
+    const picked=items.filter(s=>!['withdrawn','closed'].includes(s.status)).map(s=>{
+      const check=input('选择稿件 '+s.id,'checkbox');
+      check.value=s.id;check.title=s.id;
+      const label=name(s)+' · '+describe(s)+' · '+s.id.slice(0,8)+' #'+s.version;
+      scope.append(labeled(label,check));
+      return {s,check};
+    });
+    const selected=()=>picked.filter(x=>x.check.checked).map(x=>x.s);
+    const sync=()=>{
+      const n=selected().length;
+      scopeTitle.textContent='选择稿件 · '+n;
+      for(const {check} of picked)check.disabled=!check.checked&&n>=20;
+      consent.checked=false;
+    };
+    for(const {check} of picked)check.onchange=sync;
+    const profiles=new Map();
+    const planButton=button('生成操作计划',async()=>{
+      const choice=profiles.get(profileSelect.value),rows=selected();
+      const command=instruction.value.trim();
+      if(!choice||!rows.length||rows.length>20||!command||!key.value.trim()||!consent.checked)
+        throw Error('请选择接收方和 1–20 稿，填写命令与密钥，并确认元数据发送范围');
+      const llm={base_url:choice.endpoint,model:choice.model,api_key:key.value.trim()};
+      key.value='';
+      let plan;
+      try{plan=await call('command_plan',{instruction:command,items:rows.map(({id,version})=>({id,version})),recipient:choice,consent:true,llm});}
+      finally{llm.api_key='';consent.checked=false;}
+      displayPlan(plan,rows);
+    },true);
+    planButton.disabled=true;
+    const stateHint=hint('展开后加载已登记的管理模型。');
+    controls.append(stateHint,profileSelect,scope,instruction,key,
+      labeled('同意向所选接收方发送此命令和所选稿件的管理元数据，不含投稿正文或反馈。',consent),planButton);
+    profileSelect.onchange=()=>{key.value='';consent.checked=false;};
+    instruction.oninput=()=>consent.checked=false;
+    let loaded=false;
+    panel.ontoggle=()=>{
+      if(!panel.open){key.value='';consent.checked=false;return;}
+      if(loaded)return;
+      act(async()=>{
+        const result=await call('command_profiles');
+        if(!Array.isArray(result.recipients))throw Error('无法读取管理模型');
+        for(const p of result.recipients){
+          if(p.mode!=='byok'||!p.id||!p.endpoint||!p.model)continue;
+          profiles.set(p.id,p);profileSelect.add(new Option(recipientName(p),p.id));
+        }
+        loaded=true;
+        stateHint.textContent=profiles.size?'仅可使用已登记模型；请选择本页稿件，最多 20 份。密钥不保存。':'暂无已登记的管理模型，仍可使用人工审核。';
+        planButton.disabled=!profiles.size||!picked.length;
+      });
+    };
+    return panel;
+  }
+  const commandActions={query:'查询队列',inspect:'查看稿件',flag:'标记复核建议',draft:'拟稿建议',authorize:'授权单次交稿',return:'退修并重新授权',close:'结束处理',discard:'丢弃建议'};
+  function displayPlan(plan,scope){
+    const isMutation=['authorize','return','close','discard'].includes(plan?.action);
+    if(!Object.prototype.hasOwnProperty.call(commandActions,plan?.action)||plan.requires_confirmation!==isMutation||!Array.isArray(plan.items))
+      throw Error('管理计划无效，请重新生成');
+    const original=new Map(scope.map(s=>[s.id,s]));
+    const seen=new Set();
+    if(plan.items.some(s=>!original.has(s.id)||original.get(s.id).version!==s.version||seen.has(s.id)||!seen.add(s.id)))
+      throw Error('管理计划范围或版本已变化，请重新生成');
+    const preview=node('section');preview.id='reviewCommandPreview';
+    preview.append(node('h3',commandActions[plan.action]),
+      hint(isMutation?'待确认计划 · 尚未执行':'只读查询或建议 · 未改动队列'));
+    for(const item of plan.items){
+      const s=original.get(item.id);
+      preview.append(node('strong',name(s)+' · '+describe(s)),
+        hint('ID '+s.id+' · #'+s.version+' · '+(labels[s.status]||s.status)));
+    }
+    if(typeof plan.feedback==='string'&&plan.feedback.trim()){
+      preview.append(node('strong',isMutation?'给投稿人的说明':'建议内容'),node('p',plan.feedback));
+    }
+    if(!plan.items.length)preview.append(hint('没有符合条件的稿件。'));
+    if(isMutation){
+      if(!plan.items.length||typeof plan.plan!=='string'||typeof plan.digest!=='string'||
+        (['return','close'].includes(plan.action)&&!(typeof plan.feedback==='string'&&plan.feedback.trim())))
+        throw Error('待确认计划缺少目标或校验信息');
+      const effects={authorize:'授权一次交稿，旧底本需重新核验。',return:'清除当前待审候选，保留最近一轮原稿并重新授权交稿。',close:'结束处理并清除暂存稿，无法召回已经导出的副本。',discard:'丢弃 AI 建议，保留投稿文字。'};
+      preview.append(hint(effects[plan.action]),hint('一次执行 '+plan.items.length+' 稿。底本或投稿版本变化时拒绝执行。'+
+        (plan.expires?'有效至 '+time(plan.expires)+'。':'')+' 不会公开书稿或提交 Git。'));
+      const execute=button('确认并执行',async()=>{
+        execute.disabled=true;
+        let result;
+        try{result=await call('command_execute',{plan:plan.plan,digest:plan.digest,confirm:true});}
+        catch(e){preview.append(hint('未收到成功结果，请刷新队列核对，勿盲目重试。'));throw e;}
+        if(result.action!==plan.action||!Array.isArray(result.results)||result.results.length!==plan.items.length||
+          result.results.some(x=>!seen.has(x.id)||!Number.isInteger(x.version))||new Set(result.results.map(x=>x.id)).size!==seen.size){
+          preview.append(hint('结果无法核验，请刷新队列检查实际状态。'));throw Error('执行结果不完整');
+        }
+        const out=node('section');out.id='reviewCommandResult';
+        out.append(node('h3','已完成 · '+commandActions[result.action]));
+        for(const item of result.results)
+          out.append(hint('ID '+item.id+' · #'+item.version+' · '+(labels[item.status]||item.status)),
+            button('查看稿件 '+item.id.slice(0,8),()=>inspect(item.id)));
+        show(out,button('返回队列',queue));
+      },true);
+      preview.append(execute);
+    }else{
+      for(const item of plan.items)preview.append(button('查看稿件 '+item.id.slice(0,8),()=>inspect(item.id)));
+    }
+    show(preview,button('返回队列',queue));
+  }
   async function queue(){
     let result=await call('list',{history,offset,limit:pageSize});
     if(!result.items.length&&offset){offset=0;result=await call('list',{history,offset,limit:pageSize});}
@@ -235,6 +353,7 @@ export function openReview({admin,books,ai}){
         body.append(active);
       }
       body.append(issues());
+      if(ai&&items.length)body.append(commandDesk(items));
     }
     const checks=[],entries=[];
     for(const s of items){

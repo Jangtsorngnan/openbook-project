@@ -367,10 +367,12 @@ def test_prepared_recovery(binary,data):
         check(ret["status"]=="authorized" and not ret["has_prepared"],"prepared can not return for revision")
         assert_denied(c.admin("reexport",{"id":a["id"],"version":ret["version"]}),"returned invalidated export")
 
-def provider_response(report="已检查",edits=None):
-    return {"choices":[{"message":{"role":"assistant","content":json.dumps({
-      "report":report,"edits":edits if edits is not None else [{"id":FIRST,"text":DRAFT}]
-    },ensure_ascii=False)}}],"usage":{"prompt_tokens":100,"completion_tokens":30,"total_tokens":130}}
+def provider_response(report="已检查",edits=None,reviewed=None,finish_reason="stop",extra=None):
+    output={"report":report,"edits":edits if edits is not None else [{"id":FIRST,"text":DRAFT}],
+            "reviewed":[FIRST] if reviewed is None else reviewed}
+    if extra:output.update(extra)
+    return {"choices":[{"finish_reason":finish_reason,"message":{"role":"assistant","content":
+      json.dumps(output,ensure_ascii=False)}}],"usage":{"prompt_tokens":100,"completion_tokens":30,"total_tokens":130}}
 
 @contextmanager
 def provider(replies,wait_event=None,release_event=None):
@@ -458,6 +460,45 @@ def test_byok(binary,data):
             check(trees(data)==before,"BYOK touched official/private book")
             check(KEY_AI.encode() not in (data/"review.sqlite3").read_bytes(),"raw API key persisted")
             check(len(calls)==3 and not wrong_calls,"unexpected provider traffic")
+
+def test_byok_coverage(binary,data):
+    before=trees(data)
+    missing=provider_response(reviewed=[FIRST,SECOND]); missing["choices"][0]["message"]["content"]=json.dumps({"report":"遗漏 coverage","edits":[]})
+    tool=provider_response(reviewed=[FIRST,SECOND]); tool["choices"][0]["message"]["tool_calls"]=[{"id":"call_1","type":"function","function":{"name":"publish","arguments":"{}"}}]
+    invalid=[
+      ("missing reviewed list",missing),
+      ("unexpected tool call",tool),
+      ("partial reviewed list",provider_response(reviewed=[FIRST])),
+      ("duplicate reviewed ID",provider_response(reviewed=[FIRST,FIRST,SECOND])),
+      ("unknown reviewed ID",provider_response(reviewed=[FIRST,SECOND,"absent"])),
+      ("truncated provider output",provider_response(reviewed=[FIRST,SECOND],finish_reason="length")),
+      ("duplicate edit ID",provider_response(reviewed=[FIRST,SECOND],edits=[{"id":FIRST,"text":DRAFT},{"id":FIRST,"text":"重复"}])),
+      ("unexpected schema field",provider_response(reviewed=[FIRST,SECOND],extra={"approve":True})),
+    ]
+    responses=[(200,v) for _,v in invalid]+[(200,provider_response(reviewed=[FIRST,SECOND],edits=[]))]
+    with provider(responses) as (llm,calls):
+        profile={"id":"test-model","mode":"byok","label":"Synthetic loopback model",
+                 "endpoint":llm["base_url"]+"/chat/completions","model":llm["model"]}
+        with server(data,binary,recipients=[profile]) as c:
+            a=submit(c,profile["id"],two=True)
+            original=c.inspect(a)
+            for i,(why,_) in enumerate(invalid,1):
+                job=assert_ok(grant(c,[a],mode="byok"))
+                assert_denied(c.admin("run",task_req(job,a,llm=llm)),why)
+                state=c.inspect(a)
+                check(state["status"]=="pending" and state["version"]==original["version"] and
+                      state["draft"] is None and state["changes"]==original["changes"],why+": invalid response altered draft")
+                task=next(t for t in c.ok("tasks")["tasks"] if t["task"]==job["task"])
+                check(task["remaining"]==0 and task["claimed"]==1,why+": provider attempt not counted")
+                check(len(calls)==i,why+": invalid response retried automatically")
+            job=assert_ok(grant(c,[a],mode="byok"))
+            valid=c.ok("run",task_req(job,a,llm=llm))
+            state=c.inspect(a)
+            check(state["version"]==valid["version"] and state["status"]=="pending" and
+                  state["draft"] is not None and state["draft"]["edits"]=={},
+                  "full coverage with no edits must be accepted as review suggestion only")
+            check(len(calls)==len(invalid)+1,"unexpected provider retry")
+            check(trees(data)==before,"coverage checks or successful no-edit proofread changed live books")
 
 def test_recipient_rotation(binary,data):
     with server(data,binary) as c:
@@ -567,11 +608,101 @@ def test_admin_pagination(binary,data):
             check(c.admin("list",bad)[0]==400,"pagination accepts malformed/excessive parameters")
         assert_denied(c.guest("list",{"history":True,"limit":1}),"anonymous history")
 
+def command_provider(action,items,feedback=None,extra=None,finish_reason="stop"):
+    payload={"action":action,"items":items}
+    if feedback is not None:payload["feedback"]=feedback
+    if extra:payload.update(extra)
+    return {"choices":[{"finish_reason":finish_reason,"message":{"role":"assistant",
+        "content":json.dumps(payload,ensure_ascii=False)}}],
+        "usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}}
+
+def command_request(profile,llm,subs,instruction="授权所选投稿"):
+    return {"instruction":instruction,"items":[{"id":x["id"],"version":x["version"]} for x in subs],
+            "recipient":profile,"consent":True,"llm":llm}
+
+def test_command_planner(binary,data):
+    before=trees(data)
+    responses=[
+      (200,command_provider("authorize",[1,2])),
+      (200,command_provider("authorize",[1,2])),
+      (200,command_provider("query",[1])),
+      (200,command_provider("publish",[1])),
+      (200,command_provider("authorize",[1,1])),
+      (200,command_provider("authorize",[99])),
+      (200,command_provider("authorize",[1],extra={"execute":True})),
+      (200,command_provider("authorize",[1],finish_reason="length")),
+      (200,command_provider("close",[1],"结束合成投稿")),
+    ]
+    with provider(responses) as (llm,calls),provider([(200,command_provider("query",[1]))]) as (wrong,wrong_calls):
+        profile={"id":"test-model","mode":"byok","label":"Synthetic command model",
+                 "endpoint":llm["base_url"]+"/chat/completions","model":llm["model"]}
+        with server(data,binary,recipients=[EXT,profile]) as c:
+            a=dict(apply(c),version=1);b=dict(apply(c),version=1)
+            d=dict(apply(c),version=1);e=dict(apply(c),version=1)
+            # Pending private manuscript has content and author note; planner gets
+            # only approved metadata for selected submissions; never these strings.
+            pending=submit(c,False,text="PRIVATE_MANUSCRIPT_SENTINEL")
+            assert_denied(c.guest("command_profiles"),"anonymous command configuration")
+            profiles=c.ok("command_profiles")["recipients"]
+            check(profiles==[profile],"command profile list must exclude external harness and secrets")
+            request=command_request(profile,llm,[a,b])
+            assert_denied(c.guest("command_plan",request,token=a["receipt"]),"author cannot command admin")
+            assert_denied(req(c.port,URL+"command_plan",request,cookie=c.cookie,token="fabricated"),"bearer plus admin cookie cannot command")
+            for bad in (dict(request,consent=False),dict(request,consent=None),
+                        dict(request,llm=wrong),dict(request,recipient=dict(profile,label="wrong")),
+                        dict(request,items=[request["items"][0],request["items"][0]])):
+                assert_denied(c.admin("command_plan",bad),"invalid plan request")
+            check(not wrong_calls and not calls,"invalid/unauthorized command contacted provider")
+            plan=c.ok("command_plan",request)
+            check(plan["action"]=="authorize" and plan["requires_confirmation"] is True and
+                  {x["id"] for x in plan["items"]}=={a["id"],b["id"]} and plan["plan"] and plan["digest"],
+                  "planner did not return exact authorization preview")
+            for item in (a,b):
+                check(c.inspect(item)["status"]=="requested","planning wrote authorization before confirmation")
+            execute={"plan":plan["plan"],"digest":plan["digest"],"confirm":True}
+            assert_denied(c.guest("command_execute",execute,token=a["receipt"]),"author cannot execute")
+            assert_denied(c.admin("command_execute",dict(execute,confirm=False)),"missing approval")
+            assert_denied(c.admin("command_execute",dict(execute,digest="0"*64)),"tampered digest")
+            for item in (a,b):
+                check(c.inspect(item)["status"]=="requested","invalid confirmation mutated request")
+            done=c.ok("command_execute",execute)
+            check(done["action"]=="authorize" and
+                  {x["id"]:x["status"] for x in done["results"]}=={a["id"]:"authorized",b["id"]:"authorized"},
+                  "human-approved exact authorization didn't execute")
+            assert_denied(c.admin("command_execute",execute),"consumed plan replay")
+            stale=c.ok("command_plan",command_request(profile,llm,[d,e]))
+            c.ok("authorize",{"id":d["id"],"version":d["version"]})
+            assert_denied(c.admin("command_execute",{"plan":stale["plan"],"digest":stale["digest"],"confirm":True}),"stale batch")
+            check(c.inspect(e)["status"]=="requested","stale batch committed partial mutation")
+            # Read-only planning of a pending manuscript does not expose its body.
+            query=c.ok("command_plan",command_request(profile,llm,[pending],"查看所选投稿状态"))
+            check(query["action"]=="query" and not query["requires_confirmation"] and not query.get("plan"),
+                  "read-only query returned a mutating capability")
+            for why in ("unknown action","duplicate ordinal","outside selection","unexpected schema field","truncated response"):
+                assert_denied(c.admin("command_plan",command_request(profile,llm,[e])),why)
+                check(c.inspect(e)["status"]=="requested",why+" mutated state")
+            close=c.ok("command_plan",command_request(profile,llm,[pending],"结束所选投稿"))
+            check(close["action"]=="close" and close["feedback"]=="结束合成投稿" and
+                  close["requires_confirmation"] is True,"close preview missing feedback or approval")
+            check(c.inspect(pending)["status"]=="pending","close preview wrote state")
+            res=c.ok("command_execute",{"plan":close["plan"],"digest":close["digest"],"confirm":True})
+            check(res["results"][0]["status"]=="closed" and c.inspect(pending)["status"]=="closed",
+                  "confirmed close did not perform exact action")
+            check(len(calls)==len(responses) and not wrong_calls,"wrong provider traffic or unsolicited retry")
+            for _,wire in calls:
+                raw=json.dumps(wire,ensure_ascii=False)
+                check(NOTE not in raw and PRIVATE not in raw and KEY_AI not in raw and
+                      "PRIVATE_MANUSCRIPT_SENTINEL" not in raw and not wire.get("tools"),
+                      "command model received private manuscript/notes/secrets or tools")
+                check(all(x["id"] not in raw and x.get("receipt","absent-receipt") not in raw for x in (a,b,d,e,pending)),
+                      "command model received raw submission IDs or receipt")
+            check(trees(data)==before,"command planner/approved admin metadata actions modified book files")
+
 def main():
     p=ArgumentParser(description=__doc__);p.add_argument("--rust-bin",type=Path,required=True)
     args=p.parse_args();binary=args.rust_bin.resolve(strict=True)
     failed=[]
-    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination]
+    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_byok_coverage,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination,test_command_planner]
     for case in tests:
         with tempfile.TemporaryDirectory(prefix="openbook-review-http-") as tmp:
             data=Path(tmp)/"site";setup(data)
