@@ -29,6 +29,16 @@ def fixture(root):
                                   'C001-N002':'English linked note'})
     write_json(book/'V3/C002.json',{'C002-N001':'English remote note'})
     write_json(book/'V4/C001.json',{})
+    # Explicit long paragraph with the same unique numeric sentence anchors,
+    # but different wrapping and language. A paragraph-top jump will fail.
+    src=' '.join(f'Number {n} describes an observation about how readers locate a specific sentence in a long bilingual paragraph.' for n in range(101,141))
+    zh=''.join(f'第{n}号描述的是读者如何在一个较长的双语段落中寻找具体的一句话，并且保持阅读的位置。' for n in range(101,141))
+    write_json(book/'原文/C003.json',[
+        {'id':'C003-P001','kind':'paragraph','text':src},
+        {'id':'C003-P002','kind':'paragraph','text':'Continuation. '+src[:800]},
+    ])
+    write_json(book/'V2/C003.json',{'C003-P001':zh,'C003-P002':'继续阅读。'+zh[:600]})
+    write_json(book/'V3/C003.json',{'C003-P001':src,'C003-P002':'English continuation'})
     return root/'reference-library',bookid
 
 
@@ -212,8 +222,127 @@ def exercise(binary,automation,root):
         deliver_reference()
         expect(first.locator('.reading-note')).to_have_text('English linked note')
         page.close()
+        exercise_mobile_pure(browser,origin,bookid)
     browser.close()
     print('PASS concrete reference: original, same-language and English editions; cold copy, linked and cross-chapter notes, retries, paired AI and private draft isolation')
+
+
+def exercise_mobile_pure(browser,origin,bookid):
+    """Phone viewport: selected in-paragraph anchor, reversal, stale response."""
+    url=origin+'/?mode=pure#/read/'+bookid+'/C003'
+    errors=[]
+    def new_page(ref):
+        page=browser.new_page(viewport={'width':390,'height':844},has_touch=True,is_mobile=True,service_workers='block')
+        page.on('pageerror',lambda e:errors.append(str(e)))
+        page.add_init_script(f"localStorage.setItem('obl.readerLanguage','zh');localStorage.setItem('obl.quickReference.{bookid}','{ref}')")
+        page.route('**/api/public-sources',lambda r:r.fulfill(json=[],headers={'X-OpenBook-Registry':'configured'}))
+        page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
+        return page
+    def locate(page,needle,select=True):
+        return page.locator('#content [data-id=C003-P001] .read-cell').evaluate(r"""(el,{needle,select})=>{
+            const text=el.firstChild,at=text.nodeValue.indexOf(needle),range=document.createRange(),wrap=document.querySelector('#reader-wrap');
+            if(at<0)throw Error('missing test phrase');
+            range.setStart(text,at);range.setEnd(text,at+needle.length);
+            const wr=wrap.getBoundingClientRect();
+            wrap.scrollTo({top:wrap.scrollTop+range.getBoundingClientRect().top-wr.top-wr.height*.35,behavior:'instant'});
+            if(select){getSelection().removeAllRanges();getSelection().addRange(range);}
+            return [...range.getClientRects()].at(-1).top-wr.top;
+        }""",{'needle':needle,'select':select})
+    def phrase_y(page,needle):
+        return page.locator('#content [data-id=C003-P001] .read-cell').evaluate(r"""(el,needle)=>{
+            const text=el.firstChild,at=text.nodeValue.indexOf(needle),range=document.createRange();
+            range.setStart(text,at);range.setEnd(text,at+needle.length);
+            return [...range.getClientRects()].at(-1).top-document.querySelector('#reader-wrap').getBoundingClientRect().top;
+        }""",needle)
+    def capture_then_switch(page,mode):
+        # Model the native iOS toolbar clearing its selection after the
+        # initial touch. The actual app listener must have captured it first.
+        page.locator(mode).evaluate(r"""b=>{
+            b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'touch',button:0}));
+            getSelection().removeAllRanges();b.click();
+        }""")
+
+    page=new_page('source')
+    page.goto(url)
+    cell=page.locator('#content [data-id=C003-P001] .read-cell')
+    expect(cell).to_contain_text('第117号')
+    original=locate(page,'第117号')
+    capture_then_switch(page,'#mode-en')
+    expect(cell).to_contain_text('Number 117')
+    page.wait_for_function(r"""()=>{const h=CSS.highlights.get('pure-approx');return !!h&&[...h].some(r=>r.toString().includes('Number 117'))}""")
+    mapped=page.evaluate(r"""()=>{
+        const h=CSS.highlights.get('pure-approx'),r=[...h].find(r=>r.toString().includes('Number 117'));
+        return [...r.getClientRects()].at(-1).top-document.querySelector('#reader-wrap').getBoundingClientRect().top;
+    }""")
+    assert abs(mapped-original)<55,(mapped,original)
+    if os.getenv('OPENBOOK_MOBILE_PREVIEW'):
+        directory=Path(os.environ['OPENBOOK_MOBILE_PREVIEW']);directory.mkdir(parents=True,exist_ok=True)
+        page.screenshot(path=directory/'mobile-pure-reference.png')
+    page.locator('#mode-zh').tap()
+    expect(cell).to_contain_text('第117号')
+    assert abs(phrase_y(page,'第117号')-original)<55
+    if os.getenv('OPENBOOK_MOBILE_PREVIEW'):
+        page.screenshot(path=directory/'mobile-pure-translation.png')
+    # Reverse again but actively move to a different reading location. A
+    # viewport-based return must not silently restore the previous selection.
+    page.locator('#mode-en').tap()
+    expect(cell).to_contain_text('Number 117')
+    page.locator('#reader-wrap').dispatch_event('wheel',{'deltaY':200})
+    locate(page,'Number 130',False)
+    page.locator('#mode-zh').tap()
+    expect(cell).to_contain_text('第130号')
+    y=phrase_y(page,'第130号')
+    assert -100<y<850,(y,'new position did not return to the same sentence area')
+    assert abs(phrase_y(page,'第117号')-original)>200
+    page.close()
+
+    # Respect the existing sentence-focus preference but preserve the reading
+    # anchor when moving between editions.
+    page=new_page('source')
+    page.add_init_script("localStorage.setItem('reader.settings.global',JSON.stringify({sentenceLocate:false}))")
+    page.goto(url)
+    expect(page.locator('#content [data-id=C003-P001] .read-cell')).to_contain_text('第117号')
+    original=locate(page,'第117号')
+    capture_then_switch(page,'#mode-en')
+    expect(page.locator('#content [data-id=C003-P001] .read-cell')).to_contain_text('Number 117')
+    assert -100<phrase_y(page,'Number 117')<850
+    assert page.evaluate("()=>!CSS.highlights.has('pure-approx')&&!CSS.highlights.has('pure-exact')&&!document.querySelector('[data-pure-locate]')")
+    page.locator('#mode-zh').tap()
+    expect(page.locator('#content [data-id=C003-P001] .read-cell')).to_contain_text('第117号')
+    assert abs(phrase_y(page,'第117号')-original)<55
+    page.close()
+
+    # Opaque alternate-edition request: reverse before the response and
+    # make sure that it can update only its own cache, not the new viewport.
+    page=new_page('V3')
+    pending=[]
+    def opaque(route):
+        edition=parse_qs(urlparse(route.request.url).query).get('edition',['V2'])[0]
+        if edition=='V3':pending.append(route);return
+        response=route.fetch();rows=response.json()
+        for row in rows:row.pop('versions',None)
+        route.fulfill(response=response,json=rows)
+    page.route('**/api/book/**/chapter/C003*',opaque)
+    page.goto(url)
+    cell=page.locator('#content [data-id=C003-P001] .read-cell')
+    expect(cell).to_contain_text('第117号')
+    original=locate(page,'第117号')
+    capture_then_switch(page,'#mode-en')
+    expect(cell).to_contain_text('正在读取参照')
+    page.locator('#mode-zh').tap()
+    expect(cell).to_contain_text('第117号')
+    deadline=time.monotonic()+5
+    while not pending and time.monotonic()<deadline:page.wait_for_timeout(20)
+    assert len(pending)==1,pending
+    response=pending[0].fetch();rows=response.json()
+    for row in rows:row.pop('versions',None)
+    pending.pop().fulfill(response=response,json=rows)
+    page.wait_for_timeout(100)
+    expect(cell).to_contain_text('第117号')
+    assert abs(phrase_y(page,'第117号')-original)<55
+    page.close()
+    assert not errors,errors
+    print('PASS mobile pure anchor: long selected sentence, native selection loss, reverse, active scrolling and delayed reference')
 
 
 if __name__=='__main__':
