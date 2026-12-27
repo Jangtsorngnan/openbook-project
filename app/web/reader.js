@@ -84,7 +84,7 @@ const Reader=(() => {
   const panelEl = $('#panel');
   const panelResizer = $('#panel-resizer');
   const refPane = $('#referencePane');
-  let mobileToolsOpen = false, readRefMode = 'source', readRefId = null, splitRatio = 0.56;
+  let readRefMode = 'source', readRefId = null, splitRatio = 0.56;
   // 'en'/'zh' are legacy view switches, not language codes. The chosen
   // reference is a concrete edition; source is the immutable original.
   let quickReference='source', searchReference=null;
@@ -531,6 +531,7 @@ const Reader=(() => {
     const step=defaultDisplay();return readGroupLabel(block,subtitle,step==='source',b=>stepTextOf(ch,b.id,step)||(step==='current'?b.text:referencePlaceholder(ch,step)));
   }
   function renderReading(ch){
+    deskNoteAnchors.clear();
     const f=document.createDocumentFragment();
     $('#code').textContent=state.book.name;
     const display=defaultDisplay(),label=display==='current'?state.book.edition:display==='source'?'原文':display;
@@ -561,7 +562,11 @@ const Reader=(() => {
       if(pairMode()){
         row.append(readCell(ch,b,steps[0]),readCell(ch,b,'current'));
         row.tabIndex=0;
-        row.onmousedown=e=>{if(e.button===0)selectPair(row)};
+        row.onmousedown=e=>{
+          if(e.button!==0)return;
+          row.dataset.copyDisplay=e.target.closest('.read-cell')?.dataset.display||'current';
+          selectPair(row);
+        };
         row.onfocus=()=>selectPair(row);
       }else row.append(readCell(ch,b,steps[0]));
       f.appendChild(row);
@@ -614,36 +619,25 @@ const Reader=(() => {
   function referenceEnabled(){
     const saved=pref(refKey());return saved===null?view==='desk':saved==='1';
   }
-  function syncAuxPanels(reveal=false){
+  function syncAuxPanels(){
     const aiOpen=!$('#aiDrawer').hidden;
     const refEnabled=referenceEnabled();
-    const aiEnabled=!!$('#aiEnabled')?.checked;
     // On phones the only auxiliary pane is AI; bilingual mode belongs to the
     // actual chapter, not a separately rendered reference panel.
     const refOpen=refEnabled&&!small.matches;
     const show=active&&(refOpen||aiOpen);
-    mobileToolsOpen=small.matches&&show;
     refPane.hidden=!refOpen;
     $('#refReopen').hidden=!active||asReader()||small.matches||refOpen;
     $('#refEnabled').checked=refEnabled;
     $('#refAutoSetting').hidden=!refOpen||asReader();
     $('#auxSplit').hidden=small.matches?!show:!(aiOpen&&refOpen);
     panelEl.hidden=!show;
-    const tools=$('#auxToggle');
-    tools.hidden=!active||!aiEnabled;
-    tools.setAttribute('aria-expanded',String(mobileToolsOpen));
     document.body.classList.toggle('aux-open',show);
     if(show&&asReader()&&refOpen)syncReadReference();
     syncExtraReference();layoutReaderCenter();scheduleReferenceLayout();scheduleAiContext();
   }
   function setReference(on){
     setPref(refKey(),on?'1':'0');syncAuxPanels();
-  }
-  function closeMobileTools(){
-    mobileToolsOpen=false;
-    window.OpenBookAI?.close();
-    syncAuxPanels();
-    $('#auxToggle').focus({preventScroll:true});
   }
   function visibleTextBlock(preferredId,wr=readerWrap.getBoundingClientRect(),line){
     const mid=line??wr.top+wr.height/2;
@@ -732,10 +726,6 @@ const Reader=(() => {
     $('#set-target').onchange=saveDraftName;
     $('#refClose').onclick=()=>{setReference(false);$('#refReopen').focus({preventScroll:true});};
     $('#refReopen').onclick=()=>{setReference(true);$('#refClose').focus({preventScroll:true});};
-    $('#auxToggle').onclick=()=>{
-      if(mobileToolsOpen){closeMobileTools();return}
-      if($('#aiEnabled').checked)window.OpenBookAI?.open('chat');
-    };
     const viewport=window.visualViewport;
     if(viewport){
       const sizeTools=()=>{
@@ -745,9 +735,6 @@ const Reader=(() => {
       };
       viewport.addEventListener('resize',sizeTools);sizeTools();
     }
-    document.addEventListener('keydown',e=>{
-      if(e.key==='Escape'&&small.matches&&mobileToolsOpen&&!document.querySelector('dialog[open]'))closeMobileTools();
-    });
     const splitter=$('#auxSplit');
     const clamp=n=>Math.min(.78,Math.max(.25,n));
     function adjust(n,save=true){
@@ -1059,6 +1046,10 @@ const Reader=(() => {
 
   function readingJumpTarget(id,source=state.primary==='en'){
     const row=entry(id);
+    if(row?.hidden&&!asReader()){
+      const note=openDeskNote(id);
+      if(note)return {row:blockEl(note.dataset.parent),target:note};
+    }
     if(row)return {row,target:row};
     if(!asReader()||state.blockById.get(id)?.kind!=='note')return null;
     const refs=[...content.querySelectorAll('.fnref[data-note="'+CSS.escape(id)+'"]')];
@@ -1371,7 +1362,7 @@ const Reader=(() => {
       if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
       return false;
     }
-    active=false;mobileToolsOpen=false;window.OpenBookAI?.clearContext();window.OpenBookAI?.close();einkJump=null;clearSentenceHighlights();
+    active=false;window.OpenBookAI?.clearContext();window.OpenBookAI?.close();einkJump=null;clearSentenceHighlights();
     closeCopyMenu();state.current=state.book=null;state.chapters=[];
     state.blockById.clear();state.blockChapter.clear();state.wsRows.clear();
     state.raw={versions:{},images:new Map()};drafts=[];
@@ -1560,9 +1551,12 @@ const Reader=(() => {
         }
         else if(readPane)syncReadReference(readRefId);
         if(desk&&(main||[...content.querySelectorAll('.blk[data-display]')].some(el=>el.dataset.display===edition)||[...state.wsRows.values()].some(row=>row.dataset.display===edition)||$('#extraRefLanguage').value===edition)){
-          anchored(()=>content.querySelectorAll('.blk[data-display]').forEach(el=>{
-            if(displayOf(el.dataset.id)===edition){paintBlock(el);updateInlineNotes(el.dataset.id);}
-          }));
+          anchored(()=>{
+            content.querySelectorAll('.blk[data-display]').forEach(el=>{
+              if(displayOf(el.dataset.id)===edition){paintBlock(el);updateInlineNotes(el.dataset.id);}
+            });
+            syncDeskNoteRows();
+          });
           if(main)content.querySelectorAll('.reading-group-label').forEach(el=>el.replaceWith(groupLabel(ch,state.blockById.get(el.dataset.id),state.blockById.get(el.dataset.groupAlias))));
           refreshWsAll(false);
         }
@@ -1910,6 +1904,7 @@ const Reader=(() => {
       prevPartNum = isPartNum;
     }
     content.replaceChildren(frag);
+    syncDeskNoteRows();
     renderWorkspace(ch);
     renderChapterNav(ch);
   }
@@ -1940,10 +1935,7 @@ const Reader=(() => {
   }
 
   function noteIdsFor(ch,b,step){
-    // Keep source annotations available for the editor; an alternate edition
-    // may attach additional notes. Never borrow another edition's note text.
-    const text=step==='current'?[b.text,stepTextOf(ch,b.id,step)]:[stepTextOf(ch,b.id,step)];
-    return [...new Set(text.flatMap(markersOf).map(raw=>raw.slice(2,-1)))].filter(nid=>state.blockById.has(nid)||state.chapters.some(c=>nid.startsWith(c.code+'-')));
+    return [...new Set(markersOf(stepTextOf(ch,b.id,step)).map(raw=>raw.slice(2,-1)))].filter(nid=>state.blockById.has(nid)||state.chapters.some(c=>nid.startsWith(c.code+'-')));
   }
   function updateInlineNotes(parentId){
     const ch=state.current,b=state.blockById.get(parentId),parent=blockEl(parentId);
@@ -1959,6 +1951,34 @@ const Reader=(() => {
       else paintInlineNote(el,disp);
       anchor=el;
     }
+  }
+
+  // A referenced note has an editor beside its marker. Keep the chapter row
+  // available when the displayed edition has no usable marker for that note.
+  const deskNoteAnchors=new Map();
+  function syncDeskNoteRows(){
+    deskNoteAnchors.clear();
+    const rows=new Map([...content.querySelectorAll('.blk.note')].map(el=>[el.dataset.id,el]));
+    if(!rows.size)return;
+    for(const ref of content.querySelectorAll('.blk:not(.note) .fnref[data-note]')){
+      const id=ref.dataset.note,row=rows.get(id);
+      if(!row||deskNoteAnchors.has(id))continue;
+      const parent=ref.closest('.blk');
+      for(let note=parent.nextElementSibling;note?.matches('.blk-note');note=note.nextElementSibling){
+        if(note.dataset.note===id&&note.dataset.display===row.dataset.display){
+          deskNoteAnchors.set(id,note);
+          break;
+        }
+      }
+    }
+    for(const [id,row] of rows)row.hidden=deskNoteAnchors.has(id);
+  }
+
+  function openDeskNote(id){
+    const note=deskNoteAnchors.get(id);
+    if(!note)return null;
+    note.hidden=false;
+    return note;
   }
 
   function paintWsNote(el, disp) {
@@ -2282,6 +2302,8 @@ const Reader=(() => {
 
   function setFocus(id, opts = {}) {
     if (!state.current || !state.blockById.has(id)) return;
+    const note=deskNoteAnchors.get(id);
+    if(note&&blockEl(id)?.hidden)id=note.dataset.parent;
     if (state.blockById.get(id)?.kind==='figure'&&!opts.explicitFigure)return;
     deferredFocus=false;
     workspaceBoundary=0;
@@ -2369,6 +2391,7 @@ const Reader=(() => {
         readerWrap.scrollTop += (after - before);
       }
       updateInlineNotes(id);
+      syncDeskNoteRows();
       if (opts.focus && el.dataset.display === 'current') focusBlockEnd(el);
     }
     if (state.refFollow) updateWsRowView(id);
@@ -2418,7 +2441,8 @@ const Reader=(() => {
       if(state.current!==ch)return;
       if (restore && restore.id && ch.blocks.some(b => b.id === restore.id)) {
         readerWrap.scrollTop = restore.scrollTop || 0;
-        const el = blockEl(restore.id);
+        const row=blockEl(restore.id);
+        const el=row?.hidden?openDeskNote(restore.id)||row:row;
         if(el?.classList.contains('blk-figure')){pickCenterBlock();markFocusDirty();return}
         if (el) {
           const wr = readerWrap.getBoundingClientRect();
@@ -2459,6 +2483,7 @@ const Reader=(() => {
       state.suppressAutoFocusUntil = performance.now() + 300;
       content.querySelectorAll('.blk').forEach(paintBlock);
       content.querySelectorAll('.blk').forEach(el=>updateInlineNotes(el.dataset.id));
+      syncDeskNoteRows();
       state.wsRows.forEach((_row, id) => updateWsRowView(id));
       if (anchor && beforeTop !== null) readerWrap.scrollTop += anchor.getBoundingClientRect().top - beforeTop;
       positionToggleForFocus();
@@ -2544,6 +2569,12 @@ const Reader=(() => {
       nch.workMap[nid] = serializeEl(noteEl).replace(/\u00a0/g, ' ');
       window.OpenBookAI?.invalidateContext(nid);
       markEdited(nch);
+      const id=CSS.escape(nid);
+      for(const copy of content.querySelectorAll('.blk-note[data-note="'+id+'"][data-display="current"]')){
+        if(copy!==noteEl)paintInlineNote(copy,'current');
+      }
+      const row=blockEl(nid);
+      if(row?.dataset.display==='current')paintBlock(row);
       state.wsRows.forEach((row, pid) => row.querySelectorAll('.ws-note').forEach(el => {
         if (el.dataset.note === nid) paintWsNote(el, refDisplayOf(pid));
       }));
@@ -2554,11 +2585,18 @@ const Reader=(() => {
     const ch = state.current;
     if (!ch) return;
     const id = blk.dataset.id;
+    const previous=ch.workMap[id];
     const text = serializeEl(blk);
     ch.workMap[id] = text;
     window.OpenBookAI?.invalidateContext(id);
     syncWsRowText(id);
     markEdited(ch);
+    if(blk.dataset.kind==='note'){
+      for(const note of content.querySelectorAll('.blk-note[data-note="'+CSS.escape(id)+'"][data-display="current"]'))paintInlineNote(note,'current');
+    } else if(!markersEqual(text,previous)){
+      updateInlineNotes(id);
+      syncDeskNoteRows();
+    }
     if (blk.dataset.kind === 'heading') updateChapterTitle(ch);
     if (state.focusId === id) positionToggleForFocus();
   });
@@ -2629,7 +2667,9 @@ const Reader=(() => {
       if(!toggleReadingNote(ref.closest('.passage'),ref.dataset.note,ref.closest('.read-cell')?.dataset.display||'current'))toast('未找到这条注释');
       return;
     }
-    const noteEl = content.querySelector(`.blk-note[data-note="${CSS.escape(ref.dataset.note)}"]`);
+    const owner=ref.closest('.blk-note')?.dataset.parent||ref.closest('.blk')?.dataset.id;
+    if(!owner)return;
+    const noteEl=content.querySelector(`.blk-note[data-parent="${CSS.escape(owner)}"][data-note="${CSS.escape(ref.dataset.note)}"]`);
     if (noteEl) noteEl.hidden = !noteEl.hidden;
   });
 
@@ -2661,6 +2701,14 @@ const Reader=(() => {
       return;
     }
     if (row.dataset.id === state.focusId) return;
+    if(blockEl(row.dataset.id)?.hidden){
+      const note=openDeskNote(row.dataset.id);
+      if(note){
+        setFocus(note.dataset.parent,{wsScroll:false});
+        scrollPageToBlock(note);
+        return;
+      }
+    }
     setFocus(row.dataset.id, { scrollPage: true, wsScroll: false, focusPage: false });
   });
 
@@ -2675,7 +2723,7 @@ const Reader=(() => {
 
   window.addEventListener('resize', () => {
     closeCopyMenu();
-    syncAuxPanels(!!document.body.classList.contains('ai-open'));
+    syncAuxPanels();
     if(innerWidth>900)setPanelWidth(+readJSON(PANEL_KEY, defaultPanel()),false);
     else layoutReaderCenter();
     positionToggleForFocus();
@@ -3378,8 +3426,25 @@ const Reader=(() => {
   const selectionAskAi=$('#selection-ask-ai');
   const blkAskAi=$('#blk-ask-ai');
   const copyTriggers=[...document.querySelectorAll('.copy-open')];
-  const quickSelection=[...document.querySelectorAll('#blk-copy [data-copy=selection],.reference-copy [data-copy=selection]')];
-  let menuTrigger=null, menuData=null;
+  const defaultCopyButtons=[...document.querySelectorAll('.copy-default')];
+  const copyFields={
+    paragraph:['paragraph'],
+    para:['reference','translation'],
+    selection:['selection'],
+    'selection-paragraph':['translation','selection'],
+    'selection-reference':['reference','selection'],
+    context:['reference','translation','selection'],
+  };
+  const copyItems=[...copyMenu.querySelectorAll('[data-copy]')];
+  const copyModeKey='obl.copyMode';
+  const defaultCopyMode=selected=>selected?'selection':'paragraph';
+  function preferredCopyMode(selected){
+    const saved=pref(copyModeKey);
+    const mode=!selected&&saved==='reference'?'parallel':saved;
+    return copyItems.find(item=>item.dataset.mode===mode&&copyFields[item.dataset.copy].includes('selection')===selected)
+      ?.dataset.copy||defaultCopyMode(selected);
+  }
+  let menuTrigger=null;
 
   function readingRange(){
     const sel=window.getSelection();
@@ -3404,8 +3469,17 @@ const Reader=(() => {
       else if(asReader()&&row){activeRead=row.dataset.id;syncReadActions();}
       if(asReader()&&row&&referenceEnabled())syncReadReference(row.dataset.id);
     }
-    for(const btn of quickSelection)btn.disabled=!ready;
-    selectionTools.hidden=!ready&&menuTrigger!==selectionTools;
+    const mode=preferredCopyMode(ready);
+    const name=copyItems.find(item=>item.dataset.copy===mode).textContent;
+    const label=mode==='para'?'复制此段并带上参照':
+      ready&&mode!=='selection'?'复制选区＋'+name:name;
+    for(const btn of defaultCopyButtons){
+      if(btn.title===label)continue;
+      btn.title=label;
+      btn.setAttribute('aria-label',label);
+    }
+    for(const trigger of copyTriggers)trigger.toggleAttribute('data-has-selection',ready);
+    selectionTools.hidden=!ready&&!selectionTools.contains(menuTrigger);
     if(selectionAskAi)selectionAskAi.hidden=!(ready||(small.matches&&!!getFocus()))||!document.documentElement.classList.contains("ai-enabled");
   }
   function selectionInfo(){
@@ -3441,16 +3515,22 @@ const Reader=(() => {
     }
     return ids.size?{text,ids:[...ids],source:sides.size===1?[...sides][0]:null,steps,selectedSteps}:null;
   }
-  function copyData(){
+  function copyData(trigger){
     const selection=selectionInfo();
-    const ids=selection?selection.ids:[visibleTextBlock(getFocus())?.dataset.id||getFocus()].filter(Boolean);
+    const refRow=trigger.closest('.reference-copy')?wsList.querySelector('.ws-row.focus'):null;
+    const focused=refRow||entry(getFocus())||visibleTextBlock(null);
+    const ids=selection?selection.ids:[focused?.dataset.id].filter(Boolean);
     const rows=ids.map(id=>{
-      const block=state.blockById.get(id),ch=state.blockChapter.get(id);
-      if(!block||!ch)return null;
-      const step=selection?.steps.get(id)||'current';
+      const ch=state.blockChapter.get(id);
+      if(!ch)return null;
+      const step=selection?.steps.get(id)||focused?.dataset.display||
+        (pairMode()?focused?.dataset.copyDisplay:focused?.querySelector('.read-cell')?.dataset.display)||'current';
       const reference=step==='current'?counterpartStep(id,'current'):step;
-      return {id,chapter:ch.code,source:block.text||'',translation:stepTextOf(ch,id,'current'),base:ch.baseMap[id],
-        reference:stepTextOf(ch,id,reference),referenceStep:reference,step};
+      return {
+        paragraph:stepTextOf(ch,id,step), isTranslation:step==='current',
+        translation:stepTextOf(ch,id,'current'),
+        reference:stepTextOf(ch,id,reference),
+      };
     }).filter(Boolean);
     return {selection,rows};
   }
@@ -3478,46 +3558,50 @@ const Reader=(() => {
   function cleanCopy(t){
     return String(t??'').replace(/\[\^[^\]]+\]/g,'').replace(/[ \t]+([。，、；：！？])/g,'$1').trim();
   }
+  function copyModeAvailable(mode,{selection,rows}){
+    const fields=copyFields[mode];
+    return fields.includes('selection')===!!selection&&
+      fields.every(key=>key==='selection'||rows.some(row=>cleanCopy(row[key])));
+  }
   function copyAction(action,data){
     const {selection,rows}=data;
-    if(action==='selection'){
-      if(!selection){toast('请先选中文字');return}
-      writeClipboard(selection.text,'已复制选文');return;
+    const fields=copyFields[action];
+    if(!fields)return;
+    if(fields.includes('selection')&&!selection){toast('请先选中文字');return}
+    const paragraphLabel=rows.every(row=>row.isTranslation)?'译文':
+      rows.every(row=>!row.isTranslation)?'参照':'整段';
+    const labels={paragraph:paragraphLabel,reference:'参照',translation:'译文',selection:'选段'};
+    const sections=[];
+    for(const key of fields){
+      const text=key==='selection'?selection.text:rows.map(row=>cleanCopy(row[key])).filter(Boolean).join('\n\n');
+      if(text)sections.push(labels[key]+'：\n'+text);
     }
-    if(!rows.length){toast('请先选中段落');return}
-    const full=key=>rows.map(r=>cleanCopy(r[key])).join('\n\n');
-    const pair=r=>[cleanCopy(r.reference),cleanCopy(r.translation)].filter(Boolean).join('\n');
-    if(action==='para')writeClipboard(rows.map(pair).join('\n\n'),'已复制对照整段');
-    else if(action==='other'&&selection){
-      writeClipboard(selection.selectedSteps.has('current')?full('reference')+'\n'+selection.text:selection.text+'\n'+full('translation'));
-    }else if(action==='context'&&selection){
-      const passages=rows.map(r=>r.id+'\n'+(r.referenceStep==='source'?'原文':'参照 · '+referenceLabel(r.referenceStep))+'\n'+cleanCopy(r.reference)+'\n\n译文\n'+cleanCopy(r.translation));
-      writeClipboard(['《'+state.book.name+'》','选文\n'+selection.text,...passages].join('\n\n'),'已复制选文和上下文');
-    }else if(['source','translation','base'].includes(action))writeClipboard(full(action));
+    writeClipboard(sections.join('\n\n'),action==='selection'?'已复制选段':'已复制');
   }
 
   function closeCopyMenu(returnFocus=false){
     if(!menuTrigger)return;
     const trigger=menuTrigger;
     trigger.setAttribute('aria-expanded','false');
-    copyMenu.hidden=true;menuTrigger=null;menuData=null;
+    copyMenu.hidden=true;menuTrigger=null;
     if(returnFocus)trigger.focus({preventScroll:true});
     syncCopyControls();
   }
   function openCopyMenu(trigger,keyboard){
     if(menuTrigger===trigger){closeCopyMenu();return}
     closeCopyMenu();
-    const data=copyData(),{selection,rows}=data;
+    const data=copyData(trigger),{selection,rows}=data;
     if(!rows.length&&!selection)return;
     $('#menu').hidden=true;
-    menuData=data;menuTrigger=trigger;
-    const item=act=>copyMenu.querySelector('[data-copy="'+act+'"]');
-    item('selection').hidden=!selection;
-    item('para').hidden=!rows.length;
-    item('other').hidden=!selection||selection.selectedSteps.size!==1;
-    item('other').textContent=selection?.selectedSteps.has('current')?'选文＋参照':'选文＋译文';
-    item('context').hidden=!selection;
-    item('base').hidden=asReader()||!rows.some(r=>r.base!=null&&r.base!==r.translation);
+    const preferred=preferredCopyMode(!!selection);
+    const mode=copyModeAvailable(preferred,data)?preferred:defaultCopyMode(!!selection);
+    const visible=copyItems.filter(item=>{
+      item.hidden=!copyModeAvailable(item.dataset.copy,data);
+      item.setAttribute('aria-checked',String(!item.hidden&&item.dataset.copy===mode));
+      return !item.hidden;
+    });
+    if(!visible.length)return;
+    menuTrigger=trigger;
     trigger.setAttribute('aria-expanded','true');
     copyMenu.hidden=false;
     const r=trigger.getBoundingClientRect(),box=copyMenu.getBoundingClientRect();
@@ -3536,7 +3620,7 @@ const Reader=(() => {
     }
     copyMenu.style.left=left+'px';
     copyMenu.style.top=top+'px';
-    if(keyboard)copyMenu.querySelector('button:not([hidden])')?.focus({preventScroll:true});
+    if(keyboard)(visible.find(item=>item.dataset.copy===mode)||visible[0]).focus({preventScroll:true});
   }
   function bindCopy(){
     // 鼠标按下按钮时不移动正文插入点，也不改变选区。
@@ -3554,17 +3638,17 @@ const Reader=(() => {
     if(selectionAskAi)selectionAskAi.addEventListener('click',triggerAskAi);
     if(blkAskAi)blkAskAi.addEventListener('click',triggerAskAi);
     for(const trigger of copyTriggers)trigger.onclick=e=>openCopyMenu(trigger,e.detail===0);
-    for(const bar of [copyBar,$('.reference-copy')]){
-      bar.addEventListener('click',e=>{
-        const btn=e.target.closest('[data-copy]');
-        if(btn)copyAction(btn.dataset.copy,copyData());
-      });
-    }
+    for(const button of defaultCopyButtons)button.onclick=()=>{
+      const data=copyData(button);
+      const mode=preferredCopyMode(!!data.selection);
+      closeCopyMenu();
+      copyAction(copyModeAvailable(mode,data)?mode:defaultCopyMode(!!data.selection),data);
+    };
     copyMenu.onclick=e=>{
       const btn=e.target.closest('[data-copy]');
-      if(!btn||!menuData)return;
-      const data=menuData;
-      closeCopyMenu(e.detail===0);copyAction(btn.dataset.copy,data);
+      if(!btn||btn.hidden||!menuTrigger)return;
+      setPref(copyModeKey,btn.dataset.mode);
+      closeCopyMenu(e.detail===0);
     };
     document.addEventListener('pointerdown',e=>{
       if(!e.target.closest('.copy-open,#copy-menu'))closeCopyMenu();

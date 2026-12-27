@@ -1,4 +1,4 @@
-"""Real Chromium reader regression: referenced notes fold in reading modes only."""
+"""Real Chromium reader regression: folded reading notes and workbench deduplication."""
 import argparse
 import os
 from pathlib import Path
@@ -44,6 +44,7 @@ def exercise(binary, automation, root):
     write_json(book/'V1/C003.json', {'C003-N1':'仅译文注码的跨章注释'})
     with server(root,data,binary) as port, automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'),args=['--no-sandbox']) as browser:
         p=browser.new_page(viewport={'width':1440,'height':900},service_workers='block')
+        p.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
         errors=[]; p.on('pageerror', lambda e:errors.append(str(e)))
         origin=f'http://127.0.0.1:{port}'
         p.goto(origin+'/?mode=pure#/read/notes/C001')
@@ -148,11 +149,30 @@ def exercise(binary, automation, root):
         expect(content.locator('.passage[data-id=C001-N3]')).to_have_text('独立注释')
         expect(content.locator('.reading-note')).to_have_count(0)
         choose_view(p,'desk')
-        # Keep workbench's original inline and note rows so notes remain editable.
-        expect(content.locator('.blk.note[data-id=C001-N1]')).to_be_visible()
+        # Notes with a marker render inline; ordinary note rows remain visible.
+        expect(content.locator('.blk.note[data-id=C001-N1]')).to_be_hidden()
+        expect(content.locator('.blk.note[data-id=C001-N3]')).to_be_visible()
+        expect(content.locator('.blk.note[data-id=C001-N4]')).to_be_visible()
         expect(content.locator('.blk-note[data-note=C001-N1]')).to_have_count(2)
+        inline=content.locator('.blk-note[data-parent=C001-P1][data-note=C001-N1]')
+        repeated=content.locator('.blk-note[data-parent=C001-P2][data-note=C001-N1]')
+        expect(inline).to_have_text('译注一')
+        expect(repeated).to_be_visible()
+        ref(second,'C001-N1').click()
+        expect(repeated).to_be_hidden()
+        expect(inline).to_be_visible()
+        ref(first,'C001-N1').click()
+        expect(inline).to_be_hidden()
+        search('译注一')
+        expect(inline).to_be_visible()
+        inline.fill('校订后的译注')
+        expect(repeated).to_have_text('校订后的译注')
+        expect(content.locator('.blk.note[data-id=C001-N1]')).to_be_hidden()
+        p.locator('#mode-en').click()
+        expect(inline).to_have_text('Source note one')
+        expect(content.locator('.blk.note[data-id=C001-N1]')).to_be_hidden()
         assert not errors,errors
-    print('PASS folded reading notes: pure source/translation, paired sides, repeated and cross-chapter markers, standalone notes, reference pane, unchanged workbench')
+    print('PASS reading and workbench notes: no duplicate rows, marker-specific toggles, search and editing, source/translation, cross-chapter and standalone notes')
 
 
 if __name__=='__main__':

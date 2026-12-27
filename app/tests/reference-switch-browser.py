@@ -36,8 +36,10 @@ def exercise(binary,automation,root):
         page=browser.new_page(viewport={'width':1440,'height':900},service_workers='block')
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
+        page.route('**/api/public-sources',lambda r:r.fulfill(json=[],headers={'X-OpenBook-Registry':'configured'}))
         page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
         origin=f'http://127.0.0.1:{port}'
+        page.context.grant_permissions(['clipboard-read','clipboard-write'],origin=origin)
         page.goto(origin+'/?mode=pure#/read/'+bookid+'/C001')
         first=page.locator('#content [data-id=C001-P001]')
         second=page.locator('#content [data-id=C001-P002]')
@@ -53,6 +55,22 @@ def exercise(binary,automation,root):
         assert page.evaluate('Reader.getAiContext().reader_edition')=='V2'
         page.locator('#mode-en').click()
         expect(first).to_contain_text('English reference')
+        first.locator('.read-cell').click()
+        page.locator('#blk-copy .copy-default').click(timeout=5000)
+        page.wait_for_function(r"async()=> (await navigator.clipboard.readText()).replaceAll('\r\n','\n').startsWith('参照：\nEnglish reference')")
+        first.locator('.read-cell').evaluate("""el=>{
+            const text=el.firstChild, range=document.createRange();
+            range.setStart(text,0);range.setEnd(text,2);
+            getSelection().removeAllRanges();getSelection().addRange(range);
+        }""")
+        page.locator('#blk-copy .copy-open').click(timeout=5000)
+        page.locator('#copy-menu [data-copy=selection-reference]').click()
+        page.locator('#blk-copy .copy-default').click()
+        page.wait_for_function(r"""async()=>{
+            const text=(await navigator.clipboard.readText()).replaceAll('\r\n','\n');
+            return text.startsWith('参照：\nEnglish reference')&&text.endsWith('选段：\nEn');
+        }""")
+        page.evaluate('getSelection().removeAllRanges()')
         expect(second.locator('.read-cell')).to_have_text('—')
         assert 'ORIGINAL' not in second.inner_text()
         expect(page.locator('#counter')).to_contain_text('V3')

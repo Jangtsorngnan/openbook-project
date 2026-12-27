@@ -49,7 +49,8 @@ def exercise(binary,automation,root):
                 ctx.grant_permissions(['clipboard-read','clipboard-write'],origin=origin)
                 page=ctx.new_page()
                 # Keep the four local fixtures independent of the live public catalog.
-                page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
+                page.route('**/api/public-sources',lambda r:r.fulfill(json=[],headers={'X-OpenBook-Registry':'configured'}))
+                page.route('**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
                 errors=[];requests=[]
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 page.on('request',lambda r:requests.append(r.url) if '/api/ai/' in r.url else None)
@@ -156,20 +157,62 @@ def exercise(binary,automation,root):
                 # Open AI by focused paragraph (not a request). Copy choices are in one menu.
                 page.locator('#size').click();open_advanced(page);page.locator('#aiEnabled').check()
                 page.locator('#preferences [aria-label=关闭]').click()
+                page.locator('#aiClose').click()
                 para=page.locator('#content .passage[data-id=C001-P001] p')
                 para.click()
+                source_text='ORIGINAL_FIRST: the original text is preserved.'
+                copied=lambda text: page.wait_for_function(r"async value=>(await navigator.clipboard.readText()).replaceAll('\r\n','\n')===value",arg=text)
                 if width>900:
                     expect(page.locator('#blk-ask-ai')).to_be_visible()
-                    expect(page.locator('#blk-copy .blk-copy-btn')).to_have_count(0)
+                    default=page.locator('#blk-copy .copy-default')
+                    expect(default).to_have_attribute('aria-label','复制此段')
+                    default.click()
+                    copied('译文：\n中文第一版')
+                    page.locator('#blk-copy .copy-open').click()
+                    expect(page.locator('#copy-menu button:visible')).to_have_text(['复制此段','带上参照'])
+                    page.locator('#copy-menu [data-copy=para]').click()
+                    contents=page.evaluate('navigator.clipboard.readText()')
+                    assert contents.replace('\r\n','\n')=='译文：\n中文第一版',repr(contents)
+                    default.click()
+                    copied(f'参照：\n{source_text}\n\n译文：\n中文第一版')
                 else:expect(page.locator('#selection-ask-ai')).to_be_visible()
                 selected=para.evaluate('''e=>{const n=document.createTreeWalker(e,NodeFilter.SHOW_TEXT).nextNode();const r=document.createRange();r.setStart(n,0);r.setEnd(n,2);const s=getSelection();s.removeAllRanges();s.addRange(r);return s.toString()}''')
-                trigger=page.locator('#blk-copy .copy-open' if width>900 else '#selection-tools')
+                tools=page.locator('#blk-copy' if width>900 else '#selection-tools')
+                trigger=tools.locator('.copy-open')
+                default=tools.locator('.copy-default')
+                expect(trigger).to_have_attribute('data-has-selection','')
+                if width>900:
+                    expect(default).to_have_attribute('aria-label','复制选区＋对照整段')
+                    default.click()
+                    copied(f'参照：\n{source_text}\n\n译文：\n中文第一版\n\n选段：\n{selected}')
+                for action,label,payload in (
+                    ('selection','复制选区',f'选段：\n{selected}'),
+                    ('selection-paragraph','译文整段',f'译文：\n中文第一版\n\n选段：\n{selected}'),
+                    ('selection-reference','参照整段',f'参照：\n{source_text}\n\n选段：\n{selected}'),
+                    ('context','对照整段',f'参照：\n{source_text}\n\n译文：\n中文第一版\n\n选段：\n{selected}'),
+                ):
+                    trigger.click()
+                    expect(page.locator('#copy-menu button:visible')).to_have_text(['复制选区','译文整段','参照整段','对照整段'])
+                    item=page.locator(f'#copy-menu [data-copy={action}]')
+                    expect(item).to_have_text(label)
+                    page.evaluate("navigator.clipboard.writeText('clipboard before mode choice')")
+                    item.click()
+                    assert page.evaluate('navigator.clipboard.readText()')=='clipboard before mode choice'
+                    trigger.click()
+                    expect(item).to_have_attribute('aria-checked','true')
+                    trigger.click()
+                    default.click()
+                    copied(payload)
                 trigger.click()
-                for action in ('selection','para','source','translation','context'):
-                    expect(page.locator(f'#copy-menu [data-copy={action}]')).to_be_visible()
-                page.locator('#copy-menu [data-copy=source]').click()
-                expect(page.locator('#toast')).to_contain_text('已复制')
-                assert page.evaluate('navigator.clipboard.readText()')=='ORIGINAL_FIRST: the original text is preserved.'
+                colored=page.locator('#copy-menu .copy-mode-name:visible')
+                expect(colored).to_have_text(['译文','参照','对照'])
+                colors=colored.evaluate_all('''items=>items.map(el=>[getComputedStyle(el).color,
+                    getComputedStyle(el.parentElement).color,getComputedStyle(el.parentElement,'::before').content])''')
+                assert len(set(row[0] for row in colors))==3
+                assert len(set(row[1] for row in colors))==1
+                assert all(row[0]!=row[1] and row[2]=='none' for row in colors),colors
+                trigger.click()
+                assert page.evaluate("localStorage.getItem('obl.copyMode')")=='parallel'
                 # Keep exact selection, open by context shortcut, then track another selection without requests.
                 (page.locator('#blk-ask-ai') if width>900 else page.locator('#selection-ask-ai')).click()
                 expect(page.locator('#aiDrawer')).to_be_visible()

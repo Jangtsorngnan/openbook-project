@@ -559,17 +559,31 @@ body[data-view=parallel] #blk-quick,body[data-view=pure] #blk-quick,body[data-vi
 
 /* 复制菜单只由页边按钮打开，保留浏览器的原生右键。 */
 .copy-open{display:inline-flex;align-items:center;justify-content:center;gap:2px;color:var(--muted);border:0;background:transparent;font:11px/1.3 var(--ui);padding:4px 2px;cursor:pointer}
-#blk-copy .copy-open{font-size:10px;gap:1px;padding:3px 0;letter-spacing:0;justify-content:center}
-.copy-open[aria-expanded=true],.copy-open:hover{color:var(--green);background:#e8eee8}
-.copy-open:not(#selection-tools)[aria-expanded=true] svg{transform:rotate(180deg)}
+.copy-split{display:inline-flex;align-items:stretch;gap:0;color:var(--muted)}
+.copy-split button{font:11px/1.3 var(--ui);color:inherit}
+.copy-default{padding:4px 2px 4px 3px}
+.copy-split .copy-open{min-width:15px;padding:4px 2px}
+.copy-open[aria-expanded=true],.copy-open:hover,.copy-split .copy-default:hover{color:var(--green);background:var(--accent-soft)}
+.copy-open[data-has-selection]{color:var(--green);background:var(--accent-soft)}
+.copy-open[aria-expanded=true] svg{transform:rotate(180deg)}
 #blk-copy .blk-copy-btn:not(:disabled):hover,.reference-copy .ref-copy-btn:not(:disabled):hover{color:var(--cur);background:#e5eee6}
 .reference-copy .ref-copy-btn:disabled,.blk-copy-btn:disabled{opacity:.45;cursor:default}
 #copy-menu{position:fixed;z-index:125;padding:5px;width:174px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);overflow:auto;border-radius:12px;border:1px solid var(--line);background:var(--paper);box-shadow:0 8px 30px #20352b1c,0 2px 4px #20352b07}
-#copy-menu button{display:block;width:100%;border:0;text-align:left;font:13px/1.55 var(--ui);padding:8px 12px;color:var(--ink);border-radius:7px;white-space:nowrap;background:none}
-#copy-menu hr{height:1px;background:var(--line);border:0;margin:4px 9px}
-#copy-menu button:hover,#copy-menu button:focus-visible{background:var(--accent-soft);color:var(--cur)}
-#copy-menu button[data-copy=agent]{color:var(--cur)}
-#selection-tools{display:none;color:var(--green);width:32px;height:32px;padding:0}
+#copy-menu button{display:flex;align-items:center;width:100%;border:0;text-align:left;font:13px/1.55 var(--ui);padding:8px 12px;color:var(--ink);border-radius:7px;white-space:nowrap;background:none}
+#copy-menu .copy-mode-name{
+  color:var(--tone);
+  font-weight:600;
+  line-height:1.35;
+  padding:0 4px;
+  margin-inline-end:5px;
+  border:1px solid color-mix(in srgb,var(--tone) 60%,var(--paper));
+  border-radius:4px;
+  background:color-mix(in srgb,var(--tone) 9%,var(--paper));
+}
+#copy-menu button:is(:hover,:focus-visible,[aria-checked=true]){background:var(--accent-soft)}
+#copy-menu [aria-checked=true]::after{content:'';width:4px;height:8px;margin-inline-start:auto;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+#selection-tools{display:none;color:var(--green);height:32px}
+#selection-tools .copy-default{display:grid;place-items:center;width:27px;padding:0}
 body[data-view=pure] #selection-tools{display:inline-flex}
 @media(max-width:780px){
   #selection-tools{display:inline-flex}
@@ -658,7 +672,6 @@ html.eink-mode.eink-paginated body:not([data-view=desk]) #reader-wrap{
 #referencePane{display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden}
 #auxSplit{height:8px;flex:0 0 8px;cursor:row-resize;touch-action:none;background:var(--line);display:grid;place-items:center}
 #auxSplit::after{content:"";width:32px;height:2px;background:var(--muted);border-radius:2px;opacity:.7}
-#auxMobileHead,#auxToggle{display:none}
 #refClose{padding:2px 5px;line-height:1.25;color:var(--muted);order:5}
 #panel .ws-head{padding:9px 10px;min-height:40px;gap:5px;flex-wrap:wrap}
 #panel #ws-mode{overflow:auto;scrollbar-width:none;flex:1}
@@ -688,7 +701,8 @@ body.extra-ref-left:not(.drawer) #toc{display:none}
 #advancedPreferences>summary{padding:12px 0;color:var(--green);cursor:pointer;font-weight:600}
 #advancedPreferences .setting{min-height:36px}
 #aiApiSettingsShortcut{color:var(--green);padding-left:0}
-#tb-center #aiToggleReader,#tb-center #auxToggle,#tb-center #refReopen{color:var(--green);padding:5px 7px}
+#tb-center #aiToggleReader,#tb-center #refReopen{color:var(--green);padding:5px 7px}
+#aiToggleReader[aria-expanded=true]{background:var(--accent-soft)}
 @media(min-width:901px){
   #panel{position:relative;box-shadow:none}
 }
@@ -703,11 +717,8 @@ body.extra-ref-left:not(.drawer) #toc{display:none}
   #referencePane{order:1}
   #aiDrawer{order:2}
   #refSetting{display:none!important}
-  #auxToggle:not([hidden]){display:inline-flex;align-items:center;justify-content:center}
-  #aiToggleReader{display:none!important}
   html.eink-mode.eink-paginated body.aux-open:not([data-view=desk]) #shell{height:calc(var(--tools-viewport-height,100dvh) - var(--top-h) - 44px)}
 }
-@media(max-width:370px){#tb-center #auxToggle{padding:4px}}
 /* Anchor shelf tools to the search bar, outside the grid layout. */
 .shelf-search{position:relative;display:flex;align-items:center;width:min(100%,24rem);min-width:0;border-bottom:1px solid #bcc5bc}
 .shelf-search:focus-within{border-color:var(--green)}

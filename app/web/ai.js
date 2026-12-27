@@ -337,6 +337,8 @@
 
   const enableControl = $('#aiEnabled');
   const themeControl = $('#darkThemeEnabled');
+  const preferences = $('#preferences');
+  let openAfterPreferences = false;
   function syncPreferences() {
     document.documentElement.classList.toggle('ai-enabled', enabled);
     document.documentElement.classList.toggle('dark-theme', darkTheme);
@@ -347,7 +349,20 @@
     if(!enabled) { config.api_key=""; config.search_api_key=""; config.extra_body_text=""; closeDrawer(); populateSettingsForm(); syncConfigIndicators(); }
     window.Reader?.syncAuxPanels();
   }
-  if(enableControl) enableControl.addEventListener('change', () => { enabled = enableControl.checked; setPreference(ENABLE_KEY, enabled); syncPreferences(); });
+  enableControl?.addEventListener('change', () => {
+    enabled = enableControl.checked;
+    openAfterPreferences = enabled && !!preferences?.open;
+    setPreference(ENABLE_KEY, enabled);
+    syncPreferences();
+  });
+  preferences?.addEventListener('close', () => {
+    const shouldOpen = openAfterPreferences && !drawerOpen;
+    openAfterPreferences = false;
+    if (shouldOpen && enabled && document.body.classList.contains('reading')) {
+      openDrawer('chat');
+      readerBtn?.focus({ preventScroll:true });
+    }
+  });
   if(themeControl) themeControl.addEventListener('change', () => { darkTheme = themeControl.checked; setPreference(DARK_KEY, darkTheme); syncPreferences(); });
   function syncToggleButtons() {
     for (const btn of [shelfBtn, readerBtn].filter(Boolean)) {
@@ -355,7 +370,7 @@
       btn.classList.toggle('active', drawerOpen);
     }
     document.body.classList.toggle('ai-open', drawerOpen);
-    window.Reader?.syncAuxPanels(drawerOpen);
+    window.Reader?.syncAuxPanels();
   }
 
   function openDrawer(tab) {
@@ -455,7 +470,7 @@
     const ctx=captureSelection();
     const payload=contextPayload(ctx);
     const fields=[];
-    if(payload?.selection)fields.push('选文');
+    if(payload?.selection)fields.push('选段');
     if(payload?.blocks.some(b=>b.paragraph))fields.push('所在整段');
     if(payload?.blocks.some(b=>b.reference))fields.push('对应参照段');
     const excerpt=payload?.selection||'';
@@ -683,7 +698,7 @@
     if(context&&(context.blocks.length>16||
       [context.selection,...context.blocks.flatMap(b=>[b.paragraph,b.reference])]
         .reduce((n,t)=>n+(t?Array.from(t).length:0),0)>16000)){
-      notify('附带的阅读上下文过长，请缩短选文或取消部分上下文设置。');
+      notify('附带的阅读上下文过长，请缩短选段或取消部分上下文设置。');
       return;
     }
     if (!window.confirm('确认将问题、聊天历史和当前附带的阅读上下文发给你配置的外部 AI/API？AI 还可能按需查阅书库原文、译文、附件及已配置的搜索服务。')) return;
@@ -1047,8 +1062,11 @@
   // ---------- Event Wiring ----------
 
   if (readerBtn) readerBtn.addEventListener('click', () => drawerOpen?closeDrawer():openDrawer('chat'));
-  $('#aiApiSettingsShortcut').addEventListener('click',()=>{$('#preferences').close();openDrawer('settings')});
-  $('#aiClose').addEventListener('click', closeDrawer);
+  $('#aiApiSettingsShortcut').addEventListener('click',()=>{preferences.close();openDrawer('settings')});
+  $('#aiClose').addEventListener('click', () => {
+    closeDrawer();
+    readerBtn?.focus({ preventScroll:true });
+  });
   $('#aiJumpSettings').addEventListener('click', () => switchTab('settings'));
 
   for (const tabBtn of drawer.querySelectorAll('.ai-tab')) {
@@ -1224,7 +1242,9 @@
 
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && drawerOpen && !document.querySelector('dialog[open]')) {
+      const returnFocus=drawer.contains(document.activeElement);
       closeDrawer();
+      if(returnFocus)readerBtn?.focus({preventScroll:true});
     }
   });
 

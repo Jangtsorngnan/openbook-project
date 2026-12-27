@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=26"><link rel="stylesheet" href="/web/reader.css?v=30"><link rel="stylesheet" href="/web/ai.css?v=6"><script defer src="/web/reader.js?v=43"></script>
-<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=55"></script><script defer src="/web/library-sources.js?v=23"></script><script defer src="/web/ai.js?v=7"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=26"><link rel="stylesheet" href="/web/reader.css?v=37"><link rel="stylesheet" href="/web/ai.css?v=6"><script defer src="/web/reader.js?v=51"></script>
+<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=55"></script><script defer src="/web/library-sources.js?v=23"></script><script defer src="/web/ai.js?v=9"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
@@ -78,11 +78,14 @@
       <button type="button" id="mode-en" class="c-src" title="正文显示参照">参照</button>
       <button type="button" id="mode-zh" class="c-cur on" title="正文显示译文">译文</button>
     </div>
-    <button type="button" id="selection-tools" class="copy-open" aria-controls="copy-menu" aria-expanded="false" aria-label="复制方式" title="复制方式" hidden>
-      <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a1 1 0 0 1 1 1v1"/></svg>
-    </button>
-    <button type="button" id="selection-ask-ai" class="tb-ai-ask" title="针对选文向 AI 伴读提问" hidden>问 AI</button>
-    <button type="button" id="size" title="阅读设置" aria-label="阅读设置" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.05 4.89L10.01 4.56L9.92 2.22L14.08 2.22L13.99 4.56L14.95 4.89L14.95 4.89L15.85 5.33L17.45 3.61L20.39 6.55L18.67 8.15L19.11 9.05L19.11 9.05L19.44 10.01L21.78 9.92L21.78 14.08L19.44 13.99L19.11 14.95L19.11 14.95L18.67 15.85L20.39 17.45L17.45 20.39L15.85 18.67L14.95 19.11L14.95 19.11L13.99 19.44L14.08 21.78L9.92 21.78L10.01 19.44L9.05 19.11L9.05 19.11L8.15 18.67L6.55 20.39L3.61 17.45L5.33 15.85L4.89 14.95L4.89 14.95L4.56 13.99L2.22 14.08L2.22 9.92L4.56 10.01L4.89 9.05L4.89 9.05L5.33 8.15L3.61 6.55L6.55 3.61L8.15 5.33L9.05 4.89Z"/><circle cx="12" cy="12" r="3.1"/></svg></button><button type="button" id="aiToggleReader" hidden aria-controls="aiDrawer" aria-expanded="false" title="AI 伴读">AI</button><button type="button" id="auxToggle" hidden aria-controls="panel" aria-expanded="false" title="参照区与 AI" aria-label="阅读工具"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></svg></button>
+    <div id="selection-tools" class="copy-split" hidden>
+      <button type="button" class="copy-default" aria-label="复制选区" title="复制选区">
+        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a1 1 0 0 1 1 1v1"/></svg>
+      </button>
+      <button type="button" class="copy-open" aria-label="选择复制模式" title="选择复制模式" aria-haspopup="menu" aria-expanded="false" aria-controls="copy-menu"><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
+    <button type="button" id="selection-ask-ai" class="tb-ai-ask" title="针对选段向 AI 伴读提问" hidden>问 AI</button>
+    <button type="button" id="size" title="阅读设置" aria-label="阅读设置" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.05 4.89L10.01 4.56L9.92 2.22L14.08 2.22L13.99 4.56L14.95 4.89L14.95 4.89L15.85 5.33L17.45 3.61L20.39 6.55L18.67 8.15L19.11 9.05L19.11 9.05L19.44 10.01L21.78 9.92L21.78 14.08L19.44 13.99L19.11 14.95L19.11 14.95L18.67 15.85L20.39 17.45L17.45 20.39L15.85 18.67L14.95 19.11L14.95 19.11L13.99 19.44L14.08 21.78L9.92 21.78L10.01 19.44L9.05 19.11L9.05 19.11L8.15 18.67L6.55 20.39L3.61 17.45L5.33 15.85L4.89 14.95L4.89 14.95L4.56 13.99L2.22 14.08L2.22 9.92L4.56 10.01L4.89 9.05L4.89 9.05L5.33 8.15L3.61 6.55L6.55 3.61L8.15 5.33L9.05 4.89Z"/><circle cx="12" cy="12" r="3.1"/></svg></button><button type="button" id="aiToggleReader" hidden aria-controls="aiDrawer" aria-expanded="false" title="AI 伴读">AI</button>
     <button id="lock" aria-label="锁定编辑"><svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-linecap="round" stroke-width="1.7"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path id="shackle" d="M8 10V6a4 4 0 0 1 8 0M12 14v3"/></svg></button>
     <button type="button" id="refReopen" aria-controls="referencePane" title="打开参照区" hidden>参照区</button>
     <button type="button" id="branch-chip" class="branch-chip" title="选择译文和参照版本" aria-haspopup="dialog">版本</button>
@@ -116,8 +119,11 @@
       <div id="content"></div>
       <nav id="chapter-nav" class="chapter-nav" aria-label="章节切换"></nav>
       <div id="blk-copy" hidden>
-        <button type="button" class="blk-copy-title copy-open" aria-label="更多复制方式" title="更多复制方式" aria-expanded="false" aria-controls="copy-menu">复制<svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-        <button type="button" id="blk-ask-ai" hidden class="blk-ai-btn" title="将当前段落或选文发给 AI 伴读" aria-label="问 AI">问AI</button>
+        <div class="copy-split">
+          <button type="button" class="copy-default" aria-label="复制此段" title="复制此段">复制</button>
+          <button type="button" class="copy-open" aria-label="选择复制模式" title="选择复制模式" aria-haspopup="menu" aria-expanded="false" aria-controls="copy-menu"><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        </div>
+        <button type="button" id="blk-ask-ai" hidden class="blk-ai-btn" title="将当前段落或选段发给 AI 伴读" aria-label="问 AI">问AI</button>
       </div>
       <div id="blk-quick" hidden></div>
     </div>
@@ -239,7 +245,7 @@
   <!-- Tab 3: BYOK API Settings -->
   <section id="aiTabSettings" class="ai-panel" role="tabpanel" hidden>
     <form id="aiSettingsForm" class="ai-settings-form">
-      <p class="ai-privacy-note">服务端需先启用 AI。API Key 仅保留在当前页面内存中，刷新即清除。问答、选文、检索书籍及附件内容可能发送给你配置的外部模型或搜索服务；附件亦会上传至本部署服务解析。</p>
+      <p class="ai-privacy-note">服务端需先启用 AI。API Key 仅保留在当前页面内存中，刷新即清除。问答、选段、检索书籍及附件内容可能发送给你配置的外部模型或搜索服务；附件亦会上传至本部署服务解析。</p>
       <fieldset class="ai-context-settings">
         <legend>自动附带的阅读上下文</legend>
         <label><input id="aiContextSelection" type="checkbox" checked> 选中文字</label>
@@ -326,7 +332,10 @@
       <select id="refLanguage" aria-label="参照语言与版本" hidden></select>
       <button type="button" id="extraRefAdd" title="增加一栏语言对照" aria-label="增加一栏语言对照" aria-expanded="false" aria-controls="extraReference" hidden>＋</button>
       <span id="ws-focus-label"></span>
-      <div class="reference-copy"><button type="button" class="ref-copy-title copy-open" aria-label="更多复制方式" title="更多复制方式" aria-expanded="false" aria-controls="copy-menu">复制<svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+      <div class="reference-copy copy-split">
+        <button type="button" class="copy-default" aria-label="复制此段" title="复制此段">复制</button>
+        <button type="button" class="copy-open" aria-label="选择复制模式" title="选择复制模式" aria-haspopup="menu" aria-expanded="false" aria-controls="copy-menu"><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
     </div>
     <div id="ws-list" class="ws-list"></div>
     </section>
@@ -350,15 +359,13 @@
   <button type="button" id="einkNext">下一页 →</button>
 </div>
 
-<div id="copy-menu" role="group" aria-label="复制方式" hidden>
-  <button type="button" data-copy="selection">复制选文</button>
-  <button type="button" data-copy="other">选文＋参照</button>
-  <button type="button" data-copy="context" title="附上书名、段号、参照和译文">选文＋对照整段</button>
-  <button type="button" data-copy="para">复制对照整段</button>
-  <hr>
-  <button type="button" data-copy="source">只复制原文</button>
-  <button type="button" data-copy="translation">只复制译文</button>
-  <button type="button" data-copy="base">只复制底本</button>
+<div id="copy-menu" role="menu" aria-label="复制模式" hidden>
+  <button type="button" data-copy="paragraph" data-mode="plain" role="menuitemradio" aria-checked="false">复制此段</button>
+  <button type="button" data-copy="para" data-mode="parallel" role="menuitemradio" aria-checked="false">带上参照</button>
+  <button type="button" data-copy="selection" data-mode="plain" role="menuitemradio" aria-checked="false">复制选区</button>
+  <button type="button" data-copy="selection-paragraph" data-mode="paragraph" role="menuitemradio" aria-checked="false"><span class="copy-mode-name c-cur">译文</span>整段</button>
+  <button type="button" data-copy="selection-reference" data-mode="reference" role="menuitemradio" aria-checked="false"><span class="copy-mode-name c-src">参照</span>整段</button>
+  <button type="button" data-copy="context" data-mode="parallel" role="menuitemradio" aria-checked="false"><span class="copy-mode-name c-ver">对照</span>整段</button>
 </div>
 
 <dialog id="settings-dialog" aria-labelledby="settings-title">

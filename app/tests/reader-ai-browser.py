@@ -17,7 +17,8 @@ def exercise(binary, automation, root):
             for width in (1440,390,320):
                 context=browser.new_context(viewport={'width':width,'height':800},color_scheme='dark',service_workers='block')
                 page=context.new_page()
-                page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
+                page.route('**/api/public-sources',lambda r:r.fulfill(json=[],headers={'X-OpenBook-Registry':'configured'}))
+                page.route('**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
                 external=[]
                 errors=[]
                 page.on('request',lambda req:external.append(req.url) if '/api/ai/' in req.url else None)
@@ -42,7 +43,6 @@ def exercise(binary, automation, root):
                 expect(page.locator('#panel')).to_be_hidden()
                 expect(page.locator('#aiDrawer')).to_be_hidden()
                 expect(page.locator('#aiToggleReader')).to_be_hidden()
-                expect(page.locator('#auxToggle')).to_be_hidden()
                 page.locator('#size').click()
                 expect(page.locator('#advancedPreferences summary')).to_be_visible()
                 expect(page.locator('#aiEnabled')).to_be_hidden()
@@ -68,6 +68,13 @@ def exercise(binary, automation, root):
                 wrap=page.locator('#reader-wrap')
                 drawer=page.locator('#aiDrawer')
                 reference=page.locator('#referencePane')
+                toggle=page.locator('#aiToggleReader')
+                expect(drawer).to_be_visible()
+                expect(toggle).to_have_attribute('aria-expanded','true')
+                expect(page.locator('#aiPrompt')).to_be_visible()
+                assert not external,external
+                toggle.click()
+                expect(drawer).to_be_hidden()
                 def scroll():return wrap.evaluate('e=>e.scrollTop')
                 def assert_mobile_split():
                     expect(drawer).to_be_visible()
@@ -80,7 +87,7 @@ def exercise(binary, automation, root):
                     expect(page.locator('#panel')).to_be_hidden()
                     wrap.evaluate('e=>e.scrollTop=580')
                     before_scroll=scroll()
-                    page.locator('#auxToggle').click()
+                    toggle.click()
                     assert_mobile_split()
                     expect(reference).to_be_hidden()
                     assert abs(scroll()-before_scroll)<=1,(scroll(),before_scroll)
@@ -294,7 +301,6 @@ def exercise(binary, automation, root):
                     page.locator('#size').click();open_advanced(page);page.locator('#aiEnabled').uncheck()
                     page.locator('#preferences [aria-label=关闭]').click()
                     expect(page.locator('#panel')).to_be_hidden()
-                    expect(page.locator('#auxToggle')).to_be_hidden()
                 expect(drawer).to_be_hidden()
                 expect(page.locator('#aiToggleReader')).to_be_hidden()
                 assert len(external)==(10 if width!=320 else 0),external
