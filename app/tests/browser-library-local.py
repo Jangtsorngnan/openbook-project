@@ -17,6 +17,19 @@ def archive(bad=False):
         z.writestr(root+'manifest.json',json.dumps(manifest,ensure_ascii=False))
     return base64.b64encode(buffer.getvalue()).decode()
 
+def order_archive(chapters):
+    ordered_files={
+        '数据/原文/C010.json':b'[{"id":"p10","kind":"paragraph","text":"second"}]',
+        '数据/原文/C020.json':b'[{"id":"p20","kind":"paragraph","text":"first"}]',
+    }
+    ordered_manifest={'schema':1,'id':'ordered-book','bytes':sum(map(len,ordered_files.values())),
+        'edition':'V1','chapters':chapters,'files':[{'path':p,'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest()} for p,b in ordered_files.items()]}
+    buffer=io.BytesIO()
+    with zipfile.ZipFile(buffer,'w',zipfile.ZIP_DEFLATED) as z:
+        for p,b in ordered_files.items():z.writestr(root+p,b)
+        z.writestr(root+'manifest.json',json.dumps(ordered_manifest,ensure_ascii=False))
+    return base64.b64encode(buffer.getvalue()).decode()
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*a,**k):super().__init__(*a,directory=web,**k)
     def log_message(self,*a):pass
@@ -184,6 +197,34 @@ with sync_playwright() as pw:
         if(oldRequest)Object.defineProperty(proto,'requestPermission',{configurable:true,value:oldRequest});else delete proto.requestPermission;
       }
     }''',{'good':archive(),'bad':archive(True)})
+    # A valid ZIP's non-filename chapter order survives disk-only import and
+    # reopening the linked folder, without reading unrelated chapter files in the index.
+    page.evaluate('''async ({good,bad})=>{
+      const {openBrowserLibrary}=await import('/browser-library.js');
+      const {openPublicShelf}=await import('/public-source-reader.js');
+      const proto=FileSystemHandle.prototype,old=proto.queryPermission;
+      Object.defineProperty(proto,'queryPermission',{configurable:true,value:async()=> 'granted'});
+      try{
+        const root=await navigator.storage.getDirectory();
+        const folder=await root.getDirectoryHandle('order-regression',{create:true});
+        let lib=await openBrowserLibrary({database:'openbook-order-regression'});
+        const zip=s=>new File([Uint8Array.from(atob(s),c=>c.charCodeAt(0))],'order.zip');
+        await lib.setDirectory(folder);
+        let rejected=false;try{await lib.importFiles([zip(bad)])}catch(e){rejected=e.message.includes('章节清单')}
+        if(!rejected||(await lib.books()).length!==0)throw Error('duplicate chapter manifest admitted');
+        const [id]=await lib.importFiles([zip(good)]);
+        lib.close();
+        lib=await openBrowserLibrary({database:'openbook-order-regression'});
+        const book=await lib.loadBook(id);
+        if(book.m.chapters.join(',')!=='C020,C010'||book.summary.start!=='C020')throw Error('linked directory lost manifest order');
+        const reader=await openPublicShelf(lib,{onlyLocal:true}),meta=await reader.request('book/'+id);
+        if(meta.toc.map(c=>c.id).join(',')!=='C020,C010'||meta.start!=='C020')throw Error('reader order changed');
+        if((await reader.request('book/'+id+'/chapter/C020'))[0].text!=='first')throw Error('chapter identity changed');
+        lib.close();
+      }finally{
+        if(old)Object.defineProperty(proto,'queryPermission',{configurable:true,value:old});else delete proto.queryPermission;
+      }
+    }''',{'good':order_archive(['C020','C010']),'bad':order_archive(['C020','C020'])})
     assert all(method=='GET' and address.startswith(url) for method,address in requests),requests
     browser.close()
 server.shutdown();print('PASS ZIP integrity, cached copies, subscriptions, linked filesystem reads, disk-only import, no overwrite and revocation')

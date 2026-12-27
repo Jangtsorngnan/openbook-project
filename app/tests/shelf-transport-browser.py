@@ -245,7 +245,7 @@ def check_favorite_download(browser):
         card.get_by_role("button",name=SHARED+" · 获取",exact=True).click()
         expect(page.locator("#notice")).to_contain_text("已保存")
         expect(card).not_to_contain_text("仅收藏")
-        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001")
+        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001/~private")
         assert page.evaluate("""async()=>{
             const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('favorite-private');
             let count=0;for await(const item of dir.values()){
@@ -265,10 +265,10 @@ def check_favorite_download(browser):
         expect(page.locator("#content")).to_contain_text("中译 A/shared/r1")
         page.locator("#btn-library").click()
         expect(private).to_have_attribute("aria-pressed","true")
-        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001")
+        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001/~private")
         page.reload()
         expect(private).to_have_attribute("aria-pressed","true")
-        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001")
+        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001/~private")
     finally:
         context.close();server.shutdown();server.server_close()
     print("PASS private remote-only favorite, explicit acquisition, canonical chapter resume, and shelf preference")

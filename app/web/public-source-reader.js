@@ -220,8 +220,12 @@ async function verifiedRegistryRows(rows,{root=false,strictRootRows=false}={}){
   }
   return out;
 }
-async function gitRegistry(){
-  const data=json(await read(officialRegistryUrl,registryLimit,undefined,{timeout:6000}));
+function probeTimeout(deadline,limit){
+  if(deadline===undefined)return limit;
+  const remaining=deadline-Date.now();valid(remaining>0,'公共书库回退已超时，请重试');return Math.min(limit,remaining);
+}
+async function gitRegistry(deadline){
+  const data=json(await read(officialRegistryUrl,registryLimit,undefined,{timeout:probeTimeout(deadline,6000)}));
   valid(plain(data)&&data.schema===1&&boundedText(data.revision,120,true)&&safePart(data.revision),'登记根索引版本无效');
   return verifiedRegistryRows(data.sources,{root:true});
 }
@@ -237,11 +241,11 @@ async function cachedRegistry(){
     return {entries:await verifiedRegistryRows(value.entries),at:value.at};
   }catch{return null}
 }
-async function sourceRegistry(local){
+async function sourceRegistry(local,deadline){
   const [fallback,mirror]=await officialSources();let results=null,serverCache=null;
   try{
     let origin='',cacheTime='';
-    const rows=json(await read('/api/public-sources',registryLimit,undefined,{timeout:10000,headers:h=>{
+    const rows=json(await read('/api/public-sources',registryLimit,undefined,{timeout:probeTimeout(deadline,10000),headers:h=>{
       origin=h.get('X-OpenBook-Registry')||'';cacheTime=h.get('X-OpenBook-Registry-Time')||'';
     }}));
     let entries;
@@ -270,7 +274,7 @@ async function sourceRegistry(local){
     // Unknown headers and empty/unparseable legacy responses are not authority.
   }catch{/* The site may be absent, malformed or unreachable. */}
   if(results===null){
-    try{results=await gitRegistry();keepRegistry(results)}
+    try{results=await gitRegistry(deadline);keepRegistry(results)}
     catch{
       const saved=await cachedRegistry();
       const cache=serverCache&&(!saved||(serverCache.at!==null&&serverCache.at>=saved.at))?serverCache:saved;
@@ -288,7 +292,17 @@ async function sourceRegistry(local){
   // Only live entries approved in the public registry can be automatic backups.
   // A private subscription is never promoted, even if its data claims official.
   results=results.map(s=>({...s,autoFallback:s.kind==='official'&&!s.stale}));
-  if(local)for(const s of await local.subscriptions()){
+  // A browser storage stall must not consume a live LAN source's probe budget.
+  let subscriptions=[];
+  if(local){
+    if(deadline===undefined)subscriptions=await local.subscriptions();
+    else try{
+      let timer;
+      try{subscriptions=await Promise.race([local.subscriptions(),new Promise(resolve=>{timer=setTimeout(()=>resolve([]),probeTimeout(deadline,1000))})]);}
+      finally{clearTimeout(timer)}
+    }catch{}
+  }
+  for(const s of subscriptions){
     if(!validSource(s)||s.id!==await sha(enc.encode(s.url)))continue;
     const index=results.findIndex(x=>x.id===s.id);
     if(index<0)results.push({...s,autoFallback:false});
@@ -358,7 +372,7 @@ async function saveFromSource(local,source,book,id,summary,destination){
     bytes.set(path,data);
   }
   return local.saveBook({id,summary:{...summary,start:m.chapters[0],edition:m.edition,editions:[],
-    library_source:source.name,source_revision:book.locator.sha256},files:bytes,destination});
+    library_source:source.name,source_revision:book.locator.sha256},files:bytes,destination,chapters:m.chapters});
 }
 
 export async function saveCatalogBookToFolder(local,source,book){
@@ -376,9 +390,11 @@ export async function saveCatalogBookToFolder(local,source,book){
   valid(id===book.id,'书籍标识与来源不匹配');
   return saveFromSource(local,transport,entry,id,book,destination);
 }
-export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chosen=new URLSearchParams(location.search).get('source'),onSourceChange}={}){
-  const sources=onlyLocal?[]:await sourceRegistry(local);
-  const select=document.querySelector('#publicSourcePicker');
+export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chosen=new URLSearchParams(location.search).get('source'),onSourceChange,probeDeadline,deferPicker=false}={}){
+  const builtins=deferPicker?await officialSources():[];
+  const sources=onlyLocal?[]:builtins.some(s=>s.id===chosen)?builtins:await sourceRegistry(local,probeDeadline);
+  // Probing a saved source in the background cannot touch the live source UI.
+  const select=deferPicker?document.createElement('select'):document.querySelector('#publicSourcePicker');
   if(!onlyLocal)select.replaceChildren();let source;
   const groups=new Map(), fallback=await defaultSource();
   const labels={official:'官方',community:'社区',custom:'自定义'};
@@ -416,14 +432,15 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chos
     const candidates=liveOnly&&!chosen?[source,...sources.filter(s=>s.id!==source.id&&s.autoFallback===true)]:[source];
     // Catalog probes share a finite budget after registry resolution. A slow
     // proxy, GitHub and an approved backup each get at most eight seconds.
-    const deadline=liveOnly?Date.now()+24000:undefined;
+    const deadline=liveOnly?(probeDeadline??Date.now()+24000):undefined;
+    let verified=false;
     for(const candidate of candidates){
       if(liveOnly&&candidate.stale)continue;
       if(deadline!==undefined&&Date.now()>=deadline)break;
-      try{books=await catalog(candidate,{liveOnly,deadline});source=candidate;error=null;break;}
+      try{books=await catalog(candidate,{liveOnly,deadline});source=candidate;error=null;verified=true;break;}
       catch(e){error=e;}
     }
-    if(liveOnly&&source.stale&&!error)error=Error('公共目录暂不可用');
+    if(liveOnly&&!verified&&!error)error=Error('公共目录暂不可用');
     select.value=source.id;
     select.title=(typeof source.description==='string'?source.description.slice(0,160):'')+(source.stale?' · 登记缓存 '+(source.cacheAt===null?'时间未知':new Date(source.cacheAt).toLocaleDateString()):'');
   }
@@ -435,10 +452,12 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chos
     const s={id,legacyId,title:b.title,author:typeof b.author==='string'?b.author:'',color:i%4,local:false,public:true,cover:!!previewType(b.cover),start:'first',edition:safePart(b.edition)?b.edition:'V1',editions:Object.keys(langs),source_language:languageTag(b.source_language),translation_languages:languageList(b.translation_languages),edition_languages:langs,public_tags:Array.isArray(b.tags)?b.tags.filter(v=>typeof v==='string'):[],public_source:source.name};
     details.set(id,{b,s});return s;
   }));
-  await migrateIdentities(aliases);
+  let activated=false;
+  const activate=()=>{if(!activated){activated=true;return migrateIdentities(aliases)}return Promise.resolve()};
+  if(!deferPicker)await activate();
   let active;
-  return {error,source,async preview(id){
-    const stored=local&&await local.loadBook(id).catch(()=>null);
+  return {error,source,sources,publicBooks:summaries,activate,async preview(id){
+    const stored=onlyLocal&&local&&await local.loadBook(id).catch(()=>null);
     if(stored){
       const path=stored.summary.coverPath||stored.summary.cover_path||stored.m.files?.find(f=>previewType(f.path))?.path,type=previewType(path);
       valid(type);return new Blob([await local.readBytes(id,path)],{type});
@@ -457,7 +476,7 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chos
   },async request(path){
     if(path==='books')return {books:[...(local?await local.books():[]),...summaries],admin:false,direct_view:true,library_downloads:false};
     const u=new URL(path,'https://openbook.invalid/'),[,kind,key,section,c]=u.pathname.split('/'),id=aliases.get(key)||key;
-    const stored=local&&await local.loadBook(id).catch(()=>null);
+    const stored=onlyLocal&&local&&await local.loadBook(id).catch(()=>null);
     valid(kind==='book'&&(stored||details.has(id))&&(!section||section==='chapter'),'只读模式不支持此操作');
     let slot=active;
     if(!slot||slot.id!==id||slot.revision!==stored?.revision){

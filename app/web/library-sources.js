@@ -30,7 +30,7 @@
     if(dialog.open)dialog.close();
     selectShelf('local');
     $('#search').value='';resetShelfFilters();
-    location.hash=url(id,pref('obl.chapter.'+id)||book.start);
+    location.hash=url(id,pref('obl.chapter.'+id)||book.start,'private');
   }
 
   function drawCopies() {

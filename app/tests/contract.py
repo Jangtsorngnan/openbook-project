@@ -256,11 +256,19 @@ def unused_port(host="127.0.0.1"):
 
 @contextmanager
 def server(root, data, binary, direct=None, site_only_flag=True, workspace=None,
-           host="127.0.0.1", shared=None, shared_env=False, ai=False):
+           host="127.0.0.1", shared=None, shared_env=False, ai=False, wan_proxy_offline=False):
     port = unused_port(host)
     env = {k: v for k,v in os.environ.items() if not k.startswith("OBL_")}
     env["OBL_DATA"] = str(data)
     env["OBL_WEB_DIR"] = str(ROOT / "app/web")
+    if wan_proxy_offline:
+        # Emulate unavailable outbound HTTP(S) transport, not a disabled
+        # network interface: direct RFC1918 requests to this process must
+        # keep working while its configured upstream proxy is unreachable.
+        dead_proxy = "http://127.0.0.1:" + str(unused_port())
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            env[name] = dead_proxy
+        env["NO_PROXY"] = env["no_proxy"] = ""
     if ai:
         env["OBL_ENABLE_AI"] = "1"
     if direct:
@@ -515,6 +523,206 @@ def check_shared_startup(root, binary, books):
         print("  PASS shared startup rejection:", label)
 
 
+def browser_shared_resilience(runtime, chromium, origin, github_id, expect):
+    """Real LAN HTTP, two viewport sizes; only WAN and OS picker are isolated."""
+    key="b123456789abc"
+    # Start with a genuinely blocked upgrade on the disposable context's IDB
+    # database. Keep the LAN server and all of its real endpoints reachable.
+    browser=runtime.chromium.launch(executable_path=chromium,headless=True,args=["--no-proxy-server"])
+    try:
+        for width in (390,1440):
+            context=browser.new_context(viewport={"width":width,"height":844},service_workers="block")
+            try:
+                holder=context.new_page()
+                holder.goto(origin+"/web/icon.svg",wait_until="domcontentloaded")
+                holder.evaluate("""async()=>{
+                    const req=indexedDB.open('openbook-private-library',1);
+                    window.__contractHeldDB=await new Promise((resolve,reject)=>{
+                        req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+                    });
+                    window.__contractHeldDB.onversionchange=()=>{};
+                    localStorage.setItem('obl.publicSource','auto');
+                    localStorage.setItem('obl.shelf','catalog');
+                }""")
+                page=context.new_page()
+                remote=[];pending=[]
+                def block_wan(route):
+                    address=route.request.url
+                    if not address.startswith(origin+"/") or address.startswith(origin+"/api/public-"):
+                        remote.append(address)
+                        pending.append(route)  # leave genuine browser fetch pending, not fabricated catalog
+                        return
+                    route.continue_()
+                page.route("**/*",block_wan)
+                card=page.locator("#grid").get_by_role("heading",name="双语书",exact=True)
+                def read_lan():
+                    expect(card).to_be_visible(timeout=5000)
+                    card.click(timeout=5000)
+                    expect(page.locator("#content")).to_contain_text("Preface",timeout=5000)
+                def shelf(name,mode):
+                    page.locator('#shelves [data-shelf="'+mode+'"]').click()
+                    expect(page.locator("#shelfName")).to_have_text(name,timeout=5000)
+                page.goto(origin+"/",wait_until="domcontentloaded")
+                assert page.evaluate("!window.isSecureContext")
+                read_lan()
+                assert not remote, ("automatic shared source contacted WAN",remote)
+                page.locator("#btn-library").click()
+                shelf("私人书架","local")
+                expect(page.locator("#sourceAvailability")).to_contain_text("本机私人书库暂不可用",timeout=6500)
+                assert not remote, ("private shelf contacted WAN",remote)
+                # A stored explicit subscription must remain dormant on private startup.
+                page.evaluate("(id)=>{localStorage.setItem('obl.publicSource',id);localStorage.setItem('obl.shelf','local')}",github_id)
+                page.reload(wait_until="domcontentloaded")
+                expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=5000)
+                expect(page.locator("#sourceAvailability")).to_contain_text("本机私人书库暂不可用",timeout=6500)
+                assert not remote,"saved subscription probed on private startup"
+                # Explicit saved Git source: its pending WAN probe must not
+                # block real LAN chapter navigation, even while IDB is blocked.
+                shelf("公共书架","catalog")
+                expect(card).to_be_visible(timeout=5000)
+                expect(page.locator("#sourceAvailability")).to_contain_text("当前显示本站书库",timeout=5000)
+                # Ensure a real request was in flight, and then enter LAN book.
+                deadline=time.monotonic()+5
+                while not remote and time.monotonic()<deadline:
+                    page.wait_for_timeout(50)
+                assert remote, "explicit saved source was never probed"
+                read_lan()
+                assert page.locator("#content").is_visible()
+                page.locator("#btn-library").click()
+                # Release only blocked WAN, leaving actual LAN transport intact.
+                for route in pending:
+                    try:route.abort()
+                    except Exception:pass  # navigation can already cancel a probe
+                pending.clear()
+                expect(card).to_be_visible(timeout=5000)
+                expect(page.locator("#sourceAvailability")).to_contain_text("订阅源暂不可用",timeout=15000)
+                holder.evaluate("window.__contractHeldDB.close()")
+                print(f"  PASS LAN-first catalog/read with blocked IDB and pending/rejected WAN at {width}")
+            finally:
+                context.close()
+    finally:
+        browser.close()
+    # Keep the actual LAN origin. Test-only Chromium secure-context override
+    # permits real IndexedDB + OPFS handles, without a real disk picker.
+    browser=runtime.chromium.launch(executable_path=chromium,headless=True,args=[
+        "--no-proxy-server","--unsafely-treat-insecure-origin-as-secure="+origin])
+    try:
+        for width in (390,1440):
+            context=browser.new_context(viewport={"width":width,"height":844},service_workers="block")
+            try:
+                page=context.new_page()
+                page.add_init_script("""(() => {
+                    const proto=FileSystemHandle.prototype;
+                    Object.defineProperty(proto,'queryPermission',{configurable:true,value:async()=> 'granted'});
+                    Object.defineProperty(proto,'requestPermission',{configurable:true,value:async()=> 'granted'});
+                    window.showDirectoryPicker=async()=> (await navigator.storage.getDirectory())
+                        .getDirectoryHandle('removed-volume-fixture',{create:true});
+                })()""")
+                remote=[];site_reads=[]
+                def isolated(route):
+                    address=route.request.url
+                    if not address.startswith(origin+"/") or address.startswith(origin+"/api/public-"):
+                        remote.append(address);return route.abort()
+                    if address.startswith(origin+"/api/book/"+key) and "/cover" not in address:
+                        site_reads.append(address)
+                    route.continue_()
+                page.route("**/*",isolated)
+                page.goto(origin+"/",wait_until="domcontentloaded")
+                assert page.evaluate("window.isSecureContext && !!crypto.subtle")
+                card=page.locator("#grid").get_by_role("heading",name="双语书",exact=True)
+                expect(card).to_be_visible(timeout=5000)
+                awaitable=page.evaluate("""async id=>{
+                    const {openBrowserLibrary}=await import('/web/browser-library.js?v=8');
+                    const lib=await openBrowserLibrary();
+                    const bytes=x=>new TextEncoder().encode(JSON.stringify(x));
+                    const files=new Map([
+                        ['数据/项目.json',bytes({reader_id:id,title:'双语书',author:'合成私人副本',edition:'V2',source_language:'en',target_language:'zh',start:'C001'})],
+                        ['数据/原文/C001.json',bytes([{id:'intro',kind:'paragraph',text:'PRIVATE_OLD_SOURCE'}])],
+                        ['数据/V2/C001.json',bytes({intro:'PRIVATE_OLD_TRANSLATION'})],
+                        ['数据/原文/C002.json',bytes([{id:'d',kind:'paragraph',text:'PRIVATE_OLD_SOURCE'}])],
+                        ['数据/V2/C002.json',bytes({d:'PRIVATE_OLD_TRANSLATION'})]
+                    ]);
+                    const saved=await lib.saveBook({id,files});
+                    lib.close();
+                    localStorage.setItem('obl.publicSource','auto');
+                    localStorage.setItem('obl.shelf','catalog');
+                    return {id:saved.id,storage:saved.storage||'idb',local:saved.local};
+                }""",key)
+                assert awaitable=={"id":key,"storage":"idb","local":True},awaitable
+                page.reload(wait_until="domcontentloaded")
+                expect(card).to_be_visible(timeout=5000)
+                def shelf(name,mode):
+                    page.locator('#shelves [data-shelf="'+mode+'"]').click()
+                    expect(page.locator("#shelfName")).to_have_text(name,timeout=5000)
+                link=page.locator(f'#grid .card[data-book-id="{key}"] .book-link')
+                def visible_chapter(origin_kind):
+                    page.wait_for_function("(kind)=>location.hash.endsWith('/~'+kind)",arg=origin_kind,timeout=5000)
+                    chapter=page.evaluate("location.hash.split('/')[3]")
+                    assert chapter in ("C001","C002"),chapter
+                    expected=("PRIVATE_OLD_TRANSLATION" if origin_kind=="private" else
+                             "Preface" if chapter=="C001" else "新章名")
+                    expect(page.locator("#content")).to_contain_text(expected,timeout=6500)
+                    if origin_kind=="public":
+                        expect(page.locator("#content")).not_to_contain_text("PRIVATE_OLD_TRANSLATION")
+                    return chapter
+                def cross_chapter(kind):
+                    prior=visible_chapter(kind)
+                    target="C002" if prior=="C001" else "C001"
+                    page.locator("#chapter-nav ."+("next" if prior=="C001" else "prev")).click()
+                    page.wait_for_function("(p)=>location.hash.includes('/'+p[0]+'/~'+p[1])",arg=[target,kind],timeout=5000)
+                    assert visible_chapter(kind)==target
+                def open_public():
+                    shelf("公共书架","catalog")
+                    expect(card).to_have_count(1)
+                    assert link.get_attribute("href").endswith("/~public")
+                    site_reads.clear()
+                    link.click()
+                    visible_chapter("public")
+                    assert any("/chapter/" in u for u in site_reads), "public book did not use real LAN chapter endpoint"
+                def open_private():
+                    shelf("私人书架","local")
+                    expect(card).to_have_count(1,timeout=6500)
+                    assert link.get_attribute("href").endswith("/~private")
+                    site_reads.clear()
+                    link.click()
+                    visible_chapter("private")
+                    assert not site_reads, ("private book wrongly fetched LAN same ID",site_reads)
+                open_public();cross_chapter("public");page.locator("#btn-library").click()
+                open_private();cross_chapter("private")
+                page.reload(wait_until="domcontentloaded")
+                visible_chapter("private")
+                assert not site_reads,"private deep link reloaded public book"
+                page.locator("#btn-library").click()
+                open_public();page.locator("#btn-library").click()
+                shelf("私人书架","local")
+                # Associate actual disposable folder, then remove it while the
+                # saved browser handle still claims granted permission.
+                if not page.locator("#advancedSearch").evaluate("(node)=>node.open"):
+                    page.locator("#advancedSearch > summary").click()
+                page.locator("#sourcesButton").click()
+                page.locator("#directoryChoose").click()
+                expect(page.locator("#directoryStatus")).to_have_text("已授权",timeout=10000)
+                page.locator("#closeSources").click()
+                expect(card).to_have_count(0,timeout=10000) # readable chosen folder is authoritative
+                page.evaluate("""async()=>{
+                    const root=await navigator.storage.getDirectory();
+                    await root.removeEntry('removed-volume-fixture',{recursive:true});
+                }""")
+                page.reload(wait_until="domcontentloaded")
+                expect(page.locator("#shelfName")).to_have_text("私人书架",timeout=5000)
+                expect(page.locator("#sourceAvailability")).to_contain_text("已关联目录暂不可读",timeout=7000)
+                open_private();page.locator("#btn-library").click()
+                open_public()
+                page.goto(origin+"/#/read/"+key+"/C001",wait_until="domcontentloaded")
+                assert visible_chapter("public")=="C001","legacy direct link no longer opens public book"
+                assert not remote, ("automatic or private source contacted WAN",remote)
+                print(f"  PASS same-ID actual LAN/IDB reads and removed directory cache at {width}")
+            finally:
+                context.close()
+    finally:
+        browser.close()
+
+
 def browser_shared_shelf(host, port):
     """Actual insecure LAN Chromium and controlled Git fixture, no external traffic."""
     chromium = (os.getenv("OPENBOOK_CHROMIUM") or shutil.which("google-chrome") or shutil.which("chromium")
@@ -536,6 +744,7 @@ def browser_shared_shelf(host, port):
     gitee_id = hashlib.sha256(b"https://gitee.com/bywms233_admin/openbook-public-library/raw/main/catalog.json").hexdigest()
     origin = f"http://{host}:{port}"
     with sync_playwright() as runtime:
+        browser_shared_resilience(runtime,chromium,origin,github_id,expect)
         browser = runtime.chromium.launch(executable_path=chromium, headless=True,
                                           args=["--no-proxy-server"])
         try:
@@ -653,7 +862,7 @@ def browser_shared_shelf(host, port):
             preferred = selector.input_value()
             assert preferred == github_id
             page.goto(origin+"/", wait_until="domcontentloaded")
-            page.wait_for_url(origin+"/public-read?shared=1&source="+preferred,timeout=20000)
+            page.wait_for_url(origin+"/",timeout=5000)
             expect(title("远端样本")).to_be_visible(timeout=20000)
             page.reload(wait_until="domcontentloaded")
             expect(title("远端样本")).to_be_visible(timeout=20000)
@@ -665,7 +874,7 @@ def browser_shared_shelf(host, port):
             page.goto(origin+"/public-read?shared=1&source="+"f"*64,wait_until="domcontentloaded")
             shared_books()
             show_selector()
-            expect(selector.locator("option:checked")).to_have_text("订阅来源不可用")
+            expect(selector.locator("option:checked")).to_have_text("已选订阅源（暂不可用）")
             selector.select_option("local-shared")
             page.wait_for_url(origin+"/",timeout=20000)
             shared_books()
@@ -886,10 +1095,52 @@ def check_lan_share(root, data, binary, books, key, image):
         assert call("/api/public-sources/manage")[0] == 403
         assert call("/api/ai/download/" + "0"*32)[0] == 403
         browser_shared_shelf(host, port)
-    with server(root, data, binary, host=host, shared=books, shared_env=True) as port:
-        status, _, payload = request(port, "/api/books", host=host)
-        assert status == 200 and {b["id"] for b in json.loads(payload)["books"]} == {key, "b999999999999"}
-        print("  PASS environment-selected shared directory has same public shelf")
+    with server(root, data, binary, host=host, shared=books, shared_env=True,
+                wan_proxy_offline=True) as port:
+        # The server's real RFC1918 socket remains reachable, despite an
+        # unavailable outbound proxy. Static assets and LAN books must not
+        # depend on a public registry or upstream provider.
+        def get(path, headers=None):
+            return request(port, path, headers=headers, host=host)
+        expected = {key, "b999999999999"}
+        status, _, payload = get("/api/books")
+        shelf = json.loads(payload)
+        assert status == 200 and shelf["shared_library"] is True
+        assert not shelf["personal_local"] and not shelf["library_downloads"]
+        assert {b["id"] for b in shelf["books"]} == expected
+        assert all(b["public"] is True and b["local"] is False for b in shelf["books"])
+        for path, mime in [("/", "text/html"), ("/web/app.js", "text/javascript"),
+                           ("/web/style.css", "text/css")]:
+            status, headers, body = get(path)
+            assert status == 200 and mime_type(headers) == mime and body, path
+            assert get(path, {"Host":"localhost:"+str(port)})[0] == 404
+        assert get("/api/books", {"Host":"localhost:"+str(port)})[0] == 404
+        assert get(prefix + "/chapter/C002")[0] == 200
+        print("  PASS LAN HTTP shell, assets, shelf and reader with unavailable WAN proxy")
+
+        # Move only the disposable fixture, not any user's directory. An
+        # unavailable root must differ from a valid empty shelf, with no
+        # cached-public substitution. Restore the exact original path.
+        displaced = books.with_name(books.name + "-contract-disconnected")
+        books.rename(displaced)
+        try:
+            status, _, payload = get("/api/books")
+            assert status == 503 and "暂不可用" in json.loads(payload)["detail"]
+            assert get("/")[0] == 200 and get("/web/app.js")[0] == 200
+            assert get("/api/books", {"Host":"localhost:"+str(port)})[0] == 404
+            books.mkdir()
+            status, _, payload = get("/api/books")
+            shelf = json.loads(payload)
+            assert status == 200 and shelf["shared_library"] is True and shelf["books"] == []
+            assert get(prefix)[0] == 404
+        finally:
+            if books.exists():
+                books.rmdir()
+            displaced.rename(books)
+        status, _, payload = get("/api/books")
+        assert status == 200 and {b["id"] for b in json.loads(payload)["books"]} == expected
+        assert get(prefix + "/chapter/C002")[0] == 200
+        print("  PASS LAN live root disappearance (503), empty shared root (200), restore without restart")
     assert snapshot(books) == before, "LAN share unexpectedly modified book files"
     assert snapshot(data) == site_before, "LAN share unexpectedly modified site data"
     print("  PASS LAN shelf/read/search, origin and proxy denials, private isolation, read-only snapshots")

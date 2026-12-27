@@ -29,9 +29,17 @@ function normalizedFiles(input){
   }
   return {files,total};
 }
-async function prepare(id,summary,input){
+// An explicit manifest may define a valid non-filename chapter order. It must
+// describe exactly the originals we actually have, without omissions or duplicates.
+function validatedChapterOrder(declared,actual){
+  if(!Array.isArray(declared)||declared.length!==actual.length)return null;
+  const expected=new Set(actual),seen=new Set();
+  for(const id of declared){if(typeof id!=='string'||!expected.has(id)||seen.has(id))return null;seen.add(id);}
+  return declared.slice();
+}
+async function prepare(id,summary,input,declaredChapters){
   fail(safeId(id));const {files,total}=normalizedFiles(input);
-  const chapters=[],editionPaths=new Map();let project={};
+  let chapters=[];const explicitOrders=new Map(),editionPaths=new Map();let project={};
   if(files.has('数据/项目.json')){project=json(files.get('数据/项目.json'));fail(plain(project));}
   for(const [path,data] of files){
     const m=/^数据\/([^/]+)\/([^/]+)\.json$/.exec(path);
@@ -41,12 +49,19 @@ async function prepare(id,summary,input){
       fail(Array.isArray(blocks)&&blocks.length>0);
       for(const block of blocks){fail(plain(block)&&typeof block.id==='string'&&/^[\p{L}\p{N}_:.\-]{1,200}$/u.test(block.id)&&!ids.has(block.id)&&['heading','paragraph','quote','list','table','caption','note','gap','figure'].includes(block.kind)&&(!Object.hasOwn(block,'text')||typeof block.text==='string'));ids.add(block.id)}
       chapters.push(m[2]);
+      if(plain(raw)&&Number.isSafeInteger(raw.order))explicitOrders.set(m[2],raw.order);
     }else if(!reserved.has(m[1])){
       const raw=json(data);fail(plain(raw)&&Object.values(raw).every(x=>typeof x==='string'));
       editionPaths.set(m[1],(editionPaths.get(m[1])||0)+Number(Object.values(raw).some(x=>x.trim())));
     }
   }
-  chapters.sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));fail(chapters.length>0,'没有找到可读的原文章节');
+  fail(chapters.length>0,'没有找到可读的原文章节');
+  const declared=declaredChapters===undefined?null:validatedChapterOrder(declaredChapters,chapters);
+  if(declaredChapters!==undefined)fail(declared,'书包章节清单与实际原文不符');
+  if(explicitOrders.size===chapters.length&&new Set(explicitOrders.values()).size===chapters.length){
+    chapters.sort((a,b)=>explicitOrders.get(a)-explicitOrders.get(b));
+  }else if(declared)chapters=declared;
+  else chapters.sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   const editions=[...editionPaths.keys()].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   const edition=(editions.includes(project.edition)?project.edition:editions.includes(summary?.edition)?summary.edition:editions[0])||'V1';
   if(!editions.length)editions.push(edition);
@@ -115,7 +130,7 @@ async function importedGroups(files){
 }
 async function checkImportedManifest(raw,files){
   if(!raw)return;fail(raw.length<=MiB);const m=json(raw);fail(m?.schema===1&&Array.isArray(m.files)&&m.files.length===files.size);
-  let total=0;const seen=new Set();for(const f of m.files){const b=files.get(f.path);fail(b&&!seen.has(f.path)&&b.length===f.bytes&&await sha(b)===f.sha256,'书包清单校验失败');seen.add(f.path);total+=b.length;}fail(total===m.bytes);
+  let total=0;const seen=new Set();for(const f of m.files){const b=files.get(f.path);fail(b&&!seen.has(f.path)&&b.length===f.bytes&&await sha(b)===f.sha256,'书包清单校验失败');seen.add(f.path);total+=b.length;}fail(total===m.bytes);return m;
 }
 function canonicalSubscription(input){
   fail(typeof input==='string'&&input.length<=1024&&!input.includes('\\'),'书库地址无效');
@@ -140,7 +155,16 @@ function canonicalSubscription(input){
 export async function openBrowserLibrary({database='openbook-private-library',indexedDB:factory=globalThis.indexedDB}={}){
   fail(factory,'当前浏览器不支持本地书库存储');const opening=factory.open(database,2);
   opening.onupgradeneeded=()=>{const db=opening.result;if(!db.objectStoreNames.contains('books'))db.createObjectStore('books',{keyPath:'id'});if(!db.objectStoreNames.contains('files'))db.createObjectStore('files');if(!db.objectStoreNames.contains('subscriptions'))db.createObjectStore('subscriptions',{keyPath:'id'});if(!db.objectStoreNames.contains('settings'))db.createObjectStore('settings');};
-  const db=await request(opening);db.onversionchange=()=>db.close();
+  // An old tab may hold the database version open indefinitely. Close any
+  // connection which completes after a blocked/timeout failure.
+  const db=await new Promise((resolve,reject)=>{
+    let settled=false;
+    const finish=(fn,value)=>{if(settled)return;settled=true;clearTimeout(timer);fn(value)};
+    const timer=setTimeout(()=>finish(reject,Error('本机书库存储连接超时')),3500);
+    opening.onblocked=()=>finish(reject,Error('本机书库存储被其他页面占用'));
+    opening.onerror=()=>finish(reject,opening.error||Error('本机书库存储连接失败'));
+    opening.onsuccess=()=>{if(settled)opening.result.close();else finish(resolve,opening.result)};
+  });db.onversionchange=()=>db.close();
   const range=id=>IDBKeyRange.bound([id],[id,[]]);
   function putFiles(store,id,files){store.delete(range(id));for(const [path,bytes] of files)store.put(bytes,[id,path]);}
   const get=(store,key)=>request(db.transaction(store).objectStore(store).get(key));
@@ -148,12 +172,12 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   // The browser receives only an explicit user-selected handle. Never enumerate
   // the OS or request permission during startup or on an automatic refresh.
   let directory=await get('settings','directory').catch(()=>null),directoryEpoch=0;
-  let indexedDirectory=null, pendingIndex=null;
+  let indexedDirectory=null, pendingIndex=null, indexedReadable=false;
   const captureDestination=()=>({handle:directory,epoch:directoryEpoch});
   async function permission(handle,mode='readwrite'){try{return await handle.queryPermission({mode});}catch{return 'denied';}}
   async function directoryStatus(){
     return {configured:!!directory,name:directory?.name||'',permission:directory?await permission(directory):'prompt',
-      readable:!!directory&&await permission(directory,'read')==='granted'};
+      readable:!!directory&&await permission(directory,'read')==='granted',indexedReadable};
   }
   async function rememberDirectory(handle){
     const saved=await get('settings','directoryKeys')||[];
@@ -169,7 +193,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   }
   function invalidateDirectory(){
     directoryEpoch++;
-    indexedDirectory=null;pendingIndex=null;
+    indexedDirectory=null;pendingIndex=null;indexedReadable=false;
   }
   async function setDirectory(handle){
     fail(handle?.kind==='directory'&&typeof handle.getDirectoryHandle==='function','请选择本机书库文件夹');
@@ -213,12 +237,16 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   }
   async function indexBook(root,data,key,relativeName){
     const original=await getChild(data,'原文');if(!original)return null;
-    const chapters=await chapterNames(original);if(!chapters.length)return null;
+    let chapters=await chapterNames(original);if(!chapters.length)return null;
     const project=await fileJSON(data,'项目.json')||{};
     fail(plain(project));
     const managed=/^openbook-[A-Za-z0-9_.-]{1,48}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(root.name);
     const stored=await fileJSON(root,'manifest.json');
     if(managed&&!stored)return null;
+    // A linked library is indexed by filenames, not by reading every chapter.
+    // Reuse a complete existing manifest order when it still names those files.
+    const declared=stored?.schema===1?validatedChapterOrder(stored.chapters,chapters):null;
+    if(declared)chapters=declared;
     const id=safeId(stored?.id)?stored.id:'folder-'+await sha(enc.encode(JSON.stringify([key,relativeName])));
     const editions=[],knownChapters=new Set(chapters);
     for await(const [name,handle] of data.entries()){
@@ -288,10 +316,14 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   async function syncDirectory(){
     fail(directory&&await permission(directory,'read')==='granted','文件夹权限已失效；请重新授权');
     invalidateDirectory();
-    const index=await ensureDirectory();fail(index,'书库已更换，请刷新');
+    const index=await ensureDirectory();fail(index,'书库已更换，请刷新');indexedReadable=true;
     return {ids:[...index.records.keys()],skipped:index.skipped};
   }
-  async function directoryRecord(id){return (await ensureDirectory().catch(()=>null))?.records.get(id);}
+  function boundedDirectory(work){
+    let timer;return Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('本机目录读取超时')),2500)})])
+      .finally(()=>clearTimeout(timer));
+  }
+  async function directoryRecord(id){return (await boundedDirectory(ensureDirectory()).catch(()=>null))?.records.get(id);}
   async function readLinked(record,path){
     fail(pathOK(path)&&path.startsWith('数据/'));
     const names=path.split('/'),name=names.pop();
@@ -331,8 +363,8 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     await checkDestination();await writeFile('manifest.json',enc.encode(JSON.stringify({...result.record.manifest,saved_at:Date.now(),library_source:result.record.summary.library_source||result.record.summary.public_source,source_revision:result.record.summary.source_revision},null,2)));
   }
 
-  async function saveBook({id,summary={},files,destination=captureDestination()}){
-    const result=await prepare(id,summary,files);
+  async function saveBook({id,summary={},files,destination=captureDestination(),chapters}){
+    const result=await prepare(id,summary,files,chapters);
     if(destination.handle){
       await writeDirectory(result,destination);
       invalidateDirectory();
@@ -343,11 +375,11 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     tx.objectStore('books').put(result.record);putFiles(tx.objectStore('files'),id,result.files);await completion;
     return result.record.summary;
   }
-  async function prepareImportGroup(name,g){
-    const prior=g.manifest?json(g.manifest)?.id:null;
+  async function prepareImportGroup(name,g,manifest){
+    const prior=manifest?.id;
     const contents=await Promise.all([...g.files].sort(([a],[b])=>a.localeCompare(b)).map(async([p,b])=>[p,await sha(b)]));
     const id=safeId(prior)?prior:'local-'+await sha(enc.encode(JSON.stringify(contents)));
-    return prepare(id,{title:name.split('/').pop()},g.files);
+    return prepare(id,{title:name.split('/').pop()},g.files,manifest?manifest.chapters??null:undefined);
   }
   async function importFiles(selected){
     const destination=captureDestination();
@@ -357,8 +389,8 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     const prepared=[];
     for(const [name,g] of groups){
       if(!g.files.size)continue;
-      await checkImportedManifest(g.manifest,g.files);
-      prepared.push(await prepareImportGroup(name,g));
+      const manifest=await checkImportedManifest(g.manifest,g.files);
+      prepared.push(await prepareImportGroup(name,g,manifest));
     }
     fail(prepared.length>0,'没有找到标准书稿目录');
     const writes=new Map();
@@ -377,8 +409,22 @@ export async function openBrowserLibrary({database='openbook-private-library',in
   }
   async function book(id){return await directoryRecord(id)||await get('books',id)||null;}
   async function books(){
-    const records=(await ensureDirectory().catch(()=>null))?.records||new Map();
-    const cached=await list('books');
+    const cachedLoad=list('books'),epoch=directoryEpoch;
+    cachedLoad.catch(()=>{});
+    let index=null;
+    try{index=await boundedDirectory((async()=>{
+      // A still-granted handle may point to a removed drive. Recheck a
+      // previously successful index before hiding older IndexedDB copies.
+      if(indexedDirectory&&directory){
+        const iter=directory.entries();
+        try{await iter.next()}catch(error){if(epoch===directoryEpoch)indexedDirectory=null;throw error;}
+        finally{Promise.resolve(iter.return?.()).catch(()=>{});}
+      }
+      return ensureDirectory();
+    })())}catch{}
+    if(epoch===directoryEpoch)indexedReadable=!!index;
+    const records=epoch===directoryEpoch?index?.records||new Map():new Map();
+    const cached=await cachedLoad;
     return [...records.values()].map(r=>r.summary).concat(cached.filter(r=>!records.has(r.id)).map(r=>r.summary));
   }
   return {books,book,
