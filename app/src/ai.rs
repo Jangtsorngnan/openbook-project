@@ -32,6 +32,7 @@ const MAX_RATE_BUCKETS: usize = 2048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AiRateBucket {
+    Review,
     Chat,
     DeepResearch,
     DocIo,
@@ -42,6 +43,7 @@ impl AiRateBucket {
     fn max_per_minute(self) -> usize {
         match self {
             Self::Chat => 20,
+            Self::Review => 30,
             Self::DeepResearch => 6,
             Self::DocIo => 30,
             Self::TestConn => 15,

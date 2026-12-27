@@ -656,6 +656,8 @@ async function route(){
     directView=state.direct_view===true;
     libraryDownloadEnabled=state.library_downloads===true;
     $('#account').hidden=shelfOffline||publicRead||serverState.shared_library===true;
+    $('#reviewButton').hidden=publicRead||shelfOffline||serverState.review_available!==true;
+    $('#reviewButton').textContent=admin?'审核投稿':'参与校订';
     if(publicRead){$('#semanticSearch').disabled=true;$('#semanticSearch').closest('label').hidden=true;}
     if(!reuseShelf&&!publicRead&&OpenBookOffline.available&&(!serverState.direct_view||navigator.serviceWorker.controller)){
       // A changed deployment must not offer a previous site’s cached shelf as direct books.
@@ -792,3 +794,11 @@ window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.
 
 applyEinkMode();
 window.addEventListener('DOMContentLoaded',()=>route(),{once:true});
+
+$('#reviewButton').onclick=async()=>{
+  $('#advancedSearch').open=false;
+  try{
+    const {openReview}=await import('/web/review.js?v=1');
+    openReview({admin,books:serverState.books.filter(b=>b.public&&!b.local),ai:serverState.ai_available});
+  }catch{ message('审核工作台暂不可用') }
+};

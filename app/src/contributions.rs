@@ -9,7 +9,7 @@ const FORMAT:&str="open-book-library/revisions/";
 const MAX_PACKAGE:usize=16*1024*1024;
 const MAX_IMAGES:usize=8*1024*1024;
 
-struct Unique(Value);
+pub(crate) struct Unique(pub(crate) Value);
 impl<'de> Deserialize<'de> for Unique {
     fn deserialize<D:Deserializer<'de>>(d:D)->Result<Self,D::Error>{
         struct V;

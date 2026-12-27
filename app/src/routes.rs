@@ -178,7 +178,7 @@ fn cookie_header_str(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::COOKIE).and_then(|v| v.to_str().ok())
 }
 
-fn is_admin_req(state: &AppState, headers: &HeaderMap) -> bool {
+pub(crate) fn is_admin_req(state: &AppState, headers: &HeaderMap) -> bool {
     state.shared_library_addr.is_none() && state.auth.is_admin(cookie_header_str(headers))
 }
 
@@ -485,6 +485,7 @@ pub async fn get_books(
                 StatusCode::OK,
                 Json(json!({
                     "admin": admin,
+                    "review_available": crate::review::enabled(&state),
                     "direct_view": state.direct,
                     "shared_library": state.shared_library_addr.is_some(),
                     "ai_available": state.ai_enabled && state.shared_library_addr.is_none(),

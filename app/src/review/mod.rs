@@ -1,0 +1,470 @@
+//! Opt-in site review. No filesystem paths from callers, no writes to either library.
+use crate::{
+    AppState,
+    chapter::{EditPayload, plan_contribution},
+    contributions::Unique,
+    routes,
+    store::{self, ApiError},
+};
+use axum::{
+    Json,
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, header},
+    response::{IntoResponse, Response},
+};
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+type Result<T> = std::result::Result<T, ApiError>;
+const DAY: u64 = 86400;
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn secret() -> String {
+    hex::encode(rand::random::<[u8; 32]>())
+}
+fn digest(data: impl AsRef<[u8]>) -> String {
+    hex::encode(Sha256::digest(data))
+}
+fn denied() -> ApiError {
+    ApiError::forbidden("无权操作或凭证失效")
+}
+fn stale() -> ApiError {
+    ApiError::conflict("底本、稿件或授权已变化，请刷新核对")
+}
+fn db_error<T>(_: T) -> ApiError {
+    ApiError::internal("审核存储不可用")
+}
+fn field<'a>(v: &'a Value, k: &str, max: usize) -> Result<&'a str> {
+    v[k].as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.contains('\0'))
+        .ok_or_else(|| ApiError::bad_request(format!("请检查字段 {k}")))
+}
+pub fn enabled(s: &AppState) -> bool {
+    !s.direct
+        && s.shared_library_addr.is_none()
+        && s.workspace.is_none()
+        && s.library.is_none()
+        && std::env::var("OBL_ENABLE_REVIEW").as_deref() == Ok("1")
+        && s.auth.account_path().is_file()
+        && s.data_dir
+            .canonicalize()
+            .ok()
+            .zip(s.web_dir.canonicalize().ok())
+            .is_some_and(|(data, web)| !data.starts_with(web))
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    chapter: String,
+    id: String,
+    previous: String,
+    text: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Submission {
+    id: String,
+    book: String,
+    edition: String,
+    chapter: String,
+    note: String,
+    status: String,
+    version: u64,
+    expires: u64,
+    base: String,
+    feedback: String,
+    changes: Vec<Change>,
+    consent: bool,
+}
+impl Submission {
+    fn summary(&self) -> Value {
+        json!({"id":self.id,"book":self.book,"edition":self.edition,"chapter":self.chapter,"status":self.status,"version":self.version,"expires":self.expires,"feedback":self.feedback,"consent":self.consent})
+    }
+    fn clear(&mut self) {
+        self.changes.clear();
+        self.consent = false;
+        self.base.clear();
+    }
+    fn chapter(&self, s: &AppState) -> Result<Chapter> {
+        if !store::re_site_key().is_match(&self.book) {
+            return Err(stale());
+        }
+        let folder = s.books_dir.join(&self.book);
+        let path = store::canonical_inside(&folder, &s.books_dir).ok_or_else(stale)?;
+        let b = store::load_site_book_stored(&path).map_err(|_| stale())?;
+        if !b.public || b.id != self.book || b.edition != self.edition {
+            return Err(stale());
+        }
+        let meta = store::site_meta_from_stored(&path, &b);
+        let (rows, _, translated) =
+            store::load_chapter_blocks(&path, &meta, &self.chapter, false, &s.image_registry)
+                .map_err(|_| stale())?;
+        let hash = digest(serde_json::to_vec(&(&rows, &translated)).map_err(db_error)?);
+        Ok(Chapter {
+            hash,
+            rows,
+            translated,
+        })
+    }
+    fn verify(&self, s: &AppState, changes: &[Change]) -> Result<Vec<Value>> {
+        let ch = self.chapter(s)?;
+        if self.base != ch.hash {
+            return Err(stale());
+        }
+        if !(1..=50).contains(&changes.len()) {
+            return Err(ApiError::bad_request("每次限一个章节的 1–50 段"));
+        }
+        let mut edits = vec![];
+        for c in changes {
+            if c.chapter != self.chapter
+                || c.id.is_empty()
+                || c.id.chars().count() > 256
+                || c.previous == c.text
+                || [&c.previous, &c.text]
+                    .iter()
+                    .any(|x| x.trim().is_empty() || x.contains('\0') || x.chars().count() > 100000)
+            {
+                return Err(ApiError::bad_request(
+                    "仅接受授权章节、不重复且非空的文字改动",
+                ));
+            }
+            edits.push(EditPayload {
+                id: c.id.clone(),
+                previous: c.previous.clone(),
+                text: c.text.clone(),
+            });
+        }
+        plan_contribution(&ch.rows, &ch.translated, &edits).map_err(|e| {
+            if e.stale {
+                stale()
+            } else {
+                ApiError::bad_request(e.message)
+            }
+        })?;
+        let mut originals = Vec::new();
+        for c in changes {
+            let row = ch.rows.iter().find(|r| r.id == c.id).ok_or_else(stale)?;
+            originals.push(json!({"id":c.id,"original":row.text}));
+        }
+        Ok(originals)
+    }
+    fn upload(&mut self, s: &AppState, v: &Value) -> Result<()> {
+        if self.status != "authorized" || self.expires <= now() {
+            return Err(stale());
+        }
+        let b = &v["bundle"];
+        if !matches!(
+            b["format"].as_str(),
+            Some("open-book-library/revisions/1" | "open-book-library/revisions/2")
+        ) || b["book"]["id"] != self.book
+            || b["book"]["edition"] != self.edition
+            || b.get("images").is_some_and(|a| a != &json!([]))
+            || b.get("imagesUnavailable").is_some_and(|x| x != false)
+            || v["rights"] != true
+        {
+            return Err(ApiError::bad_request(
+                "请确认投稿权利、书号与版次，只交单章文字包",
+            ));
+        }
+        let changes: Vec<Change> = serde_json::from_value(b["changes"].clone())
+            .map_err(|_| ApiError::bad_request("改稿结构无效"))?;
+        self.verify(s, &changes)?;
+        self.changes = changes;
+        self.status = "pending".into();
+        self.consent = v["consent"] == true;
+        self.feedback.clear();
+        self.expires = 0;
+        Ok(())
+    }
+    fn candidate(&self, s: &AppState, v: &Value) -> Result<Value> {
+        if self.status != "pending" || v["confirm"] != true {
+            return Err(stale());
+        }
+        let selected = v["selected"]
+            .as_array()
+            .filter(|a| !a.is_empty() && a.len() <= 50)
+            .ok_or_else(|| ApiError::bad_request("请选择段落"))?;
+        let mut changes = vec![];
+        for id in selected {
+            let c = self
+                .changes
+                .iter()
+                .find(|c| id == &c.id)
+                .ok_or_else(stale)?;
+            changes.push(c.clone());
+        }
+        self.verify(s, &changes)?;
+        Ok(
+            json!({"format":"open-book-library/revisions/2","book":{"id":self.book,"edition":self.edition},"changes":changes}),
+        )
+    }
+}
+struct Chapter {
+    hash: String,
+    rows: Vec<crate::chapter::BlockRow>,
+    translated: std::collections::BTreeMap<String, String>,
+}
+
+struct AdminService<'a> {
+    state: &'a AppState,
+    db: &'a Connection,
+    admin: bool,
+    token: String,
+}
+impl AdminService<'_> {
+    fn audit(&self, id: &str, actor: &str, action: &str, version: u64, hash: &str) -> Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO audit VALUES(?,?,?,?,?,?)",
+                params![now(), id, actor, action, version, hash],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+    fn apply(&self, v: &Value) -> Result<Value> {
+        let count: i64 = self
+            .db
+            .query_row(
+                "SELECT count(*) FROM submissions WHERE status NOT IN ('withdrawn','closed')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        if count >= 500 {
+            return Err(ApiError::conflict("投稿队列已满"));
+        }
+        let sub = Submission {
+            id: hex::encode(rand::random::<[u8; 16]>()),
+            book: field(v, "book", 64)?.into(),
+            edition: field(v, "edition", 120)?.into(),
+            chapter: field(v, "chapter", 128)?.into(),
+            note: field(v, "note", 1000)?.into(),
+            version: 1,
+            expires: 0,
+            base: String::new(),
+            changes: vec![],
+            status: "requested".into(),
+            feedback: String::new(),
+            consent: false,
+        };
+        sub.chapter(self.state)?;
+        let token = secret();
+        self.db
+            .execute(
+                "INSERT INTO submissions VALUES(?,?,?,?,?)",
+                params![
+                    sub.id,
+                    digest(&token),
+                    sub.status,
+                    now(),
+                    json!(sub).to_string()
+                ],
+            )
+            .map_err(db_error)?;
+        self.audit(&sub.id, "author", "apply", 1, "")?;
+        Ok(json!({"id":sub.id,"receipt":token,"status":sub.status}))
+    }
+    fn get(&self, id: &str) -> Result<Submission> {
+        let data: String = self
+            .db
+            .query_row("SELECT data FROM submissions WHERE id=?", [id], |r| {
+                r.get(0)
+            })
+            .map_err(|_| denied())?;
+        serde_json::from_str(&data).map_err(db_error)
+    }
+    fn save(&self, sub: &mut Submission, actor: &str, action: &str, hash: &str) -> Result<()> {
+        sub.version += 1;
+        self.db
+            .execute(
+                "UPDATE submissions SET status=?,updated=?,data=? WHERE id=?",
+                params![sub.status, now(), json!(sub).to_string(), sub.id],
+            )
+            .map_err(db_error)?;
+        self.audit(&sub.id, actor, action, sub.version, hash)
+    }
+    fn dispatch(&self, action: &str, v: &Value) -> Result<Value> {
+        if action == "apply" {
+            return self.apply(v);
+        }
+        if matches!(action, "status" | "withdraw" | "upload") {
+            let id: String = self
+                .db
+                .query_row(
+                    "SELECT id FROM submissions WHERE receipt=?",
+                    [digest(&self.token)],
+                    |r| r.get(0),
+                )
+                .map_err(|_| denied())?;
+            let mut sub = self.get(&id)?;
+            if action == "status" {
+                return Ok(sub.summary());
+            }
+            if v["version"] != sub.version || matches!(sub.status.as_str(), "withdrawn" | "closed")
+            {
+                return Err(stale());
+            }
+            if action == "withdraw" {
+                sub.clear();
+                sub.status = "withdrawn".into();
+                sub.note.clear();
+                sub.feedback.clear();
+            } else {
+                sub.upload(self.state, v)?;
+            }
+            self.save(&mut sub, "author", action, "")?;
+            return Ok(sub.summary());
+        }
+        if !self.admin {
+            return Err(denied());
+        }
+        if action == "list" {
+            let mut stmt=self.db.prepare("SELECT data FROM submissions ORDER BY status IN ('closed','withdrawn'),updated DESC,rowid DESC LIMIT 500").map_err(db_error)?;
+            let mut result = vec![];
+            for row in stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(db_error)?
+            {
+                let sub: Submission =
+                    serde_json::from_str(&row.map_err(db_error)?).map_err(db_error)?;
+                result.push(sub.summary());
+            }
+            return Ok(json!({"items":result}));
+        }
+        let mut sub = self.get(field(v, "id", 32)?)?;
+        if action == "inspect" {
+            let mut result = json!(sub);
+            if !sub.changes.is_empty() {
+                match sub.verify(self.state, &sub.changes) {
+                    Ok(rows) => result["originals"] = json!(rows),
+                    Err(_) => result["stale"] = json!(true),
+                }
+            }
+            let mut stmt=self.db.prepare("SELECT at,actor,action,version,hash FROM audit WHERE id=? ORDER BY rowid DESC LIMIT 50").map_err(db_error)?;
+            let events=stmt.query_map([&sub.id],|r|Ok(json!({"at":r.get::<_,u64>(0)?,"actor":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,"version":r.get::<_,u64>(3)?,"hash":r.get::<_,String>(4)?}))).map_err(db_error)?.collect::<std::result::Result<Vec<_>,_>>().map_err(db_error)?;
+            result["events"] = json!(events);
+            return Ok(result);
+        }
+        if v["version"] != sub.version || matches!(sub.status.as_str(), "withdrawn" | "closed") {
+            return Err(stale());
+        }
+        let mut output = None;
+        match action {
+            "authorize" | "return" => {
+                if (action == "authorize"
+                    && !matches!(sub.status.as_str(), "requested" | "authorized"))
+                    || (action == "return" && sub.status != "pending")
+                {
+                    return Err(stale());
+                }
+                if action == "return" {
+                    sub.feedback = field(v, "feedback", 1500)?.into();
+                }
+                sub.clear();
+                sub.base = sub.chapter(self.state)?.hash;
+                sub.status = "authorized".into();
+                sub.expires = now() + DAY;
+            }
+            "prepare" => {
+                output = Some(sub.candidate(self.state, v)?);
+                sub.status = "prepared".into();
+            }
+            "close" => {
+                sub.feedback = field(v, "feedback", 1500)?.into();
+                sub.clear();
+                sub.note.clear();
+                sub.status = "closed".into();
+                sub.expires = 0;
+            }
+            _ => return Err(denied()),
+        }
+        let hash = output
+            .as_ref()
+            .map(|p| digest(p.to_string()))
+            .unwrap_or_default();
+        self.save(&mut sub, "admin", action, &hash)?;
+        Ok(output.unwrap_or_else(|| sub.summary()))
+    }
+}
+
+fn execute(state: &AppState, admin: bool, token: String, action: &str, v: &Value) -> Result<Value> {
+    let _lock = state.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let path = state.data_dir.join("review.sqlite3");
+    if store::is_symlink(&path) {
+        return Err(denied());
+    }
+    #[cfg(unix)]
+    if !path.exists() {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(db_error)?;
+    }
+    let mut db = Connection::open(path).map_err(db_error)?;
+    db.pragma_update(None, "secure_delete", true)
+        .map_err(db_error)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT);
+ CREATE TABLE IF NOT EXISTS audit(at INTEGER,id TEXT,actor TEXT,action TEXT,version INTEGER,hash TEXT);
+ CREATE INDEX IF NOT EXISTS history ON audit(id);").map_err(db_error)?;
+    let service = AdminService {
+        state,
+        admin,
+        token,
+        db: &tx,
+    };
+    let result = service.dispatch(action, v)?;
+    tx.commit().map_err(db_error)?;
+    Ok(result)
+}
+
+pub(crate) async fn handle(
+    State(s): State<Arc<AppState>>,
+    Path(action): Path<String>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(Unique(v)): Json<Unique>,
+) -> Response {
+    let result = async {
+        if !enabled(&s) {
+            return Err(denied());
+        }
+        let admin =
+            !headers.contains_key(header::AUTHORIZATION) && routes::is_admin_req(&s, &headers);
+        let token = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|h| h.to_str().ok())
+            .and_then(|x| x.strip_prefix("Bearer "))
+            .unwrap_or_default()
+            .to_owned();
+        if !admin {
+            s.ai_rate_limiter
+                .check_and_record(crate::ai::AiRateBucket::Review, peer.ip())?;
+        }
+        tokio::task::spawn_blocking(move || execute(&s, admin, token, &action, &v))
+            .await
+            .map_err(db_error)?
+    }
+    .await;
+    match result {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => routes::api_error_response(e),
+    }
+}
+#[cfg(test)]
+mod tests;
