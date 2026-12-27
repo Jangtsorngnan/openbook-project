@@ -95,8 +95,11 @@ def exercise(binary, automation, root):
                     expect(drawer).to_be_visible()
                     expect(page.locator('#content')).to_be_visible()
                     assert page.locator('#reader-wrap').count()==1
-                    r=wrap.bounding_box();a=drawer.bounding_box()
-                    assert r['height']>=65 and r['y']+r['height']<=a['y']+1,(r,a)
+                    page.wait_for_function("""()=>{
+                      const reader=document.querySelector('#reader-wrap').getBoundingClientRect();
+                      const ai=document.querySelector('#aiDrawer').getBoundingClientRect();
+                      return reader.height>=65 && reader.bottom<=ai.top+1 && ai.bottom<=innerHeight+1;
+                    }""")
                 if width<901:
                     expect(reference).to_be_hidden()
                     expect(page.locator('#panel')).to_be_hidden()
@@ -206,7 +209,9 @@ def exercise(binary, automation, root):
                     assert_mobile_split()
                 expect(page.locator('#aiTools nav')).to_be_hidden()
                 if width>900:
-                    page.locator('#blk-copy .copy-open').press('Enter')
+                    copy_trigger=page.locator('#blk-copy .copy-open')
+                    copy_trigger.evaluate('e=>e.focus({preventScroll:true})')
+                    page.keyboard.press('Enter')
                     expect(page.locator('#copy-menu')).to_be_visible()
                     page.keyboard.press('Escape')
                     expect(page.locator('#copy-menu')).to_be_hidden()

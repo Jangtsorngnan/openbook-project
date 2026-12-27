@@ -714,7 +714,7 @@ body.extra-ref-left:not(.drawer) #toc{display:none}
 }
 @media(max-width:900px){
   /* Split the existing scrolling chapter, never replace it with the reference. */
-  body.aux-open #shell{flex-direction:column;height:calc(var(--tools-viewport-height,100dvh) - var(--top-h));bottom:auto}
+  body.aux-open #shell{--shell-viewport-height:min(var(--tools-viewport-height,100dvh),100dvh);flex-direction:column;height:calc(var(--shell-viewport-height) - var(--top-h));bottom:auto}
   body.aux-open #reader-wrap{flex:1 1 0;min-height:0;height:auto;width:100%;overscroll-behavior:contain}
   #panel:not([hidden]){display:flex!important;position:relative;inset:auto;width:100%;height:auto;min-height:0;flex:0 0 clamp(210px,var(--aux-ratio,56%),calc(100% - 90px));z-index:4;box-shadow:none;border:0;border-top:1px solid var(--line);background:var(--paper)}
   #panel.short-tools{flex-basis:clamp(min(205px,calc(100% - 70px)),var(--aux-ratio,56%),calc(100% - 65px))}
@@ -723,7 +723,7 @@ body.extra-ref-left:not(.drawer) #toc{display:none}
   #referencePane{order:1}
   #aiDrawer{order:2}
   #refSetting{display:none!important}
-  html.eink-mode.eink-paginated body.aux-open:not([data-view=desk]) #shell{height:calc(var(--tools-viewport-height,100dvh) - var(--top-h) - 44px)}
+  html.eink-mode.eink-paginated body.aux-open:not([data-view=desk]) #shell{height:calc(var(--shell-viewport-height) - var(--top-h) - 44px)}
 }
 /* Anchor shelf tools to the search bar, outside the grid layout. */
 .shelf-search{position:relative;display:flex;align-items:center;width:min(100%,24rem);min-width:0;border-bottom:1px solid #bcc5bc}
