@@ -21,6 +21,7 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+mod tasks;
 type Result<T> = std::result::Result<T, ApiError>;
 const DAY: u64 = 86400;
 fn now() -> u64 {
@@ -85,13 +86,16 @@ struct Submission {
     feedback: String,
     changes: Vec<Change>,
     consent: bool,
+    #[serde(default)]
+    draft: Option<tasks::Draft>,
 }
 impl Submission {
     fn summary(&self) -> Value {
-        json!({"id":self.id,"book":self.book,"edition":self.edition,"chapter":self.chapter,"status":self.status,"version":self.version,"expires":self.expires,"feedback":self.feedback,"consent":self.consent})
+        json!({"id":self.id,"book":self.book,"edition":self.edition,"chapter":self.chapter,"status":self.status,"version":self.version,"expires":self.expires,"feedback":self.feedback,"consent":self.consent,"has_draft":self.draft.is_some()})
     }
     fn clear(&mut self) {
         self.changes.clear();
+        self.draft = None;
         self.consent = false;
         self.base.clear();
     }
@@ -201,7 +205,14 @@ impl Submission {
                 .iter()
                 .find(|c| id == &c.id)
                 .ok_or_else(stale)?;
-            changes.push(c.clone());
+            let mut picked = c.clone();
+            if let Some(ids) = v.get("use_draft") {
+                let ids = ids.as_array().ok_or_else(stale)?;
+                if ids.contains(id) {
+                    picked.text = self.draft.as_ref().ok_or_else(stale)?.text(&c.id)?
+                }
+            }
+            changes.push(picked);
         }
         self.verify(s, &changes)?;
         Ok(
@@ -256,6 +267,7 @@ impl AdminService<'_> {
             status: "requested".into(),
             feedback: String::new(),
             consent: false,
+            draft: None,
         };
         sub.chapter(self.state)?;
         let token = secret();
@@ -294,6 +306,12 @@ impl AdminService<'_> {
         self.audit(&sub.id, actor, action, sub.version, hash)
     }
     fn dispatch(&self, action: &str, v: &Value) -> Result<Value> {
+        if matches!(
+            action,
+            "grant" | "tasks" | "claim" | "propose" | "begin_model" | "finish_model" | "revoke"
+        ) {
+            return self.task_action(action, v);
+        }
         if action == "apply" {
             return self.apply(v);
         }
@@ -375,6 +393,9 @@ impl AdminService<'_> {
                 sub.status = "authorized".into();
                 sub.expires = now() + DAY;
             }
+            "discard" if sub.status == "pending" && sub.draft.is_some() => {
+                sub.draft = None;
+            }
             "prepare" => {
                 output = Some(sub.candidate(self.state, v)?);
                 sub.status = "prepared".into();
@@ -420,6 +441,7 @@ fn execute(state: &AppState, admin: bool, token: String, action: &str, v: &Value
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT);
+ CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, hash TEXT, expires INTEGER, data TEXT);
  CREATE TABLE IF NOT EXISTS audit(at INTEGER,id TEXT,actor TEXT,action TEXT,version INTEGER,hash TEXT);
  CREATE INDEX IF NOT EXISTS history ON audit(id);").map_err(db_error)?;
     let service = AdminService {
@@ -443,6 +465,12 @@ pub(crate) async fn handle(
     let result = async {
         if !enabled(&s) {
             return Err(denied());
+        }
+        if matches!(action.as_str(), "begin_model" | "finish_model") {
+            return Err(denied());
+        }
+        if action == "run" {
+            return tasks::run(s, headers, v).await;
         }
         let admin =
             !headers.contains_key(header::AUTHORIZATION) && routes::is_admin_req(&s, &headers);

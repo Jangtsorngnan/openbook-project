@@ -83,3 +83,81 @@ fn scoped_upload_return_conflict_and_withdrawal() {
     assert_eq!(sub["status"], "withdrawn");
     assert_eq!(fs::read(path).unwrap(), old);
 }
+
+#[test]
+fn task_scope_replay_budget_and_human_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(dir.path());
+    let admin = |action: &str, v: Value| execute(&s, true, String::new(), action, &v);
+    let pending = |consent: bool| {
+        let a = apply(&s);
+        admin("authorize", json!({"id":a["id"],"version":1})).unwrap();
+        let mut b = bundle();
+        b["consent"] = json!(consent);
+        execute(
+            &s,
+            false,
+            a["receipt"].as_str().unwrap().into(),
+            "upload",
+            &b,
+        )
+        .unwrap();
+        json!({"id":a["id"],"version":3})
+    };
+    let a = pending(true);
+    let b = pending(true);
+    let private = pending(false);
+    let grant = |items: Value| {
+        admin(
+            "grant",
+            json!({"items":items,"mode":"external","minutes":5,"budget":1,"instruction":"检查标题","confirm":true}),
+        )
+    };
+    assert!(grant(json!([a, private])).is_err());
+    let task = grant(json!([a, b])).unwrap();
+    let job = &task["task"];
+    let id = &a["id"];
+    let external = |action: &str, data: Value| {
+        execute(
+            &s,
+            false,
+            task["token"].as_str().unwrap().into(),
+            action,
+            &data,
+        )
+    };
+    let claim = json!({"task":job,"id":id});
+    assert!(external("inspect", claim.clone()).is_err());
+    assert!(external("claim", json!({"task":job,"id":private["id"]})).is_err());
+    let context = external("claim", claim.clone()).unwrap();
+    assert_eq!(context["context"]["originals"][0]["original"], "Source[^1]");
+    assert!(!context.to_string().contains("sample"));
+    assert!(external("claim", claim.clone()).is_err());
+    assert!(external("claim", json!({"task":job,"id":b["id"]})).is_err());
+    let mut proposal =
+        json!({"id":id,"task":job,"report":"核查","edits":[{"id":"p","text":"建议"}]});
+    assert!(external("propose", proposal.clone()).is_err());
+    proposal["edits"][0]["text"] = json!("建议[^1]");
+    external("propose", proposal.clone()).unwrap();
+    assert!(external("propose", proposal).is_err());
+    let sub = admin("inspect", a.clone()).unwrap();
+    assert_eq!(sub["changes"][0]["text"], "新[^1]");
+    assert_eq!(sub["draft"]["edits"]["p"], "建议[^1]");
+    let prepare = json!({"id":id,"version":4,"confirm":true,"selected":["p"],"use_draft":["p"]});
+    assert!(external("prepare", prepare.clone()).is_err());
+    admin("discard", json!({"id":id,"version":4})).unwrap();
+    assert!(admin("prepare", prepare).is_err());
+    let new = grant(json!([b])).unwrap();
+    let run = |action: &str| {
+        execute(
+            &s,
+            false,
+            new["token"].as_str().unwrap().into(),
+            action,
+            &json!({"task":new["task"],"id":b["id"],"edits":[],"report":"ok"}),
+        )
+    };
+    run("claim").unwrap();
+    admin("revoke", new.clone()).unwrap();
+    assert!(run("propose").is_err());
+}
