@@ -446,8 +446,8 @@ impl AdminService<'_> {
         ) {
             return self.task_action(action, v);
         }
-        if action == "proof_plan" {
-            return self.proof_plan(v);
+        if matches!(action,"proof_index"|"proof_plan"|"proof_begin"|"proof_finish") {
+            return self.proof_action(action,v);
         }
         if action == "apply" {
             return self.apply(v);
@@ -612,6 +612,7 @@ impl AdminService<'_> {
 
 fn init_schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT,scope_book TEXT NOT NULL DEFAULT '',scope_edition TEXT NOT NULL DEFAULT '',scope_chapter TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS proof_rows(scope TEXT,paragraph TEXT,claim TEXT,started INTEGER,data TEXT NOT NULL,PRIMARY KEY(scope,paragraph));
  CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, hash TEXT, expires INTEGER, data TEXT);
  CREATE TABLE IF NOT EXISTS command_plans(id TEXT PRIMARY KEY,expires INTEGER NOT NULL,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS audit(at INTEGER,id TEXT,actor TEXT,action TEXT,version INTEGER,hash TEXT);
@@ -720,9 +721,10 @@ pub(crate) async fn handle(
         if !enabled(&s) {
             return Err(denied());
         }
-        if matches!(action.as_str(), "begin_model" | "finish_model" | "command_scope" | "command_finalize") {
+        if matches!(action.as_str(), "proof_begin" | "proof_finish" | "begin_model" | "finish_model" | "command_scope" | "command_finalize") {
             return Err(denied());
         }
+        if action=="proof_run"{return proof::run(s,headers,v).await;}
         if action == "run" {
             return tasks::run(s, headers, v).await;
         }

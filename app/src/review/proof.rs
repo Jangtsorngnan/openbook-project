@@ -12,6 +12,7 @@ fn invalid() -> ApiError {
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Pair {
+    kind: String,
     id: String,
     original: String,
     text: String,
@@ -56,12 +57,14 @@ impl Plan {
                 continue;
             }
             rows.push(Pair {
+                kind: row.kind.clone(),
                 id: row.id.clone(),
                 original: original.into(),
                 text: text.into(),
             });
         }
         let total = rows.len();
+        let textual = total + excluded.len();
         let seed = match mode.as_str() {
             "sample" => {
                 let seed = field(v, "seed", 128)?;
@@ -116,26 +119,262 @@ impl Plan {
             revision: ch.hash,
             mode,
             seed,
-            total,
+            total: textual,
             excluded,
             batches,
         })
     }
 }
-impl AdminService<'_> {
-    pub(super) fn proof_plan(&self, v: &Value) -> Result<Value> {
-        if !self.admin {
-            return Err(denied());
-        }
-        let ch = Chapter::load(
-            self.state,
+// A paragraph is charged at most once per source revision and configured model,
+// even across overlapping selections, concurrent clients or process restarts.
+struct Request {
+    plan: Plan,
+    recipient: Value,
+    key: String,
+    fingerprint: String,
+}
+impl Request {
+    fn load(s: &AppState, v: &Value) -> Result<Self> {
+        let chapter = Chapter::load(
+            s,
             field(v, "book", 64)?,
             field(v, "edition", 120)?,
             field(v, "chapter", 128)?,
         )?;
-        let plan = Plan::build(ch, v)?;
-        Ok(json!(plan))
+        let plan = Plan::build(chapter, v)?;
+        let recipient = json!(tasks::upload_recipient(v.get("recipient"), s.ai_enabled)?);
+        if !recipient.is_null() && recipient["mode"] != "byok" {
+            return Err(denied());
+        }
+        let key = digest(
+            json!([
+                plan.book,
+                plan.edition,
+                plan.chapter,
+                plan.revision,
+                recipient["endpoint"],
+                recipient["model"]
+            ])
+            .to_string(),
+        );
+        let fingerprint = digest(json!([plan, recipient]).to_string());
+        Ok(Self {
+            plan,
+            recipient,
+            key,
+            fingerprint,
+        })
     }
+    fn batch(&self, v: &Value) -> Result<&[Pair]> {
+        if v["digest"] != self.fingerprint || v["confirm"] != true || self.recipient.is_null() {
+            return Err(stale());
+        }
+        let index = v["batch"].as_u64().ok_or_else(invalid)?;
+        self.plan
+            .batches
+            .get(index as usize)
+            .map(Vec::as_slice)
+            .ok_or_else(invalid)
+    }
+}
+impl AdminService<'_> {
+    pub(super) fn proof_action(&self, action: &str, v: &Value) -> Result<Value> {
+        if !self.admin {
+            return Err(denied());
+        }
+        if action == "proof_index" {
+            let ch = Chapter::load(
+                self.state,
+                field(v, "book", 64)?,
+                field(v, "edition", 120)?,
+                field(v, "chapter", 128)?,
+            )?;
+            let ids = ch
+                .rows
+                .iter()
+                .filter(|r| {
+                    TRANSLATABLE_KINDS.contains(&r.kind.as_str())
+                        && r.text.as_ref().is_some_and(|t| !t.trim().is_empty())
+                        && ch
+                            .translated
+                            .get(&r.id)
+                            .is_some_and(|t| !t.trim().is_empty())
+                })
+                .map(|r| &r.id)
+                .collect::<Vec<_>>();
+            return Ok(json!({"ids":ids,"revision":ch.hash}));
+        }
+        let r = Request::load(self.state, v)?;
+        if action == "proof_plan" {
+            let mut result = json!(r.plan);
+            result["digest"] = json!(r.fingerprint);
+            result["recipient"] = r.recipient;
+            let mut stmt = self
+                .db
+                .prepare("SELECT started,data FROM proof_rows WHERE scope=? AND paragraph=?")
+                .map_err(db_error)?;
+            let mut completed = 0;
+            let mut failures = 0;
+            for row in result["batches"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .flat_map(|b| b.as_array_mut().unwrap())
+            {
+                let existing: Option<(u64, String)> = stmt
+                    .query_row(params![r.key, row["id"].as_str()], |q| {
+                        Ok((q.get(0)?, q.get(1)?))
+                    })
+                    .optional()
+                    .map_err(db_error)?;
+                let status = if let Some((at, data)) = existing {
+                    if data.is_empty() {
+                        if now() > at + 120 {
+                            failures += 1;
+                            "unknown"
+                        } else {
+                            "running"
+                        }
+                    } else if data == "failed" {
+                        failures += 1;
+                        "failed"
+                    } else {
+                        row["result"] = serde_json::from_str(&data).map_err(db_error)?;
+                        completed += 1;
+                        "done"
+                    }
+                } else {
+                    "unchecked"
+                };
+                row["status"] = json!(status);
+            }
+            result["completed"] = json!(completed);
+            result["failed"] = json!(failures);
+            return Ok(result);
+        }
+        let batch = r.batch(v)?;
+        let claim = field(v, "claim", 64)?;
+        let mut selected = vec![];
+        for row in batch {
+            if action == "proof_begin" {
+                let n=self.db.execute("INSERT OR IGNORE INTO proof_rows(scope,paragraph,claim,started,data) VALUES(?,?,?,?,'')",params![r.key,row.id,claim,now()]).map_err(db_error)?;
+                if n == 1 {
+                    selected.push(row)
+                }
+            } else {
+                let pending:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM proof_rows WHERE scope=? AND paragraph=? AND claim=? AND data='')",params![r.key,row.id,claim],|q|q.get(0)).map_err(db_error)?;
+                if pending {
+                    selected.push(row)
+                }
+            }
+        }
+        if selected.is_empty()
+            || json!(selected.iter().map(|r| &r.id).collect::<Vec<_>>()) != v["ids"]
+        {
+            return Err(stale());
+        }
+        if action == "proof_begin" {
+            if v["endpoint"] != r.recipient["endpoint"] || v["model"] != r.recipient["model"] {
+                return Err(denied());
+            }
+            self.audit(claim, "admin", "proof_begin", 0, &r.fingerprint)?;
+            return Ok(
+                json!({"instruction":"精校本站公开书稿的现译。逐段比对原文，报告中指出风险类别、段号与依据；仅提出必要的完整译文建议。","context":{
+                 "edition":r.plan.edition,
+                 "originals":selected.iter().map(|p|json!({"id":p.id,"original":p.original})).collect::<Vec<_>>(),
+                 "changes":selected.iter().map(|p|json!({"id":p.id,"text":p.text})).collect::<Vec<_>>()
+                }}),
+            );
+        }
+        // proofread already checked exact ID coverage, duplicate edits and response shape.
+        let response = &v["response"];
+        let edits = response["edits"].as_array();
+        let valid = edits.is_some_and(|items| {
+            items.iter().all(|edit| {
+                let Some(row) = selected.iter().find(|p| edit["id"] == p.id) else {
+                    return false;
+                };
+                let Some(text) = edit["text"].as_str() else {
+                    return false;
+                };
+                text != row.text
+                    && crate::chapter::extract_footnotes(&row.original)
+                        == crate::chapter::extract_footnotes(text)
+                    && crate::chapter::validate_single_edit(
+                        &crate::chapter::BlockRow {
+                            id: row.id.clone(),
+                            kind: row.kind.clone(),
+                            text: Some(row.original.clone()),
+                            image: None,
+                            level: None,
+                        },
+                        text,
+                    )
+                    .is_ok()
+            })
+        });
+        for row in selected {
+            let data = if valid {
+                let suggestion = edits
+                    .unwrap()
+                    .iter()
+                    .find(|e| e["id"] == row.id)
+                    .map(|e| &e["text"]);
+                json!({"report":response["report"],"suggestion":suggestion,"batch":claim})
+                    .to_string()
+            } else {
+                "failed".into()
+            };
+            self.db
+                .execute(
+                    "UPDATE proof_rows SET data=? WHERE scope=? AND paragraph=? AND claim=?",
+                    params![data, r.key, row.id, claim],
+                )
+                .map_err(db_error)?;
+        }
+        self.audit(
+            claim,
+            "byok",
+            if valid { "proof_done" } else { "proof_failed" },
+            0,
+            &r.fingerprint,
+        )?;
+        Ok(json!({"ok":valid,"usage":response["usage"]}))
+    }
+}
+
+pub(super) async fn run(s: Arc<AppState>, headers: HeaderMap, mut v: Value) -> Result<Value> {
+    if !s.ai_enabled
+        || headers.contains_key(header::AUTHORIZATION)
+        || !routes::is_admin_req(&s, &headers)
+    {
+        return Err(denied());
+    }
+    let config = tasks::model_config(&v)?;
+    let _permit = s
+        .ai_inflight
+        .try_acquire()
+        .map_err(|_| ApiError::conflict("模型任务繁忙"))?;
+    v["llm"] = Value::Null;
+    v["claim"] = json!(secret());
+    v["endpoint"] = json!(config.base_url);
+    v["model"] = json!(config.model);
+    let start = s.clone();
+    let input = v.clone();
+    let context = tokio::task::spawn_blocking(move || {
+        execute(&start, true, String::new(), "proof_begin", &input)
+    })
+    .await
+    .map_err(db_error)??;
+    let result = crate::ai::proofread(&config, &context).await;
+    if !routes::is_admin_req(&s, &headers) {
+        return Err(denied());
+    }
+    v["response"] = result.unwrap_or(Value::Null);
+    let end = s.clone();
+    tokio::task::spawn_blocking(move || execute(&end, true, String::new(), "proof_finish", &v))
+        .await
+        .map_err(db_error)?
 }
 #[cfg(test)]
 mod tests {

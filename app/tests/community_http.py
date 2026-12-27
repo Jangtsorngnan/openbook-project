@@ -706,11 +706,64 @@ def test_command_planner(binary,data):
                       "command model received raw submission IDs or receipt")
             check(trees(data)==before,"command planner/approved admin metadata actions modified book files")
 
+def test_manuscript(binary,data):
+    # Use only the 48 prompt-side fields. Neither answer keys nor annotations leave this process.
+    rows=json.loads((Path(__file__).parent/"review-quality/gold.json").read_text(encoding="utf-8"))
+    ids=[r["id"] for r in rows]
+    assert len(ids)==len(set(ids))==48
+    folder=data/"books"/KEY/"数据"
+    write_json(folder/"原文/C001.json",[dict(id=r["id"],text=r["source"],kind="paragraph") for r in rows])
+    tr={r["id"]:r["draft"] for r in rows}
+    write_json(folder/"V1/C001.json",tr)
+    before=trees(data)
+    replies=[(200,provider_response(edits=[],reviewed=ids[n:n+6])) for n in range(0,48,6)]
+    replies[1]=(200,provider_response(edits=[],reviewed=ids[6:10]))
+    replies[2]=(503,{})
+    with provider(replies) as (llm,calls):
+        profile=dict(id="book",mode="byok",label="Mock",endpoint=llm["base_url"]+"/chat/completions",model=llm["model"])
+        scope=dict(book=KEY,chapter=CHAPTER,edition=EDITION,mode="range",first=ids[0],last=ids[-1],recipient=profile)
+        with server(data,binary,recipients=[profile]) as c:
+            assert_denied(c.guest("proof_plan",scope),"guest chapter plan")
+            assert_denied(c.admin("proof_plan",dict(scope,book=OTHER)),"unpublished book")
+            assert_denied(c.admin("proof_plan",dict(scope,edition="JA")),"unpublished edition")
+            assert_denied(c.admin("proof_begin",scope),"internal claim")
+            sample=dict(scope,mode="sample",count=10,seed="blind")
+            p=c.ok("proof_plan",sample)
+            ordered=sorted(ids,key=lambda i:hashlib.sha256(json.dumps(["blind",p["revision"],i],separators=(",",":")).encode()).digest())[:10]
+            assert [r["id"] for b in p["batches"] for r in b]==sorted(ordered)
+            p=c.ok("proof_plan",scope)
+            assert [len(b) for b in p["batches"]]==[6]*8 and not calls
+            args=dict(scope,digest=p["digest"],llm=llm,confirm=True,batch=0,ids=ids[:6])
+            for tampered in [dict(confirm=False),dict(ids=ids[:4]),dict(llm=dict(llm,model="wrong")),dict(first=ids[1])]:
+                assert_denied(c.admin("proof_run",dict(args,**tampered)),"tampered proof request")
+            assert not calls
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results=list(pool.map(lambda _:c.admin("proof_run",args)[0],range(2)))
+            assert sorted(results)==[200,409] and len(calls)==1
+            for i in range(1,8):
+                result=c.ok("proof_run",dict(args,batch=i,ids=ids[6*i:6*i+6]))
+                assert result["ok"]==(i not in (1,2))
+            result=c.ok("proof_plan",scope)
+            assert (result["completed"],result["failed"])==(36,12)
+            assert len(calls)==8 and trees(data)==before
+            for i,(_,wire) in enumerate(calls):
+                context=json.loads(wire["messages"][-1]["content"])["context"]
+                assert [x["id"] for x in context["changes"]]==ids[i*6:i*6+6]
+                assert not wire.get("tools") and PRIVATE not in str(wire) and "annotation" not in str(wire)
+        with server(data,binary,recipients=[profile]) as c:
+            assert c.ok("proof_plan",sample)["completed"]+c.ok("proof_plan",sample)["failed"]==10
+            assert_denied(c.admin("proof_run",args),"restart replay")
+            write_json(folder/"V1/C001.json",dict(tr,**{ids[0]:"新译"}))
+            assert_denied(c.admin("proof_run",args),"old revision")
+            assert len(calls)==8
+            assert c.ok("list",{})["items"]==[]
+        assert KEY_AI.encode() not in (data/"review.sqlite3").read_bytes()
+
 def main():
     p=ArgumentParser(description=__doc__);p.add_argument("--rust-bin",type=Path,required=True)
     args=p.parse_args();binary=args.rust_bin.resolve(strict=True)
     failed=[]
-    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_byok_coverage,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination,test_command_planner]
+    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_byok_coverage,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination,test_command_planner,test_manuscript]
     for case in tests:
         with tempfile.TemporaryDirectory(prefix="openbook-review-http-") as tmp:
             data=Path(tmp)/"site";setup(data)
