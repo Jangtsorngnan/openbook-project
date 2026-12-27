@@ -1,7 +1,9 @@
 """Real Web reader: optional tools, independent panels, split order, settings memory."""
+import argparse
 import os
 from pathlib import Path
-from playwright.sync_api import expect
+import tempfile
+from playwright.sync_api import expect, sync_playwright
 from contract import server
 from browser_parity import choose_view, open_advanced
 
@@ -10,7 +12,7 @@ def exercise(binary, automation, root):
     from browser_parity import create_book
     data=root/'ai-ui'
     create_book(data,'test','伴读测试书',long=True)
-    with server(root,data,binary) as port:
+    with server(root,data,binary,ai=True) as port:
         origin=f'http://127.0.0.1:{port}'
         browser=automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'),args=['--no-sandbox'])
         try:
@@ -26,6 +28,7 @@ def exercise(binary, automation, root):
                 page.goto(origin)
                 expect(page.locator('#grid .card')).to_have_count(1)
                 expect(page.locator('#aiToggleShelf')).to_be_hidden()
+                if width==1440:assert page.request.get(origin+'/api/books').json()['ai_available'] is True
                 expect(page.locator('#searchField')).to_be_hidden()
                 page.locator('#advancedSearch > summary').click()
                 expect(page.locator('#searchField')).to_be_visible()
@@ -202,6 +205,16 @@ def exercise(binary, automation, root):
                     expect(page.locator('#content p').first).to_contain_text('C001')
                     assert_mobile_split()
                 expect(page.locator('#aiTools nav')).to_be_hidden()
+                if width>900:
+                    page.locator('#blk-copy .copy-open').press('Enter')
+                    expect(page.locator('#copy-menu')).to_be_visible()
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#copy-menu')).to_be_hidden()
+                    expect(drawer).to_be_visible()
+                    page.locator('#aiTools summary').click()
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#aiTools nav')).to_be_hidden()
+                    expect(drawer).to_be_visible()
                 if os.getenv('OPENBOOK_SCREENSHOTS') and width in (1440,390):
                     dest=Path(os.environ['OPENBOOK_SCREENSHOTS']);dest.mkdir(parents=True,exist_ok=True)
                     page.screenshot(path=dest/f'web-tools-{width}.png')
@@ -293,6 +306,7 @@ def exercise(binary, automation, root):
                     if width>900:choose_view(page,'desk')
                     else:choose_view(page,'pure')
                     assert len(received)==10
+                    if width>900:check_cancelled_requests(page,tab)
                 page.locator('#aiClose').click()
                 expect(drawer).to_be_hidden()
                 if width>900:
@@ -321,3 +335,40 @@ def exercise(binary, automation, root):
                 context.close()
         finally: browser.close()
     print('PASS desktop/mobile split (real chapter above AI), reference focus, modes, keyboard, settings memory, credential privacy and no unsolicited requests')
+
+
+def check_cancelled_requests(page,tab):
+    # Simulate late responses even if the transport ignores cancellation.
+    page.evaluate("""()=>{
+      const real=window.fetch;
+      window.fetch=(url,opts)=>!['/api/ai/test','/api/ai/chat'].includes(url)?real(url,opts):
+        new Promise(resolve=>window.lateAI={resolve,signal:opts.signal});
+    }""")
+    page.locator('#aiPrompt').fill('清空前的问题')
+    page.locator('#aiSendBtn').click()
+    expect(page.locator('#aiSendBtn')).to_be_disabled()
+    page.locator('#aiTools summary').click()
+    page.locator('#aiClearChat').click()
+    assert page.evaluate('lateAI.signal.aborted')
+    page.evaluate("lateAI.resolve(new Response(JSON.stringify({answer:'不应出现的旧回答'})))")
+    expect(page.locator('#aiSendBtn')).to_be_enabled()
+    expect(page.locator('#aiMessages')).not_to_contain_text('不应出现的旧回答')
+
+    tab('settings')
+    page.locator('#aiModel').fill('stale-test-model')
+    page.locator('#aiTestBtn').click()
+    expect(page.locator('#aiTestBtn')).to_be_disabled()
+    page.locator('#aiModel').fill('newly-saved-model')
+    page.locator('#aiSaveBtn').click()
+    assert page.evaluate('lateAI.signal.aborted')
+    page.evaluate("lateAI.resolve(new Response(JSON.stringify({model:'stale-test-model'})))")
+    expect(page.locator('#aiTestBtn')).to_be_enabled()
+    assert page.evaluate('JSON.parse(localStorage.getItem("obl.ai.config.v1")).model')=='newly-saved-model'
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rust-bin',type=Path,required=True)
+    args=parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='openbook-reader-ai-') as tmp,sync_playwright() as automation:
+        exercise(args.rust_bin.resolve(),automation,Path(tmp))

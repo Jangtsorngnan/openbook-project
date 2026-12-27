@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import tempfile
+import time
 from urllib.parse import urlparse,parse_qs
 from collections import Counter
 from playwright.sync_api import expect, sync_playwright
@@ -15,15 +16,17 @@ def fixture(root):
     bookid='b123456789abc'
     write_json(book/'项目.json',{'reader_id':bookid,'title':'参照测试','source_language':'de','edition':'V2','target_language':'zh','edition_languages':{'V1':'zh','V2':'zh','V3':'en','V4':'ja'}})
     write_json(book/'原文/C001.json',[
-        {'id':'C001-P001','kind':'paragraph','text':'ORIGINAL German source [^C001-N001]'},
+        {'id':'C001-P001','kind':'paragraph','text':'ORIGINAL German source [^C001-N001] [^C001-N002]'},
         {'id':'C001-P002','kind':'paragraph','text':'ORIGINAL SECOND DIFFERENT'},
         {'id':'C001-N001','kind':'note','text':'ORIGINAL NOTE'},
+        {'id':'C001-N002','kind':'note','text':'ORIGINAL LINKED NOTE'},
     ])
     write_json(book/'原文/C002.json',[{'id':'C002-N001','kind':'note','text':'ORIGINAL REMOTE NOTE'}])
     write_json(book/'V1/C001.json',{'C001-P001':'旧版中文','C001-P002':'旧版第二段','C001-N001':'旧版注释'})
     write_json(book/'V2/C001.json',{'C001-P001':'现译中文 [^C001-N001]','C001-P002':'现译第二段','C001-N001':'现译注释'})
     write_json(book/'V2/C002.json',{'C002-N001':'不是英文参照注释'})
-    write_json(book/'V3/C001.json',{'C001-P001':'English reference [^C001-N001] [^C002-N001]'})
+    write_json(book/'V3/C001.json',{'C001-P001':'English reference [^C001-N001] [^C001-N002] [^C002-N001]',
+                                  'C001-N002':'English linked note'})
     write_json(book/'V3/C002.json',{'C002-N001':'English remote note'})
     write_json(book/'V4/C001.json',{})
     return root/'reference-library',bookid
@@ -33,14 +36,19 @@ def exercise(binary,automation,root):
     lib,bookid=fixture(root)
     browser=automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'),args=['--no-sandbox'])
     with server(root,root/'reference-site',binary,direct=lib) as port:
-        page=browser.new_page(viewport={'width':1440,'height':900},service_workers='block')
+        origin=f'http://127.0.0.1:{port}'
+        chapter_url=origin+'/?mode=pure#/read/'+bookid+'/C001'
+        note_url=chapter_url+'/C001-N002'
+        def new_page():
+            page=browser.new_page(viewport={'width':1440,'height':900},service_workers='block')
+            page.route('**/api/public-sources',lambda r:r.fulfill(json=[],headers={'X-OpenBook-Registry':'configured'}))
+            page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
+            page.context.grant_permissions(['clipboard-read','clipboard-write'],origin=origin)
+            return page
+        page=new_page()
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
-        page.route('**/api/public-sources',lambda r:r.fulfill(json=[],headers={'X-OpenBook-Registry':'configured'}))
-        page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
-        origin=f'http://127.0.0.1:{port}'
-        page.context.grant_permissions(['clipboard-read','clipboard-write'],origin=origin)
-        page.goto(origin+'/?mode=pure#/read/'+bookid+'/C001')
+        page.goto(chapter_url)
         first=page.locator('#content [data-id=C001-P001]')
         second=page.locator('#content [data-id=C001-P002]')
         expect(first).to_contain_text('现译中文')
@@ -78,6 +86,8 @@ def exercise(binary,automation,root):
         expect(first.locator('.reading-note')).to_have_text('—')
         first.locator('.fnref[data-note=C002-N001]').click()
         expect(first.locator('.reading-note')).to_have_text('English remote note')
+        page.goto(note_url)
+        expect(first.locator('.reading-note')).to_have_text('English linked note')
         page.locator('#mode-zh').click()
         expect(first).to_contain_text('现译中文')
         page.locator('#mode-en').click()
@@ -129,9 +139,9 @@ def exercise(binary,automation,root):
         assert not errors,errors
         page.close()
         # Emulate opaque browser/private package chapters (no embedded version
-        # maps). The real server responds to an explicit alternate edition,
-        # allowing us to delay one response and fail/retry another exactly once.
-        page=browser.new_page(viewport={'width':1440,'height':900},service_workers='block')
+        # maps). Keep the alternate chapter requests observable and controllable.
+        page=new_page()
+        page.add_init_script(f"localStorage.setItem('obl.quickReference.{bookid}','V1'); localStorage.setItem('obl.copyMode','parallel')")
         pending=[];calls=Counter()
         def send_rows(route):
             response=route.fetch()
@@ -141,23 +151,41 @@ def exercise(binary,automation,root):
         def mock_opaque(route):
             edition=parse_qs(urlparse(route.request.url).query).get('edition',['V2'])[0]
             calls[edition]+=1
-            if edition=='V3' and calls[edition]==1:
+            if edition=='V3':
                 pending.append(route)
             elif edition=='V4' and calls[edition]==1:
                 route.fulfill(status=503,json={'error':'temporary test failure'})
             else:send_rows(route)
-        page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
+        def deliver_reference():
+            deadline=time.monotonic()+5
+            while not pending and time.monotonic()<deadline:
+                page.wait_for_timeout(20)
+            assert len(pending)==1,pending
+            send_rows(pending.pop())
         page.route('**/api/book/**/chapter/C001*',mock_opaque)
-        page.goto(origin+'/?mode=pure#/read/'+bookid+'/C001')
+        page.goto(chapter_url)
         first=page.locator('#content [data-id=C001-P001]')
         expect(first).to_contain_text('现译中文')
+        # A saved copy mode must load the chosen reference without requiring a view switch.
+        assert calls['V1']==0,calls
+        first.locator('.read-cell').click()
+        copy=page.locator('#blk-copy .copy-default')
+        page.evaluate("navigator.clipboard.writeText('previous clipboard')")
+        with page.expect_response(lambda response: 'edition=V1' in response.url):
+            copy.click()
+            expect(page.locator('#toast')).to_contain_text('正在读取参照')
+        assert page.evaluate('navigator.clipboard.readText()')=='previous clipboard'
+        page.locator('#blk-copy .copy-open').click()
+        expect(page.locator('#copy-menu [data-copy=para]')).to_be_visible()
+        page.keyboard.press('Escape')
+        copy.click()
+        page.wait_for_function(r"async()=> (await navigator.clipboard.readText()).replaceAll('\r\n','\n')==='参照：\n旧版中文\n\n译文：\n现译中文'")
         choose('V3')
         page.locator('#mode-en').click()
         expect(first).to_contain_text('正在读取参照')
         choose('V1')
         expect(first).to_have_text('旧版中文')
-        assert len(pending)==1,pending
-        send_rows(pending.pop())
+        deliver_reference()
         # Once that delayed response reaches the page it must fill only V3's cache.
         page.wait_for_timeout(100)
         expect(first).to_have_text('旧版中文')
@@ -177,9 +205,15 @@ def exercise(binary,automation,root):
         page.locator('#mode-zh').click();page.locator('#mode-en').click()
         expect(first).to_have_text('—')
         assert calls['V4']==2,calls
+        # A cold deep link must expand the note when its reference arrives.
+        choose('V3')
+        page.goto(note_url)
+        expect(first).to_contain_text('正在读取参照')
+        deliver_reference()
+        expect(first.locator('.reading-note')).to_have_text('English linked note')
         page.close()
     browser.close()
-    print('PASS concrete reference: original, same-language and English editions; missing references, cross-chapter note, original search, paired AI and private draft isolation')
+    print('PASS concrete reference: original, same-language and English editions; cold copy, linked and cross-chapter notes, retries, paired AI and private draft isolation')
 
 
 if __name__=='__main__':

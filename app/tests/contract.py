@@ -133,6 +133,7 @@ def expect_secret_free(value):
 
 def site_shelf(value):
     assert value["direct_view"] is False
+    assert value["ai_available"] is False
     expect_secret_free(value)
     assert value["admin"] is False
     assert len(value["books"]) == 1
@@ -255,11 +256,13 @@ def unused_port(host="127.0.0.1"):
 
 @contextmanager
 def server(root, data, binary, direct=None, site_only_flag=True, workspace=None,
-           host="127.0.0.1", shared=None, shared_env=False):
+           host="127.0.0.1", shared=None, shared_env=False, ai=False):
     port = unused_port(host)
     env = {k: v for k,v in os.environ.items() if not k.startswith("OBL_")}
     env["OBL_DATA"] = str(data)
     env["OBL_WEB_DIR"] = str(ROOT / "app/web")
+    if ai:
+        env["OBL_ENABLE_AI"] = "1"
     if direct:
         env["OBL_BOOKS_DIR"] = str(direct)
     command = [str(binary), "serve", "--host", host, "--port", str(port)]

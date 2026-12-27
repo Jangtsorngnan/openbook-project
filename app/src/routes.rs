@@ -487,6 +487,7 @@ pub async fn get_books(
                     "admin": admin,
                     "direct_view": state.direct,
                     "shared_library": state.shared_library_addr.is_some(),
+                    "ai_available": state.ai_enabled && state.shared_library_addr.is_none(),
                     "library_downloads": personal,
                     "personal_local": personal_local,
                     "books": books

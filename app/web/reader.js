@@ -814,9 +814,9 @@ const Reader=(() => {
     };
     document.addEventListener('pointerdown',e=>{if(!e.target.closest('#more,#menu'))$('#menu').hidden=true});
     document.addEventListener('keydown',e=>{
-      if(e.key!=='Escape')return;
-      $('#menu').hidden=true;
-      if(document.body.classList.contains('drawer'))$('#veil').click();
+      if(e.key!=='Escape'||e.defaultPrevented||!copyMenu.hidden||$('#aiTools').open)return;
+      if(!$('#menu').hidden){e.preventDefault();$('#menu').hidden=true;return;}
+      if(document.body.classList.contains('drawer')){e.preventDefault();$('#veil').click();}
     });
     $('#menu').onclick=()=>{$('#menu').hidden=true};
     $('#restoreParagraph').onclick=()=>{
@@ -1042,9 +1042,10 @@ const Reader=(() => {
   const findResults=$('#find-results');
   const findCount=$('#find-count');
   let findRun=0, findTimer, findOwner, searchJump;
+  let pendingReadingJump;
   const chapterCache=new Map();
 
-  function readingJumpTarget(id,source=state.primary==='en'){
+  function readingJumpTarget(id,source){
     const row=entry(id);
     if(row?.hidden&&!asReader()){
       const note=openDeskNote(id);
@@ -1053,10 +1054,33 @@ const Reader=(() => {
     if(row)return {row,target:row};
     if(!asReader()||state.blockById.get(id)?.kind!=='note')return null;
     const refs=[...content.querySelectorAll('.fnref[data-note="'+CSS.escape(id)+'"]')];
-    const ref=refs.find(el=>el.closest('.read-cell')?.dataset.display===(source?'source':'current'))||refs[0];
+    const step=source===undefined?defaultDisplay():source?'source':'current';
+    const display=el=>el.closest('.read-cell')?.dataset.display;
+    const ref=refs.find(el=>display(el)===step)||refs[0];
     const anchor=ref?.closest('.passage');
-    if(!anchor||!toggleReadingNote(anchor,id,source?'source':'current',true))return null;
+    if(!anchor||!toggleReadingNote(anchor,id,source===undefined?(display(ref)||step):step,true))return null;
     return {row:anchor,target:anchor.querySelector('.reading-note')};
+  }
+
+  function finishReadingJump(){
+    const jump=pendingReadingJump;
+    if(!jump)return false;
+    const {id,chapter,token,step}=jump;
+    if(token!==navigation||chapter!==state.current||!asReader()||step!==defaultDisplay()){
+      pendingReadingJump=null;
+      return false;
+    }
+    const loads=referenceLoads.get(chapter);
+    if((!entry(id)||state.blockById.get(id)?.kind==='note')&&loads?.get(step)==='loading')return false;
+    const resolved=readingJumpTarget(id);
+    if(!resolved&&pairMode()&&loads?.get(selectedReference())==='loading')return false;
+    pendingReadingJump=null;
+    if(!resolved)return false;
+    const el=resolved.target;
+    el.scrollIntoView({block:'center'});selectPair(resolved.row);
+    el.classList.remove('search-hit-flash');void el.offsetWidth;el.classList.add('search-hit-flash');
+    setTimeout(()=>el.classList.remove('search-hit-flash'),2800);refreshEinkBar();
+    return true;
   }
 
   function showHit(id,source){
@@ -1334,14 +1358,9 @@ const Reader=(() => {
     openChapter(code,{restoreFocus:!asReader(),loaded:true});
     if(asReader())requestAnimationFrame(()=>{
       if(token!==navigation||!state.current)return;
-      if(restore){
-        const resolved=readingJumpTarget(jump,hit?.source);
-        if(resolved){
-          const el=resolved.target;
-          el.scrollIntoView({block:'center'});selectPair(resolved.row);
-          el.classList.remove('search-hit-flash');void el.offsetWidth;el.classList.add('search-hit-flash');
-          setTimeout(()=>el.classList.remove('search-hit-flash'),2800);refreshEinkBar();
-        }
+      if(jump&&!hit&&(restore||jump.startsWith(code+'-'))){
+        pendingReadingJump={id:jump,chapter:state.current,token,step:defaultDisplay()};
+        finishReadingJump();
       }
       else if(turn)readerWrap.scrollTop=turn.delta>0?0:readerWrap.scrollHeight;
       else restoreReadingPosition();
@@ -1562,6 +1581,8 @@ const Reader=(() => {
         }
       }
       refreshVisibleNotes(edition);
+      if(pendingReadingJump?.chapter===ch)finishReadingJump();
+      if(menuTrigger&&copyMenu.dataset.pending==='true')renderCopyMenu(menuTrigger);
       scheduleAiContext();
     });
     return true;
@@ -2606,9 +2627,9 @@ const Reader=(() => {
       const blk = e.target.closest?.('.blk');
       if ((blk && blk.dataset.display === 'current') || e.target.closest?.('.blk-note')) e.preventDefault();
     }
-    if (e.key === 'Escape') {
-      const blk = e.target.closest?.('.blk');
-      if (blk) blk.blur();
+    if (e.key === 'Escape' && copyMenu.hidden) {
+      const editable=e.target.closest?.('[contenteditable="true"]');
+      if(editable){e.preventDefault();editable.blur();}
     }
   });
 
@@ -3445,6 +3466,7 @@ const Reader=(() => {
       ?.dataset.copy||defaultCopyMode(selected);
   }
   let menuTrigger=null;
+  const copyReferenceStatus=$('#copy-reference-status');
 
   function readingRange(){
     const sel=window.getSelection();
@@ -3515,8 +3537,7 @@ const Reader=(() => {
     }
     return ids.size?{text,ids:[...ids],source:sides.size===1?[...sides][0]:null,steps,selectedSteps}:null;
   }
-  function copyData(trigger){
-    const selection=selectionInfo();
+  function copyData(trigger,{selection=selectionInfo(),loadReference=false}={}){
     const refRow=trigger.closest('.reference-copy')?wsList.querySelector('.ws-row.focus'):null;
     const focused=refRow||entry(getFocus())||visibleTextBlock(null);
     const ids=selection?selection.ids:[focused?.dataset.id].filter(Boolean);
@@ -3526,10 +3547,12 @@ const Reader=(() => {
       const step=selection?.steps.get(id)||focused?.dataset.display||
         (pairMode()?focused?.dataset.copyDisplay:focused?.querySelector('.read-cell')?.dataset.display)||'current';
       const reference=step==='current'?counterpartStep(id,'current'):step;
+      if(loadReference)loadReferenceEdition(reference,ch,true);
       return {
         paragraph:stepTextOf(ch,id,step), isTranslation:step==='current',
         translation:stepTextOf(ch,id,'current'),
         reference:stepTextOf(ch,id,reference),
+        referenceStatus:referenceLoads.get(ch)?.get(reference),
       };
     }).filter(Boolean);
     return {selection,rows};
@@ -3587,11 +3610,9 @@ const Reader=(() => {
     if(returnFocus)trigger.focus({preventScroll:true});
     syncCopyControls();
   }
-  function openCopyMenu(trigger,keyboard){
-    if(menuTrigger===trigger){closeCopyMenu();return}
-    closeCopyMenu();
-    const data=copyData(trigger),{selection,rows}=data;
-    if(!rows.length&&!selection)return;
+  function renderCopyMenu(trigger,keyboard=false,loadReference=false){
+    const data=copyData(trigger,{loadReference}),{selection,rows}=data;
+    if(!rows.length&&!selection){closeCopyMenu();return}
     $('#menu').hidden=true;
     const preferred=preferredCopyMode(!!selection);
     const mode=copyModeAvailable(preferred,data)?preferred:defaultCopyMode(!!selection);
@@ -3600,7 +3621,10 @@ const Reader=(() => {
       item.setAttribute('aria-checked',String(!item.hidden&&item.dataset.copy===mode));
       return !item.hidden;
     });
-    if(!visible.length)return;
+    const pending=rows.some(row=>row.referenceStatus==='loading');
+    copyReferenceStatus.hidden=!pending;
+    copyMenu.dataset.pending=String(pending);
+    if(!visible.length&&!pending){closeCopyMenu();return}
     menuTrigger=trigger;
     trigger.setAttribute('aria-expanded','true');
     copyMenu.hidden=false;
@@ -3620,7 +3644,12 @@ const Reader=(() => {
     }
     copyMenu.style.left=left+'px';
     copyMenu.style.top=top+'px';
-    if(keyboard)(visible.find(item=>item.dataset.copy===mode)||visible[0]).focus({preventScroll:true});
+    if(keyboard)(visible.find(item=>item.dataset.copy===mode)||visible[0])?.focus({preventScroll:true});
+  }
+  function openCopyMenu(trigger,keyboard){
+    if(menuTrigger===trigger){closeCopyMenu();return}
+    closeCopyMenu();
+    renderCopyMenu(trigger,keyboard,true);
   }
   function bindCopy(){
     // 鼠标按下按钮时不移动正文插入点，也不改变选区。
@@ -3639,9 +3668,16 @@ const Reader=(() => {
     if(blkAskAi)blkAskAi.addEventListener('click',triggerAskAi);
     for(const trigger of copyTriggers)trigger.onclick=e=>openCopyMenu(trigger,e.detail===0);
     for(const button of defaultCopyButtons)button.onclick=()=>{
-      const data=copyData(button);
-      const mode=preferredCopyMode(!!data.selection);
+      const selection=selectionInfo(),mode=preferredCopyMode(!!selection);
+      const needsReference=copyFields[mode].includes('reference');
+      const data=copyData(button,{selection,loadReference:needsReference});
       closeCopyMenu();
+      if(needsReference&&data.rows.some(row=>row.referenceStatus==='loading')){
+        toast('正在读取参照，请稍后再复制');return;
+      }
+      if(needsReference&&!copyModeAvailable(mode,data)){
+        toast('没有可复制的参照，可在菜单切换模式',true);return;
+      }
       copyAction(copyModeAvailable(mode,data)?mode:defaultCopyMode(!!data.selection),data);
     };
     copyMenu.onclick=e=>{
@@ -3655,18 +3691,20 @@ const Reader=(() => {
     });
     document.addEventListener('keydown',e=>{
       if(!menuTrigger)return;
-      if(e.key==='Escape'){closeCopyMenu(copyMenu.contains(document.activeElement));return}
+      if(e.key==='Escape'){e.preventDefault();closeCopyMenu(copyMenu.contains(document.activeElement));return}
       if(!['ArrowUp','ArrowDown'].includes(e.key))return;
       if(!copyMenu.contains(e.target)&&e.target!==menuTrigger)return;
       e.preventDefault();
       const list=[...copyMenu.querySelectorAll('button:not([hidden])')],i=list.indexOf(document.activeElement);
+      if(!list.length)return;
       const next=e.key==='ArrowDown'?i+1:i<=0?list.length-1:i-1;
       list[next%list.length].focus({preventScroll:true});
     });
     document.addEventListener('focusin',e=>{
       if(menuTrigger&&!copyMenu.contains(e.target)&&e.target!==menuTrigger)closeCopyMenu();
     });
-    wsList.addEventListener('scroll',()=>closeCopyMenu(),{passive:true});
+    const referenceCopy=$('.reference-copy');
+    wsList.addEventListener('scroll',()=>{if(referenceCopy.contains(menuTrigger))closeCopyMenu();},{passive:true});
   }
 
   function bindExtraReference(){

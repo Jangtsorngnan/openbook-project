@@ -112,13 +112,14 @@ jobs:
           retention-days: 3
       - name: Build reader without optional AI models
         run: cargo +stable build --manifest-path app/Cargo.toml --locked --release --no-default-features
-      - name: Exercise folded notes and reference versions in the reader browser
+      - name: Exercise folded notes, reference versions and AI in the reader browser
         if: matrix.platform == 'linux-x64'
         run: |
           export OPENBOOK_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -x "$OPENBOOK_CHROMIUM"
           python app/tests/reader-notes-browser.py --rust-bin "${{ matrix.binary }}"
           python app/tests/reference-switch-browser.py --rust-bin "${{ matrix.binary }}"
+          python app/tests/reader-ai-browser.py --rust-bin "${{ matrix.binary }}"
           OPENBOOK_RUST_BIN="${{ matrix.binary }}" python app/tests/reference-adversarial-browser.py
           OPENBOOK_RUST_BIN="${{ matrix.binary }}" python app/tests/offline-browser.py OfflineBrowser.test_direct_reader_does_not_offer_unsupported_offline_save OfflineBrowser.test_remove_offline_snapshot_from_private_shelf_retains_favorite OfflineBrowser.test_switch_to_direct_preserves_drafts_not_old_site_shelf
       - name: Smoke-test local search benchmark (no external services)

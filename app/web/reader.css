@@ -584,6 +584,8 @@ body[data-view=parallel] #blk-quick,body[data-view=pure] #blk-quick,body[data-vi
   background:color-mix(in srgb,var(--tone) 9%,var(--paper));
 }
 #copy-menu button:is(:hover,:focus-visible,[aria-checked=true]){background:var(--accent-soft)}
+#copy-reference-status{padding:6px 12px;font:12px/1.45 var(--ui);color:var(--muted)}
+#copy-reference-status:not([hidden]){display:block}
 #copy-menu [aria-checked=true]::after{content:'';width:4px;height:8px;margin-inline-start:auto;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
 #selection-tools{display:none;color:var(--green);height:32px}
 #selection-tools .copy-default{display:grid;place-items:center;width:27px;padding:0}

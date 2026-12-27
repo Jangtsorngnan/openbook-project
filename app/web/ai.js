@@ -326,8 +326,10 @@
   let researchInitializedSelection = false;
   let lastResearchResult = null;
   let chatBusy = false;
+  let chatRequest = null;
   let researchBusy = false;
   let testingConnection = false;
+  let connectionTest = null;
 
   const drawer = $('#aiDrawer');
   if (!drawer) return;
@@ -357,6 +359,7 @@
   }
   enableControl?.addEventListener('change', () => {
     enabled = enableControl.checked;
+    if(!enabled){chatRequest?.abort();cancelConnectionTest();}
     setPreference(ENABLE_KEY, enabled);
     syncPreferences();
     if(enabled)openFromPreferences();
@@ -718,6 +721,7 @@
       .map(m => ({ role: m.role, content: m.content }));
 
     chatBusy = true;
+    const request = chatRequest = new AbortController();
     const sendBtn = $('#aiSendBtn');
     sendBtn.disabled = true;
     sendBtn.textContent = '思考中…';
@@ -729,6 +733,7 @@
     try {
       const resp = await fetch('/api/ai/chat', {
         method: 'POST',
+        signal: request.signal,
         headers: { 'Content-Type': 'application/json', 'X-OBL': '1' },
         body: JSON.stringify({
           llm: llmPayload,
@@ -742,6 +747,7 @@
         cache: 'no-store'
       });
       const data = await resp.json().catch(() => ({}));
+      if(request.signal.aborted)return;
       if (!resp.ok) throw Error(typeof data.detail === 'string' ? data.detail : 'AI 请求失败');
       chatHistory.push({
         role: 'assistant',
@@ -751,12 +757,14 @@
         generated_files: data.generated_files || []
       });
     } catch (err) {
+      if(request.signal.aborted)return;
       chatHistory.push({
         role: 'assistant',
         content: err.message || '请求失败，请检查 AI 设置后重试',
         error: true
       });
     } finally {
+      chatRequest = null;
       chatBusy = false;
       sendBtn.disabled = !!unavailableReason();
       sendBtn.textContent = '发送';
@@ -1089,7 +1097,9 @@
   });
 
   $('#aiClearChat').addEventListener('click', () => {
+    chatRequest?.abort();
     chatHistory = [];
+    $('#aiTools').open=false;
     pinnedQuote = null;
     syncContextStrip();
     renderChatMessages();
@@ -1185,8 +1195,15 @@
     });
   }
 
+  function cancelConnectionTest(){
+    if(!connectionTest)return;
+    connectionTest.abort();
+    showSettingsStatus('',false);
+  }
+  $('#aiSettingsForm').addEventListener('input',cancelConnectionTest);
   $('#aiSettingsForm').addEventListener('submit', e => {
     e.preventDefault();
+    cancelConnectionTest();
     const next = readSettingsForm();
     if(!safeBaseUrl(next.base_url)){showSettingsStatus('请输入不含凭据或参数的 HTTPS API 地址',true);return}
     if (next.native_web_search === 'custom' && next.extra_body_text) {
@@ -1208,7 +1225,7 @@
   });
 
   $('#aiTestBtn').addEventListener('click', async () => {
-    if(unavailableReason())return;
+    if(!enabled||testingConnection||unavailableReason())return;
     const candidate = readSettingsForm();
     if(!safeBaseUrl(candidate.base_url)){showSettingsStatus('请输入不含凭据或参数的 HTTPS API 地址',true);return}
     let llm;
@@ -1224,25 +1241,30 @@
     }
     const btn = $('#aiTestBtn');
     testingConnection = true;
+    const request = connectionTest = new AbortController();
     btn.disabled = true;
     btn.textContent = '测试中…';
     showSettingsStatus('正在向模型接口发起连通性校验…', false);
     try {
       const resp = await fetch('/api/ai/test', {
         method: 'POST',
+        signal: request.signal,
         headers: { 'Content-Type': 'application/json', 'X-OBL': '1' },
         body: JSON.stringify({ llm }),
         cache: 'no-store'
       });
       const data = await resp.json().catch(() => ({}));
+      if(request.signal.aborted)return;
       if (!resp.ok) throw Error(typeof data.detail === 'string' ? data.detail : '连接测试失败');
       config = candidate;
       saveConfig(config);
       syncConfigIndicators();
       showSettingsStatus('连接成功 · 模型 ' + (data.model || llm.model) + ' · 耗时 ' + (data.latency_ms || 0) + ' ms', false);
     } catch (err) {
+      if(request.signal.aborted)return;
       showSettingsStatus(err.message || '连接测试失败', true);
     } finally {
+      connectionTest = null;
       testingConnection = false;
       btn.disabled = !!unavailableReason();
       btn.textContent = '测试连接';
@@ -1250,8 +1272,17 @@
   });
 
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && drawerOpen && !document.querySelector('dialog[open]')) {
+    if (e.key === 'Escape' && !e.defaultPrevented && drawerOpen && !document.querySelector('dialog[open]')) {
+      const tools=$('#aiTools');
+      if(tools.open){
+        e.preventDefault();
+        tools.open=false;
+        tools.querySelector('summary')?.focus({preventScroll:true});
+        return;
+      }
       const returnFocus=drawer.contains(document.activeElement);
+      if(!returnFocus && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName))return;
+      e.preventDefault();
       closeDrawer();
       if(returnFocus)readerBtn?.focus({preventScroll:true});
     }
