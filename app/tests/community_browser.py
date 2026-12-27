@@ -33,9 +33,9 @@ def desk(page,origin,errors):
     try:
         # The real entry point is in the shelf's More menu.
         details=page.locator("#advancedSearch")
-        expect(details.locator("summary")).to_be_visible(timeout=10000)
+        expect(details.locator(":scope > summary")).to_be_visible(timeout=10000)
         if not details.evaluate("el=>el.open"):
-            details.locator("summary").click()
+            details.locator(":scope > summary").click()
         expect(page.locator("#reviewButton")).to_be_visible(timeout=10000)
         page.locator("#reviewButton").click()
         dlg=page.locator("#reviewDesk")
