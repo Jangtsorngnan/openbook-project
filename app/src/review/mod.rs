@@ -443,6 +443,7 @@ impl AdminService<'_> {
         if matches!(
             action,
             "grant" | "tasks" | "claim" | "propose" | "begin_model" | "finish_model" | "revoke"
+                | "manager_grant" | "manager_claim" | "manager_propose" | "manager_preview"
         ) {
             return self.task_action(action, v);
         }

@@ -222,7 +222,7 @@ export function openReview({admin,books,ai,current}){
   function commandDesk(items){
     const panel=node('details'),summary=node('summary','AI 管理'),controls=node('div');
     panel.id='reviewCommand';
-    panel.append(summary,hint('通过自然语言查询队列或准备有限管理操作。不会自动执行、校对正文或发布。'),controls);
+    panel.append(summary,hint('自然语言或外部 Agent 提出有限管理计划，人工确认后执行。不会自动修改书稿或发布。'),controls);
     const profileSelect=node('select');
     profileSelect.setAttribute('aria-label','管理模型接收方');
     profileSelect.add(new Option('请选择接收方',''));
@@ -232,6 +232,7 @@ export function openReview({admin,books,ai,current}){
     instruction.placeholder='例如：查待审，找出需要人工核对的稿件';
     instruction.maxLength=1000;
     const consent=input('同意发送管理元数据','checkbox');
+    const externalConsent=input('同意外部管理元数据授权','checkbox');
     const scope=node('details'),scopeTitle=node('summary','选择稿件 · 0');
     scope.append(scopeTitle);
     const picked=items.filter(s=>!['withdrawn','closed'].includes(s.status)).map(s=>{
@@ -242,18 +243,19 @@ export function openReview({admin,books,ai,current}){
       return {s,check};
     });
     const selected=()=>picked.filter(x=>x.check.checked).map(x=>x.s);
+    const invalidate=()=>{consent.checked=false;externalConsent.checked=false;updateGrant()};
     const sync=()=>{
       const n=selected().length;
       scopeTitle.textContent='选择稿件 · '+n;
       for(const {check} of picked)check.disabled=!check.checked&&n>=20;
-      consent.checked=false;
+      invalidate();
     };
     for(const {check} of picked)check.onchange=sync;
-    const profiles=new Map();
+    const profiles=new Map(),externalProfiles=new Map();
     const planButton=button('生成操作计划',async()=>{
       const choice=profiles.get(profileSelect.value),rows=selected();
       const command=instruction.value.trim();
-      if(!choice||!rows.length||rows.length>20||!command||!key.value.trim()||!consent.checked)
+      if(!ai||!choice||!rows.length||rows.length>20||!command||!key.value.trim()||!consent.checked)
         throw Error('请选择接收方和 1–20 稿，填写命令与密钥，并确认元数据发送范围');
       const llm={base_url:choice.endpoint,model:choice.model,api_key:key.value.trim()};
       key.value='';
@@ -264,24 +266,86 @@ export function openReview({admin,books,ai,current}){
     },true);
     planButton.disabled=true;
     const stateHint=hint('展开后加载已登记的管理模型。');
-    controls.append(stateHint,profileSelect,scope,instruction,key,
+    const byok=node('div');byok.hidden=!ai;
+    byok.append(stateHint,profileSelect,key,
       labeled('同意向所选接收方发送此命令和所选稿件的管理元数据，不含投稿正文或反馈。',consent),planButton);
+    const external=node('details'),receiver=node('select'),minutes=input('外部管理有效分钟','number');
+    external.id='reviewExternalManager';
+    receiver.setAttribute('aria-label','外部管理接收方');
+    receiver.add(new Option('请选择已登记外部接收方',''));
+    minutes.min=1;minutes.max=15;minutes.value=15;
+    const permissions={query:'查询',inspect:'查看范围',flag:'标记建议',draft:'拟稿',authorize:'授权',return:'退修'};
+    const checks=Object.entries(permissions).map(([action,label])=>{
+      const check=input('允许 '+label,'checkbox');check.checked=['query','inspect'].includes(action);
+      check.onchange=()=>{externalConsent.checked=false;updateGrant()};
+      return {action,label,check};
+    });
+    const externalHint=hint('展开管理协作后，加载已登记的外部接收方。');
+    const grantButton=button('生成外部管理授权',async()=>{
+      const recipient=externalProfiles.get(receiver.value),rows=selected(),command=instruction.value.trim();
+      const allowed_actions=checks.filter(x=>x.check.checked).map(x=>x.action);
+      if(!recipient||!rows.length||rows.length>20||!command||!allowed_actions.length||!minutes.checkValidity()||
+        !Number.isInteger(+minutes.value)||+minutes.value<1||+minutes.value>15||!externalConsent.checked)
+        throw Error('请选择外部接收方、1–20 稿、允许动作和有效期，填写指令并确认授权范围');
+      externalConsent.checked=false;key.value='';updateGrant();
+      const grant=await call('manager_grant',{items:rows.map(({id,version})=>({id,version})),instruction:command,
+        recipient,minutes:+minutes.value,allowed_actions,confirm:true});
+      if(!dialog.open){grant.token='';return;}
+      if(typeof grant.task!=='string'||typeof grant.token!=='string'||!grant.task||!grant.token||
+        recipientKey(grant.recipient||{})!==recipientKey(recipient)||!Array.isArray(grant.allowed_actions)||
+        grant.allowed_actions.length!==allowed_actions.length||new Set(grant.allowed_actions).size!==allowed_actions.length||allowed_actions.some(a=>!grant.allowed_actions.includes(a)))
+        throw Error('凭证无法核验，请从有效授权核对或撤销任务，勿重复授权');
+      const out=node('textarea');out.readOnly=true;out.rows=8;
+      out.setAttribute('aria-label','外部管理凭证');
+      const api=location.origin+'/api/review/';
+      out.value=JSON.stringify({task:grant.task,token:grant.token,expires:grant.expires,recipient:grant.recipient,
+        allowed_actions:grant.allowed_actions,claim:api+'manager_claim',propose:api+'manager_propose'},null,2);
+      grant.token='';
+      const forget=()=>{out.value=''};
+      dialog.addEventListener('close',forget,{once:true});
+      show(node('h3','外部管理授权'),hint(recipientName(recipient)+' · 有效至 '+time(grant.expires)),
+        hint('凭证仅显示一次。交给所选外部 Agent 后，以 Authorization: Bearer <token>、X-OBL: 1 和 JSON POST 领取任务（task），再提交 task 与 intent。外部工具只领取所选稿件的管理元数据及指令，不能自行执行。'),
+        ...(location.protocol==='http:'?[hint('明文 HTTP 请仅在可信局域网使用，不要公开凭证。')]:[]),out,
+        row(button('复制外部管理凭证',async()=>{
+          out.focus();out.select();
+          try{await navigator.clipboard.writeText(out.value);notice.textContent='已复制'}
+          catch{notice.textContent='已选中，可手动复制（局域网 HTTP 可能不支持自动复制）。'}
+        }),button('返回队列',()=>{forget();out.remove();return queue()})));
+    },true);
+    const updateGrant=()=>{grantButton.disabled=!externalProfiles.has(receiver.value)||!selected().length||
+      !checks.some(x=>x.check.checked)||!instruction.value.trim()||!minutes.checkValidity()||
+      !Number.isInteger(+minutes.value)||+minutes.value<1||+minutes.value>15||!externalConsent.checked};
+    externalConsent.onchange=updateGrant;updateGrant();
+    external.append(node('summary','外部 Agent 管理授权'),externalHint,receiver,hint('允许提出的动作（不直接执行）'),
+      ...checks.map(x=>labeled(x.label,x.check)),labeled('有效分钟（最多15分钟）',minutes),
+      labeled('同意让此接收方领取所选稿件的管理元数据与指令。凭证可撤销；已被接收的数据无法追回。',externalConsent),grantButton);
+    receiver.onchange=minutes.oninput=()=>{externalConsent.checked=false;updateGrant()};
+    external.ontoggle=()=>{if(!external.open){externalConsent.checked=false;updateGrant()}};
+    controls.append(scope,instruction,hint('只输入管理指令，不要粘贴私稿或私人信息。'),byok,external);
     profileSelect.onchange=()=>{key.value='';consent.checked=false;};
-    instruction.oninput=()=>consent.checked=false;
+    instruction.oninput=invalidate;
+    dialog.addEventListener('close',()=>{key.value='';invalidate()},{once:true});
     let loaded=false;
     panel.ontoggle=()=>{
-      if(!panel.open){key.value='';consent.checked=false;return;}
+      if(!panel.open){key.value='';invalidate();return;}
       if(loaded)return;
       act(async()=>{
         const result=await call('command_profiles');
-        if(!Array.isArray(result.recipients))throw Error('无法读取管理模型');
-        for(const p of result.recipients){
+        if(!Array.isArray(result.recipients)||!Array.isArray(result.external_recipients))
+          throw Error('无法读取已登记管理接收方');
+        if(ai)for(const p of result.recipients){
           if(p.mode!=='byok'||!p.id||!p.endpoint||!p.model)continue;
           profiles.set(p.id,p);profileSelect.add(new Option(recipientName(p),p.id));
         }
+        for(const p of result.external_recipients){
+          if(p.mode!=='external'||!p.id||!p.label)continue;
+          externalProfiles.set(p.id,p);receiver.add(new Option(recipientName(p),p.id));
+        }
         loaded=true;
         stateHint.textContent=profiles.size?'仅可使用已登记模型；请选择本页稿件，最多 20 份。密钥不保存。':'暂无已登记的管理模型，仍可使用人工审核。';
+        externalHint.textContent=externalProfiles.size?'仅可领取选中的 1–20 份稿件元数据，允许动作由管理员限定。':'暂无已登记的外部管理接收方。';
         planButton.disabled=!profiles.size||!picked.length;
+        updateGrant();
       });
     };
     return panel;
@@ -298,6 +362,7 @@ export function openReview({admin,books,ai,current}){
     const preview=node('section');preview.id='reviewCommandPreview';
     preview.append(node('h3',commandActions[plan.action]),
       hint(isMutation?'待确认计划 · 尚未执行':'只读查询或建议 · 未改动队列'));
+    if(plan.task&&plan.recipient)preview.append(hint('外部 Agent 提案 · '+recipientName(plan.recipient)));
     for(const item of plan.items){
       const s=original.get(item.id);
       preview.append(node('strong',name(s)+' · '+describe(s)),
@@ -590,15 +655,29 @@ export function openReview({admin,books,ai,current}){
       if(tasks.length){
         const active=node('details');active.append(node('summary','有效授权 · '+tasks.length));
         for(const t of tasks){
-          const label=hint((t.recipient?t.recipient.label:t.mode+'（旧授权）')+' · 剩余 '+t.remaining+' 稿次 · '+time(t.expires));
-          label.title=t.task;
-          active.append(row(label,button('撤销授权',async()=>{await call('revoke',{task:t.task});await queue()})));
+          if(t.mode==='manager'){
+            const states={issued:'待领取',claimed:'待提案',proposed:'待人工核对',executed:'已执行'};
+            const label=hint((t.recipient?.label||'外部 Agent')+' · 管理协作 · '+(states[t.manager_state]||'状态未确认')+' · '+time(t.expires));
+            label.title=t.task;
+            const line=row(label);
+            if(t.has_proposal&&t.manager_state==='proposed')line.append(button('查看管理提案',async()=>{
+              const plan=await call('manager_preview',{task:t.task});
+              if(plan.task!==t.task||!Array.isArray(plan.items))throw Error('管理提案无法核验，请刷新队列');
+              displayPlan(plan,plan.items);
+            }));
+            line.append(button('撤销管理授权',async()=>{await call('revoke',{task:t.task});await queue()}));
+            active.append(line);
+          }else{
+            const label=hint((t.recipient?t.recipient.label:t.mode+'（旧授权）')+' · 剩余 '+t.remaining+' 稿次 · '+time(t.expires));
+            label.title=t.task;
+            active.append(row(label,button('撤销授权',async()=>{await call('revoke',{task:t.task});await queue()})));
+          }
         }
         body.append(active);
       }
       if(books.length)body.append(button('书稿审校',()=>manuscript()));
       body.append(issues());
-      if(ai&&items.length)body.append(commandDesk(items));
+      if(items.length)body.append(commandDesk(items));
     }
     const checks=[],entries=[];
     for(const s of items){

@@ -921,11 +921,164 @@ def test_manuscript_command(binary,data):
             check(trees(data)==before and c.ok("list")["items"]==[],"review wrote manuscript or fake submission")
 
 
+def mgr_payload(subs,actions=("authorize","return"),minutes=5):
+    return {"items":[{"id":s["id"],"version":s["version"]} for s in subs],
+            "instruction":"按所列状态给出管理建议，不读取稿件","recipient":EXT,
+            "minutes":minutes,"allowed_actions":list(actions),"confirm":True}
+
+def mgr_grant(c,subs,actions=("authorize","return"),minutes=5):
+    return c.ok("manager_grant",mgr_payload(subs,actions,minutes))
+
+def mgr_claim(c,job):
+    return assert_ok(c.guest("manager_claim",{"task":job["task"]},token=job["token"]))
+
+def mgr_proposal(c,job,action,items,feedback=None):
+    intent={"action":action,"items":items}
+    if feedback is not None:intent["feedback"]=feedback
+    return {"task":job["task"],"intent":intent}
+
+def mgr_propose(c,job,payload):
+    return assert_ok(c.guest("manager_propose",payload,token=job["token"]))
+
+def mgr_preview(c,job):
+    return c.ok("manager_preview",{"task":job["task"]})
+
+def mgr_execute(c,p,**kwargs):
+    return c.admin("command_execute",dict({"plan":p["plan"],"digest":p["digest"],"confirm":True},**kwargs))
+
+def mgr_denied(resp,why):
+    code=assert_denied(resp,why)
+    check(code!=429,why+": rate limiting did not test intended authorization rule")
+    return code
+
+def test_manager_harness(binary,data):
+    # Real site-only server with no BYOK/AI. Manager accepts actions; old external
+    # proofreading remains independent and cannot spend a manager bearer.
+    before=trees(data);sentinel="PRIVATE_MANAGER_SUBMISSION_28619"
+    with server(data,binary,ai=False,recipients=[EXT,EXT2]) as c:
+        profiles=c.ok("command_profiles")
+        check(profiles["recipients"]==[] and profiles["external_recipients"]==[EXT,EXT2],"AI-off external registry unavailable")
+        a=dict(apply(c),version=1);b=dict(apply(c),version=1)
+        p=submit(c,False,text=sentinel)
+        q=submit(c,False,text="另一份私密稿件")
+        old=submit(c,True,text="旧外部审校已明确同意")
+        old_job=assert_ok(grant(c,[old]))
+        body=mgr_payload([a,b])
+        mgr_denied(c.guest("manager_grant",body),"guest grant")
+        mgr_denied(c.guest("manager_grant",body,token=old_job["token"]),"old proof bearer grant")
+        for why,bad in (("confirmation",{"confirm":False}),("unregistered recipient",{"recipient":dict(EXT,label="forged")}),
+                        ("outside TTL",{"minutes":16}),("zero TTL",{"minutes":0}),("duplicate item",{"items":[body["items"][0]]*2}),
+                        ("stale version",{"items":[dict(body["items"][0],version=99)]}),("unallowed close",{"allowed_actions":["close"]}),
+                        ("unallowed publish",{"allowed_actions":["publish"]}),("unallowed discard",{"allowed_actions":["discard"]})):
+            mgr_denied(c.admin("manager_grant",dict(body,**bad)),why)
+        job=mgr_grant(c,[a,b])
+        token=job["token"]
+        check(job["recipient"]==EXT and set(job["allowed_actions"])=={"authorize","return"}
+              and time.time()<job["expires"]<=time.time()+301 and token not in (a["receipt"],old_job["token"]),"bad manager credential")
+        taskid=job["task"]
+        mgr_denied(c.guest("manager_claim",{"task":taskid}),"anonymous manager claim")
+        mgr_denied(c.guest("manager_claim",{"task":taskid},token=a["receipt"]),"author receipt manager claim")
+        mgr_denied(c.guest("manager_claim",{"task":taskid},token=old_job["token"]),"proof bearer manager claim")
+        mgr_denied(c.guest("manager_claim",{"task":old_job["task"]},token=token),"manager token old proof scope")
+        claim=mgr_claim(c,job)
+        check(claim["items"]==[{"ordinal":i,"book":KEY,"edition":EDITION,"chapter":CHAPTER,"status":"requested"}
+                               for i in (1,2)] and claim["instruction"]==body["instruction"],"manager claim is not exact metadata")
+        check(mgr_claim(c,job)==claim,"lost-response manager claim replay changed metadata")
+        raw=json.dumps(claim,ensure_ascii=False)
+        check(not any(x in raw for x in (NOTE,PRIVATE,sentinel,"Original one",BEFORE[FIRST],FIRST,NEW,KEY_AI,token,
+                       a["id"],b["id"],p["id"],q["id"],a["receipt"],b["receipt"],p["receipt"],old_job["token"])),
+                       "manager claim leaked manuscript/notes/IDs/credentials")
+        for action,payload in (("claim",task_req(old_job,old)),("propose",task_req(old_job,old,report="修改",edits=[])),
+             ("status",{}),("list",{}),("inspect",{"id":a["id"]}),("authorize",{"id":a["id"],"version":1}),
+             ("manager_preview",{"task":taskid}),("manager_grant",body),("revoke",{"task":taskid}),
+             ("proof_index",{"book":KEY,"edition":EDITION,"chapter":CHAPTER}),
+             ("command_execute",{"plan":"fake","digest":"fake","confirm":True})):
+            mgr_denied(c.guest(action,payload,token=token),"manager bearer "+action)
+        # Cookie does not turn a delegated bearer into an administrator.
+        mgr_denied(req(c.port,URL+"manager_preview",{"task":taskid},cookie=c.cookie,token=token),"mixed role")
+    # Reset only the per-process IP limiter; durable claim and delegation must survive.
+    # Every negative test below requires the actual permission/state response, not 429.
+    with server(data,binary,ai=False,recipients=[EXT,EXT2]) as c:
+        for action,ids in (("close",[1]),("discard",[1]),("publish",[1]),("query",[1]),("authorize",[3]),("authorize",[1,1])):
+            mgr_denied(c.guest("manager_propose",mgr_proposal(c,job,action,ids),token=token),"manager unapproved action/scope")
+        mgr_denied(c.guest("manager_propose",mgr_proposal(c,job,"return",[1],"不适用"),token=token),"state-ineligible action")
+        proposal=mgr_proposal(c,job,"authorize",[1,2])
+        receipt=mgr_propose(c,job,proposal)
+        check(receipt["accepted"] is True and receipt["action"]=="authorize" and receipt["count"]==2
+              and receipt["requires_confirmation"] is True and "plan" not in receipt and "digest" not in receipt,
+              "delegated proposal escaped execution boundary")
+        check(mgr_propose(c,job,proposal)==receipt,"identical proposal lost idempotency")
+        mgr_denied(c.guest("manager_propose",mgr_proposal(c,job,"authorize",[1]),token=token),"changed proposal replay")
+        check(c.inspect(a)["status"]==c.inspect(b)["status"]=="requested","proposal changed manuscript")
+        summary=next(t for t in c.ok("tasks")["tasks"] if t["task"]==taskid)
+        check(summary["mode"]=="manager" and summary["manager_state"]=="proposed" and summary["has_proposal"],"proposal invisible to admin")
+        preview=mgr_preview(c,job)
+        check(preview["action"]=="authorize" and preview["requires_confirmation"] is True and
+              {x["id"] for x in preview["items"]}=={a["id"],b["id"]} and preview["plan"] and preview["digest"],"wrong admin preview")
+        mgr_denied(c.guest("command_execute",{"plan":preview["plan"],"digest":preview["digest"],"confirm":True},token=token),"external self execution")
+        mgr_denied(mgr_execute(c,preview,confirm=False),"approval missing")
+        mgr_denied(mgr_execute(c,preview,digest="0"*64),"digest tamper")
+        c.ok("revoke",{"task":taskid})
+        mgr_denied(mgr_execute(c,preview),"revoked task generated plan")
+        mgr_denied(c.guest("manager_propose",proposal,token=token),"revoked proposal replay")
+        check(c.inspect(a)["status"]==c.inspect(b)["status"]=="requested","revocation did not protect both items")
+        # Generate a fresh batch, then change first item's version before human confirmation.
+        race=mgr_grant(c,[a,b]);mgr_claim(c,race)
+        mgr_propose(c,race,mgr_proposal(c,race,"authorize",[1,2]));prior=mgr_preview(c,race)
+        auth=c.ok("authorize",{"id":a["id"],"version":1})
+        a["version"]=auth["version"]
+        mgr_denied(mgr_execute(c,prior),"stale scope all-or-nothing")
+        check(c.inspect(b)["status"]=="requested","race applied partial batch")
+        # Real authorization and turn-back proposals are visible across restart.
+        valid=mgr_grant(c,[b],actions=("authorize",));mgr_claim(c,valid)
+        mgr_propose(c,valid,mgr_proposal(c,valid,"authorize",[1]));valid_plan=mgr_preview(c,valid)
+        ret=mgr_grant(c,[p],actions=("return",));ret_claim=mgr_claim(c,ret)
+        check(ret_claim["items"][0]["status"]=="pending" and sentinel not in json.dumps(ret_claim,ensure_ascii=False),"private pending content leaked")
+        feedback="请补充公开来源，随后重新交稿"
+        mgr_propose(c,ret,mgr_proposal(c,ret,"return",[1],feedback));ret_plan=mgr_preview(c,ret)
+        advisory=mgr_grant(c,[q],actions=("query","flag"));mgr_claim(c,advisory)
+        advisory_receipt=mgr_propose(c,advisory,mgr_proposal(c,advisory,"flag",[1],"请人工复核"))
+        advisory_preview=mgr_preview(c,advisory)
+        check(not advisory_receipt["requires_confirmation"] and not advisory_preview.get("plan") and c.inspect(q)["status"]=="pending","read-only suggestion produced execution capability")
+        expired=mgr_grant(c,[q],actions=("return",));mgr_claim(c,expired)
+        mgr_propose(c,expired,mgr_proposal(c,expired,"return",[1],"请补充依据"));expired_plan=mgr_preview(c,expired)
+        check(c.inspect(b)["status"]=="requested" and c.inspect(p)["status"]=="pending","previews mutated state")
+        check(trees(data)==before,"manager proposal altered book files")
+    # Synthetic stale task fixture, not a real-clock or power-loss simulation.
+    with sqlite3.connect(data/"review.sqlite3") as db:
+        entry=json.loads(db.execute("SELECT data FROM tasks WHERE id=?",(expired["task"],)).fetchone()[0])
+        at=int(time.time())-2
+        if "expires" in entry:entry["expires"]=at
+        db.execute("UPDATE tasks SET expires=?,data=? WHERE id=?",(at,json.dumps(entry,ensure_ascii=False),expired["task"]))
+    with server(data,binary,ai=False,recipients=[dict(EXT,label="ROTATED"),EXT2]) as c:
+        mgr_denied(mgr_execute(c,valid_plan),"recipient registry changed after proposal")
+        check(c.inspect(b)["status"]=="requested","recipient rotation did not protect requested item")
+    with server(data,binary,ai=False,recipients=[EXT,EXT2]) as c:
+        mgr_denied(mgr_execute(c,expired_plan),"expired task's already-generated plan")
+        check(c.inspect(q)["status"]=="pending","expired plan changed manuscript")
+        check(mgr_preview(c,valid)["items"][0]["id"]==b["id"],"proposed task disappeared on restart")
+        check(c.inspect(b)["status"]=="requested" and c.inspect(p)["status"]=="pending","restart auto-executed proposal")
+        b_result=assert_ok(mgr_execute(c,valid_plan))
+        check(b_result["results"][0]["id"]==b["id"] and c.inspect(b)["status"]=="authorized","human confirm did not authorize")
+        mgr_denied(mgr_execute(c,valid_plan),"consumed plan replay")
+        check(mgr_propose(c,valid,mgr_proposal(c,valid,"authorize",[1]))["accepted"] is True,"executed identical proposal lost idempotent receipt")
+        mgr_denied(c.guest("manager_propose",mgr_proposal(c,valid,"authorize",[1],feedback="tampered"),token=valid["token"]),"executed changed proposal replay")
+        ret_result=assert_ok(mgr_execute(c,ret_plan))
+        state=c.inspect(p)
+        check(ret_result["results"][0]["id"]==p["id"] and state["status"]=="authorized"
+              and state["feedback"]==feedback,"human confirm did not return/renew")
+        check(trees(data)==before,"human manager execution modified book files")
+        check(c.inspect(q)["status"]=="pending" and c.inspect(old)["status"]=="pending","unrelated scope modified")
+    raw=(data/"review.sqlite3").read_bytes()
+    for credential in (token,valid["token"],ret["token"],expired["token"],old_job["token"]):
+        check(credential.encode() not in raw,"raw delegated bearer persisted")
+
+
 def main():
     p=ArgumentParser(description=__doc__);p.add_argument("--rust-bin",type=Path,required=True)
     args=p.parse_args();binary=args.rust_bin.resolve(strict=True)
     failed=[]
-    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_byok_coverage,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination,test_command_planner,test_manuscript,test_manuscript_edges,test_manuscript_command]
+    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_byok_coverage,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination,test_command_planner,test_manuscript,test_manuscript_edges,test_manuscript_command,test_manager_harness]
     for case in tests:
         with tempfile.TemporaryDirectory(prefix="openbook-review-http-") as tmp:
             data=Path(tmp)/"site";setup(data)
@@ -938,6 +1091,7 @@ def main():
     if failed:raise SystemExit(1)
 
 if __name__=="__main__":main()
+
 
 
 
