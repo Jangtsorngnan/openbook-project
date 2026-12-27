@@ -3676,7 +3676,7 @@ const Reader=(() => {
     const range=nativeRange||(mobile&&mobileTemporaryRange?.startContainer.isConnected?mobileTemporaryRange:null);
     const ctx=state.sentenceLocate&&state.current&&(highlight||mobile)&&contextForSelection(range);
     clearMobileSentenceMarkers();
-    if(!ctx?.targets.length){
+    if(!ctx?.targets?.length){
       const wasTracking=trackingPane;
       clearSentenceHighlights(!ctx);
       if(mobile&&wasTracking&&!ctx)scheduleWorkspaceFollow();

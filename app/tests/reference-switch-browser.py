@@ -57,7 +57,7 @@ def exercise(binary,automation,root):
             return page
         page=new_page()
         errors=[]
-        page.on('pageerror',lambda e:errors.append(str(e)))
+        page.on('pageerror',lambda e:errors.append(getattr(e,'stack',None) or str(e)))
         page.goto(chapter_url)
         first=page.locator('#content [data-id=C001-P001]')
         second=page.locator('#content [data-id=C001-P002]')
@@ -233,7 +233,7 @@ def exercise_mobile_pure(browser,origin,bookid):
     errors=[]
     def new_page(ref):
         page=browser.new_page(viewport={'width':390,'height':844},has_touch=True,is_mobile=True,service_workers='block')
-        page.on('pageerror',lambda e:errors.append(str(e)))
+        page.on('pageerror',lambda e:errors.append(getattr(e,'stack',None) or str(e)))
         page.add_init_script(f"localStorage.setItem('obl.readerLanguage','zh');localStorage.setItem('obl.quickReference.{bookid}','{ref}')")
         page.route('**/api/public-sources',lambda r:r.fulfill(json=[],headers={'X-OpenBook-Registry':'configured'}))
         page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
