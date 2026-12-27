@@ -258,6 +258,142 @@ def stale_personal_draft(browser, origin):
     print('PASS stale draft visible conflict, unchanged/converged base, export guard and explicit restore')
 
 
+
+def mobile_workspace(browser,binary,root):
+    """Synthetic long and short bilingual chapters through the real reader."""
+    from contract import write_json
+    lib=root/'mobile-desk-library'
+    book=lib/'test'/'数据'
+    bid='b987654321abc'
+    write_json(book/'项目.json',{'reader_id':bid,'title':'手机对照测试','edition':'V1','source_language':'en','target_language':'zh'})
+    rows=[{'id':f'C001-P{i:03}','kind':'paragraph','text':(f'Paragraph {i}: this is a reference sentence. '*(38 if i==4 else 5))} for i in range(1,13)]
+    write_json(book/'原文/C001.json',rows)
+    write_json(book/'V1/C001.json',{r['id']:('这是对应的译文。阅读时按段内位置跟随。'*(48 if i==4 else 7)) for i,r in enumerate(rows,1)})
+    short=[{'id':'C002-P001','kind':'paragraph','text':'Short paragraph.'}]
+    write_json(book/'原文/C002.json',short)
+    write_json(book/'V1/C002.json',{'C002-P001':'第一段短文。'})
+    with server(root,root/'mobile-desk-site',binary,direct=lib) as port:
+        origin=f'http://127.0.0.1:{port}'
+        for width in (320,390):
+            ctx=browser.new_context(viewport={'width':width,'height':800},has_touch=True,is_mobile=True,service_workers='block')
+            page=ctx.new_page();errors=[]
+            page.on('pageerror',lambda exc:errors.append(str(exc)))
+            page.route('**/api/public-sources',lambda r:r.fulfill(json=[],headers={'X-OpenBook-Registry':'configured'}))
+            page.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))
+            page.goto(origin+'/?mode=desk#/read/'+bid+'/C001')
+            expect(page.locator('#referencePane')).to_be_visible(timeout=10000)
+            expect(page.locator('#reader-wrap .blk[data-id=C001-P004]')).to_contain_text('对应的译文')
+            upper='#reader-wrap';lower='#ws-list';pid='C001-P004'
+            box=page.locator(upper).bounding_box();bottom=page.locator(lower).bounding_box()
+            assert box['y']+box['height']<=bottom['y']+1,(box,bottom)
+            # All reference rows have fully wrapped text, even before focus.
+            assert page.locator('#ws-list .ws-row[data-id=C001-P004] .ws-src').evaluate("el=>getComputedStyle(el).whiteSpace")=='pre-wrap'
+            def ratio(pane):
+                return page.evaluate("""([pane,id])=>{
+                  const p=document.querySelector(pane),r=p.querySelector('[data-id="'+id+'"]');
+                  const box=r.getBoundingClientRect(),v=p.getBoundingClientRect();
+                  return (v.top-box.top)/Math.max(1,box.height-v.height);
+                }""",[pane,pid])
+            def position(pane,frac):
+                # Wheel marks the genuine input owner without relying on
+                # OS-specific inertial wheel distances. The actual DOM then scrolls.
+                page.evaluate("""([pane,id,frac])=>{
+                  const p=document.querySelector(pane),r=p.querySelector('[data-id="'+id+'"]');
+                  p.dispatchEvent(new WheelEvent('wheel',{deltaY:1,bubbles:true}));
+                  const box=r.getBoundingClientRect(),v=p.getBoundingClientRect();
+                  if(box.height<=v.height)throw Error('long paragraph does not overflow');
+                  p.scrollTop+=box.top-v.top+frac*(box.height-v.height);
+                }""",[pane,pid,frac])
+            def matched(pane,frac):
+                page.wait_for_function("""([pane,id,frac])=>{
+                  const p=document.querySelector(pane),r=p.querySelector('[data-id="'+id+'"]');
+                  const b=r.getBoundingClientRect(),v=p.getBoundingClientRect();
+                  return Math.abs((v.top-b.top)/Math.max(1,b.height-v.height)-frac)<.12;
+                }""",arg=[pane,pid,frac])
+            position(upper,.56);matched(lower,.56)
+            before=ratio(upper)
+            page.wait_for_timeout(130) # detect program scroll feedback, not a loading wait
+            assert abs(ratio(upper)-before)<.02
+            position(lower,.25);matched(upper,.25)
+            before=ratio(lower)
+            page.wait_for_timeout(130)
+            assert abs(ratio(lower)-before)<.02
+            if os.getenv('OPENBOOK_SCREENSHOTS'):
+                dst=Path(os.environ['OPENBOOK_SCREENSHOTS']);dst.mkdir(parents=True,exist_ok=True)
+                page.screenshot(path=dst/f'mobile-desk-{width}.png',animations='disabled')
+            # Selection in the source pane must leave that pane still while
+            # an approximate or exact match is painted in the other one.
+            source=page.locator('#ws-list .ws-row[data-id=C001-P004] .ws-src')
+            choose_lower_sentence=lambda:source.evaluate("""el=>{
+              const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+              const n=walker.nextNode();const r=document.createRange();
+              const at=Math.floor(n.length*.25);r.setStart(n,at);r.setEnd(n,Math.min(n.length,at+18));
+              getSelection().removeAllRanges();getSelection().addRange(r);
+            }""")
+            choose_lower_sentence()
+            page.wait_for_function("()=>CSS.highlights.has('sent-exact')||CSS.highlights.has('sent-approx')")
+            if os.getenv('OPENBOOK_SCREENSHOTS'):
+                page.screenshot(path=dst/f'mobile-desk-focus-{width}.png',animations='disabled')
+            page.evaluate('()=>getSelection().removeAllRanges()')
+            page.wait_for_function("()=>!CSS.highlights.has('sent-exact')&&!CSS.highlights.has('sent-approx')")
+            # A real mouse/keyboard-accessible splitter updates both viewport heights.
+            splitter=page.locator('#auxSplit');expect(splitter).to_be_visible()
+            old=page.locator('#panel').bounding_box()['height']
+            splitter.focus();page.keyboard.press('ArrowUp')
+            page.wait_for_function("height=>Math.abs(document.querySelector('#panel').clientHeight-height)>10",arg=old)
+            assert page.locator(upper).bounding_box()['height']>=90
+            # Existing AI control uses the same lower pane and restores reference.
+            page.locator('#size').click()
+            advanced=page.locator('#advancedPreferences')
+            if not advanced.evaluate('el=>el.open'):advanced.locator('summary').click()
+            page.locator('#aiEnabled').check()
+            expect(page.locator('#aiDrawer')).to_be_visible()
+            expect(page.locator('#referencePane')).to_be_hidden()
+            page.locator('#aiClose').click()
+            expect(page.locator('#referencePane')).to_be_visible()
+            # Preserve the selection for AI capture at the moment of opening;
+            # a formerly selected lower pane must not freeze coupled scrolling.
+            position(lower,.25);matched(upper,.25)
+            choose_lower_sentence()
+            page.wait_for_function("()=>CSS.highlights.has('sent-exact')||CSS.highlights.has('sent-approx')")
+            page.locator('#aiToggleReader').evaluate('el=>el.click()')
+            expect(page.locator('#aiDrawer')).to_be_visible()
+            expect(page.locator('#referencePane')).to_be_hidden()
+            page.wait_for_function("()=>!CSS.highlights.has('sent-exact')&&!CSS.highlights.has('sent-approx')")
+            page.locator('#aiClose').evaluate('el=>el.click()')
+            expect(page.locator('#referencePane')).to_be_visible()
+            position(upper,.44);matched(lower,.44)
+            position(lower,.25);matched(upper,.25)
+            page.locator('#btn-toc').click()
+            page.locator('#toc-list .active').click()
+            page.wait_for_function("""()=>{
+                const u=document.querySelector('#reader-wrap'),l=document.querySelector('#ws-list');
+                return u.scrollTop<=1&&l.scrollTop<=1&&
+                  u.querySelector('.blk.focus')?.dataset.id==='C001-P001'&&
+                  l.querySelector('.ws-row.focus')?.dataset.id==='C001-P001';
+            }""")
+            # The page has 40vh min-height plus padding/navigation, so a tall
+            # portrait viewport + existing 25% lower split lets both panes fit.
+            page.set_viewport_size({'width':width,'height':1000})
+            splitter.focus();page.keyboard.press('Home')
+            for _ in range(5):page.keyboard.press('ArrowDown')
+            page.wait_for_function("()=>document.querySelector('#reader-wrap').clientHeight>=650")
+            page.locator('#btn-toc').click()
+            page.locator('#toc-list .toc-item').nth(1).click()
+            expect(page.locator('#reader-wrap [data-id=C002-P001]')).to_contain_text('短文')
+            page.wait_for_function("""()=>{
+                const u=document.querySelector('#reader-wrap'),l=document.querySelector('#ws-list');
+                return u.scrollHeight-u.clientHeight<=1&&l.scrollHeight-l.clientHeight<=1&&
+                  u.querySelector('.blk.focus')?.dataset.id==='C002-P001'&&
+                  l.querySelector('.ws-row.focus')?.dataset.id==='C002-P001';
+            }""")
+            choose_view(page,'pure')
+            expect(page.locator('#referencePane')).to_be_hidden()
+            assert not errors,errors
+            ctx.close()
+    print('PASS mobile desk: independent full panes, proportional bidirectional alignment, selection and AI replacement')
+
+
 def main():
     binary=Path(os.environ['OPENBOOK_RUST_BIN']).resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder,sync_playwright() as automation:
@@ -272,6 +408,7 @@ def main():
             create_offline_fixture(data)
             with server(root,data,binary) as port:
                 stale_personal_draft(browser, f'http://127.0.0.1:{port}')
+            mobile_workspace(browser,binary,root)
         finally:
             browser.close()
 

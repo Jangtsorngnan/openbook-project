@@ -483,8 +483,11 @@ html.dark-theme:not(.eink-mode) #referencePane{background:var(--paper)}
 @media(max-width:900px){
   #aiDrawer{z-index:0}
   #panel.short-tools #aiDrawer .ai-context-strip{max-height:30px;padding:3px 7px}
-  #panel.short-tools #aiDrawer .ai-composer{gap:3px;padding:4px 7px}
-  #panel.short-tools #aiDrawer textarea#aiPrompt{min-height:34px;max-height:46px;padding:4px 6px}
+  #panel.short-tools #aiDrawer .ai-composer{flex-direction:row;align-items:flex-end;gap:6px;padding:4px 7px}
+  #panel.short-tools #aiDrawer textarea#aiPrompt{flex:1 1 0;width:0;min-width:0;min-height:34px;max-height:46px;padding:4px 6px}
+  #panel.short-tools #aiDrawer .ai-composer-foot{flex:none;min-width:0;max-width:34%;flex-direction:column;align-items:flex-end;gap:1px}
+  #panel.short-tools #aiDrawer .ai-caption{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #panel.short-tools #aiDrawer .ai-submit-btn{white-space:nowrap}
   #panel.short-tools #aiDrawer .ai-head{padding:4px 8px}
   #panel.short-tools #aiDrawer .ai-messages{padding:4px 7px}
 }
