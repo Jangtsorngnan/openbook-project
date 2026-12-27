@@ -152,13 +152,26 @@ def exercise(binary, automation, root):
                     messages.evaluate('e=>e.querySelectorAll(".test-scroll-item").forEach(x=>x.remove())')
                 if width<901:
                     assert_mobile_split()
-                    # Durable short-viewport/keyboard regression.
+                    # Durable short-viewport/keyboard regression. Dynamic viewport
+                    # units resize the shell before the visualViewport event updates
+                    # its compact controls. Wait for that event, not the assertion.
+                    def wait_viewport(height):
+                        page.wait_for_function("""height=>{
+                          const viewport=window.visualViewport;
+                          const shell=document.querySelector('#shell');
+                          const panel=document.querySelector('#panel');
+                          return viewport && Math.abs(viewport.height-height)<=1 &&
+                            Math.abs(parseFloat(shell.style.getPropertyValue('--tools-viewport-height'))-height)<=1 &&
+                            panel.classList.contains('short-tools')===(height<500);
+                        }""",arg=height,timeout=3000)
                     page.set_viewport_size({'width':width,'height':450})
+                    wait_viewport(450)
                     assert_mobile_split()
                     for selector in ('#aiPrompt','#aiSendBtn'):
                         b=page.locator(selector).bounding_box()
                         assert b and b['y']+b['height']<=451,(selector,b)
                     page.set_viewport_size({'width':width,'height':800})
+                    wait_viewport(800)
                     assert_mobile_split()
                     # Follow actual visible paragraphs, not the AI pane or an offscreen focus.
                     wrap.evaluate('e=>e.scrollTop=100')
