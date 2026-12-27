@@ -3,6 +3,95 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+// Operators configure recipients before offering them to submitters. Never load
+// secrets or infer consent from a legacy checkbox or a free-form provider URL.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Recipient {
+    id: String,
+    label: String,
+    mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+}
+fn invalid_recipient() -> ApiError {
+    ApiError::bad_request("校对接收方配置无效或与投稿授权不一致")
+}
+fn endpoint(raw: &str) -> Result<String> {
+    let raw = raw.trim().trim_end_matches('/');
+    let parsed = reqwest::Url::parse(raw).map_err(|_| invalid_recipient())?;
+    if raw.len() > 960 || parsed.host_str().is_none() || !parsed.username().is_empty()
+        || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some()
+        || !(parsed.scheme() == "https" || (parsed.scheme() == "http" && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"))))
+    {
+        return Err(invalid_recipient());
+    }
+    // Match exactly the endpoint which ai::proofread will post to.
+    let value = if raw.ends_with("/chat/completions") { raw.to_owned() }
+        else { format!("{raw}/chat/completions") };
+    Ok(reqwest::Url::parse(&value).map_err(|_| invalid_recipient())?.to_string())
+}
+fn parse_recipients(raw: &str, ai_enabled: bool) -> Result<Vec<Recipient>> {
+    if raw.len() > 16000 { return Err(invalid_recipient()); }
+    let mut entries: Vec<Recipient> = serde_json::from_str(raw).map_err(|_| invalid_recipient())?;
+    if entries.len() > 20 { return Err(invalid_recipient()); }
+    let mut ids = BTreeSet::new();
+    for p in &mut entries {
+        if p.id.is_empty() || p.id.len() > 48 || !p.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !ids.insert(p.id.clone()) || p.label.trim().is_empty() || p.label.len() > 160 || p.label.chars().any(char::is_control)
+        { return Err(invalid_recipient()); }
+        match p.mode.as_str() {
+            "byok" => {
+                let raw = p.endpoint.as_deref().ok_or_else(invalid_recipient)?;
+                p.endpoint = Some(endpoint(raw)?);
+                let model = p.model.as_deref().ok_or_else(invalid_recipient)?.trim();
+                if model.is_empty() || model.len() > 200 || model.chars().any(char::is_control) { return Err(invalid_recipient()); }
+                p.model = Some(model.into());
+            }
+            "external" if p.endpoint.is_none() && p.model.is_none() => {},
+            _ => return Err(invalid_recipient()),
+        }
+    }
+    if !ai_enabled { entries.retain(|p| p.mode != "byok"); }
+    Ok(entries)
+}
+pub(super) fn recipients(ai_enabled: bool) -> Result<Vec<Recipient>> {
+    #[cfg(test)]
+    const DEFAULT_RECIPIENTS: &str = r#"[{"id":"test-external","label":"Test harness","mode":"external"},{"id":"test-byok","label":"Test model","mode":"byok","endpoint":"https://example.com/v1/chat/completions","model":"test-model"}]"#;
+    #[cfg(not(test))]
+    const DEFAULT_RECIPIENTS: &str = "[]";
+    let raw = std::env::var("OBL_REVIEW_RECIPIENTS").unwrap_or_else(|_| DEFAULT_RECIPIENTS.into());
+    parse_recipients(&raw, ai_enabled)
+}
+pub(super) fn selected_recipient(v: Option<&Value>, ai_enabled: bool) -> Result<Option<Recipient>> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => recipients(ai_enabled)?.into_iter().find(|r| r.id == *id).map(Some).ok_or_else(invalid_recipient),
+        _ => Err(invalid_recipient()),
+    }
+}
+// Bind consent to the exact metadata shown to the reader. A replacement profile
+// reusing the same ID after a restart cannot silently become the recipient.
+pub(super) fn upload_recipient(v: Option<&Value>, ai_enabled: bool) -> Result<Option<Recipient>> {
+    let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(None); };
+    let visible: Recipient = serde_json::from_value(v.clone()).map_err(|_| invalid_recipient())?;
+    let actual = selected_recipient(Some(&json!(visible.id)), ai_enabled)?.ok_or_else(invalid_recipient)?;
+    if visible != actual { return Err(invalid_recipient()); }
+    Ok(Some(actual))
+}
+impl Recipient {
+    fn matches_model(&self, base_url: &str, model: &str) -> Result<()> {
+        let url = endpoint(base_url)?;
+        if self.mode != "byok" || self.endpoint.as_deref() != Some(url.as_str()) || self.model.as_deref() != Some(model.trim()) {
+            return Err(invalid_recipient());
+        }
+        Ok(())
+    }
+}
+
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Draft {
     task: String,
@@ -18,6 +107,9 @@ impl Draft {
 struct Task {
     task: String,
     mode: String,
+    // Old grants without a frozen recipient are not valid for transfer.
+    #[serde(default)]
+    recipient: Option<Recipient>,
     expires: u64,
     remaining: u64,
     instruction: String,
@@ -28,7 +120,7 @@ fn number(v: &Value, name: &str, max: u64) -> Result<u64> {
     v[name]
         .as_u64()
         .filter(|n| (1..=max).contains(n))
-        .ok_or_else(|| ApiError::bad_request("任务时限或预算无效"))
+        .ok_or_else(|| ApiError::bad_request("任务时限或稿次上限无效"))
 }
 impl AdminService<'_> {
     fn grant(&self, v: &Value) -> Result<Value> {
@@ -38,6 +130,8 @@ impl AdminService<'_> {
         {
             return Err(denied());
         }
+        let recipient = selected_recipient(v.get("recipient"), self.state.ai_enabled)?.ok_or_else(invalid_recipient)?;
+        if recipient.mode != mode { return Err(invalid_recipient()); }
         let items = v["items"]
             .as_array()
             .filter(|a| (1..=20).contains(&a.len()))
@@ -45,6 +139,7 @@ impl AdminService<'_> {
         let mut t = Task {
             task: hex::encode(rand::random::<[u8; 16]>()),
             mode: mode.into(),
+            recipient: Some(recipient.clone()),
             expires: now() + 60 * number(v, "minutes", 60)?,
             remaining: number(v, "budget", 20)?.min(items.len() as u64),
             instruction: field(v, "instruction", 1500)?.into(),
@@ -58,7 +153,7 @@ impl AdminService<'_> {
             {
                 return Err(stale());
             }
-            sub.context(self.state)?;
+            sub.context(self.state, &recipient)?;
         }
         let token = secret();
         self.db
@@ -74,13 +169,13 @@ impl AdminService<'_> {
             self.audit(
                 id,
                 "admin",
-                &format!("grant/{mode}/{}min/{}", v["minutes"], t.remaining),
+                &format!("grant/{mode}/{}/{}/{}/{}min/{}", recipient.id, recipient.endpoint.as_deref().unwrap_or("external"), recipient.model.as_deref().unwrap_or("-"), v["minutes"], t.remaining),
                 *ver,
                 &t.task,
             )?;
         }
         Ok(
-            json!({"task":t.task,"expires":t.expires,"token":if mode=="external"{Some(token)}else{None}}),
+            json!({"task":t.task,"expires":t.expires,"recipient":recipient,"token":if mode=="external"{Some(token)}else{None}}),
         )
     }
     pub(super) fn task_action(&self, action: &str, v: &Value) -> Result<Value> {
@@ -98,7 +193,7 @@ impl AdminService<'_> {
                 .map_err(db_error)?
             {
                 let t: Task = serde_json::from_str(&row.map_err(db_error)?).map_err(db_error)?;
-                entries.push(json!({"task":t.task,"mode":t.mode,"remaining":t.remaining,"expires":t.expires,"ids":t.versions.keys().collect::<Vec<_>>()}));
+                entries.push(json!({"task":t.task,"mode":t.mode,"recipient":t.recipient,"remaining":t.remaining,"claimed":t.claimed.len(),"expires":t.expires,"ids":t.versions.keys().collect::<Vec<_>>()}));
             }
             return Ok(json!({"tasks":entries}));
         }
@@ -141,7 +236,15 @@ impl AdminService<'_> {
         if sub.version != *version {
             return Err(stale());
         }
-        let context = sub.context(self.state)?;
+        let recipient = t.recipient.as_ref().ok_or_else(denied)?;
+        // An operator removing/replacing a recipient also disables existing grants.
+        if selected_recipient(Some(&json!(recipient.id)), self.state.ai_enabled)?.as_ref() != Some(recipient) {
+            return Err(denied());
+        }
+        if action == "begin_model" {
+            recipient.matches_model(field(v, "endpoint", 1024)?, field(v, "model", 200)?)?;
+        }
+        let context = sub.context(self.state, recipient)?;
         if matches!(action, "claim" | "begin_model") {
             if t.remaining == 0 || !t.claimed.insert(id.into()) {
                 return Err(stale());
@@ -190,8 +293,8 @@ impl AdminService<'_> {
     }
 }
 impl Submission {
-    fn context(&self, s: &AppState) -> Result<Value> {
-        if !self.consent || self.status != "pending" || self.draft.is_some() {
+    fn context(&self, s: &AppState, recipient: &Recipient) -> Result<Value> {
+        if self.recipient.as_ref() != Some(recipient) || self.status != "pending" || self.draft.is_some() {
             return Err(denied());
         }
         let originals = self.verify(s, &self.changes)?;
@@ -216,17 +319,26 @@ pub(super) async fn run(state: Arc<AppState>, headers: HeaderMap, v: Value) -> R
         .ai_inflight
         .try_acquire()
         .map_err(|_| ApiError::conflict("模型任务繁忙"))?;
-    let config: crate::ai::LlmConfig = serde_json::from_value(v["llm"].clone())
+    let mut config: crate::ai::LlmConfig = serde_json::from_value(v["llm"].clone())
         .map_err(|_| ApiError::bad_request("检查模型设置"))?;
+    if config.api_key.trim().is_empty() || config.api_key.len() > 4096 || config.api_key.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("模型密钥无效"));
+    }
+    config.base_url = endpoint(&config.base_url)?;
+    if config.base_url.starts_with("http://") && !crate::ai::allow_local_llm_env() { return Err(invalid_recipient()); }
+    config.model = config.model.trim().to_owned();
+    // Ignore caller-supplied tool/search configuration even if it is present.
+    config.native_web_search = None;
+    config.extra_body = None;
     let req = json!({"id":v["id"],"task":v["task"]});
     let start = state.clone();
-    let input = req.clone();
+    let input = json!({"id":v["id"],"task":v["task"],"endpoint":config.base_url,"model":config.model});
     let context = tokio::task::spawn_blocking(move || {
         execute(&start, true, String::new(), "begin_model", &input)
     })
     .await
     .map_err(db_error)??;
-    let response = crate::ai::proofread(&config, &context).await?;
+    let response = crate::ai::proofread(&config, &context).await.map_err(|_| ApiError::bad_request("校对失败，已领取本稿次；其他稿件仍可继续。重试请重新授权。"))?;
     if !routes::is_admin_req(&state, &headers) {
         return Err(denied());
     }
@@ -237,4 +349,23 @@ pub(super) async fn run(state: Arc<AppState>, headers: HeaderMap, v: Value) -> R
     })
     .await
     .map_err(db_error)?
+}
+
+#[cfg(test)]
+mod recipient_tests {
+    use super::*;
+    #[test]
+    fn recipient_config_and_frozen_endpoint_matching() {
+        let raw = r#"[{"id":"approved","mode":"byok","label":"Approved provider","endpoint":"https://example.com/v1/","model":"m1"}]"#;
+        let p = parse_recipients(raw, true).unwrap().remove(0);
+        assert!(p.matches_model("https://example.com/v1", "m1").is_ok());
+        assert!(p.matches_model("https://example.com/v1/chat/completions", "m1").is_ok());
+        assert!(p.matches_model("https://example.net/v1", "m1").is_err());
+        assert!(p.matches_model("https://example.com/v1", "m2").is_err());
+        assert!(p.matches_model("https://example.com/v1?token=secret", "m1").is_err());
+        assert!(p.matches_model("https://u:p@example.com/v1", "m1").is_err());
+        assert!(parse_recipients(raw, false).unwrap().is_empty());
+        assert!(parse_recipients(r#"[{"id":"x","mode":"external","label":"Local harness","endpoint":"https://example.com"}]"#, true).is_err());
+        assert!(parse_recipients("[]", true).unwrap().is_empty());
+    }
 }

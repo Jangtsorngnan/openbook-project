@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, header},
     response::{IntoResponse, Response},
 };
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -24,6 +24,8 @@ use std::{
 mod tasks;
 type Result<T> = std::result::Result<T, ApiError>;
 const DAY: u64 = 86400;
+const REQUEST_TTL: u64 = 3 * DAY;
+const MAX_REQUESTS_PER_SCOPE: usize = 20;
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -73,6 +75,19 @@ struct Change {
     text: String,
 }
 #[derive(Serialize, Deserialize)]
+struct Prepared {
+    bundle: Value,
+    hash: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PriorSubmission {
+    version: u64,
+    base: String,
+    changes: Vec<Change>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Submission {
     id: String,
     book: String,
@@ -87,17 +102,29 @@ struct Submission {
     changes: Vec<Change>,
     consent: bool,
     #[serde(default)]
+    recipient: Option<tasks::Recipient>,
+    #[serde(default)]
     draft: Option<tasks::Draft>,
+    #[serde(default)]
+    prepared: Option<Prepared>,
+    #[serde(default)]
+    prior: Option<PriorSubmission>,
 }
 impl Submission {
     fn summary(&self) -> Value {
-        json!({"id":self.id,"book":self.book,"edition":self.edition,"chapter":self.chapter,"status":self.status,"version":self.version,"expires":self.expires,"feedback":self.feedback,"consent":self.consent,"has_draft":self.draft.is_some()})
+        json!({"id":self.id,"book":self.book,"edition":self.edition,"chapter":self.chapter,"status":self.status,"version":self.version,"expires":self.expires,"feedback":self.feedback,"consent":self.recipient.is_some(),"recipient":self.recipient,"has_draft":self.draft.is_some(),"has_prepared":self.prepared.is_some()})
     }
-    fn clear(&mut self) {
+    fn clear_current(&mut self) {
         self.changes.clear();
         self.draft = None;
+        self.prepared = None;
         self.consent = false;
+        self.recipient = None;
         self.base.clear();
+    }
+    fn clear(&mut self) {
+        self.clear_current();
+        self.prior = None;
     }
     fn chapter(&self, s: &AppState) -> Result<Chapter> {
         if !store::re_site_key().is_match(&self.book) {
@@ -183,9 +210,14 @@ impl Submission {
         let changes: Vec<Change> = serde_json::from_value(b["changes"].clone())
             .map_err(|_| ApiError::bad_request("改稿结构无效"))?;
         self.verify(s, &changes)?;
+        let recipient = tasks::upload_recipient(v.get("recipient"), s.ai_enabled)?;
+        if v["consent"] == true && recipient.is_none() {
+            return Err(ApiError::bad_request("请选择明确的审核接收方"));
+        }
         self.changes = changes;
         self.status = "pending".into();
-        self.consent = v["consent"] == true;
+        self.consent = recipient.is_some();
+        self.recipient = recipient;
         self.feedback.clear();
         self.expires = 0;
         Ok(())
@@ -242,44 +274,108 @@ impl AdminService<'_> {
             .map_err(db_error)?;
         Ok(())
     }
+    fn expire_requests(&self) -> Result<()> {
+        let current = now();
+        // Query only expired IDs via the covering status/expiry index. Load
+        // each draft separately so not even a mass expiration accumulates them.
+        let ids = {
+            let mut stmt = self.db.prepare(
+                "SELECT id FROM submissions WHERE status IN ('requested','authorized') AND expires>0 AND expires<=?"
+            ).map_err(db_error)?;
+            let ids = stmt.query_map([current], |r| r.get::<_, String>(0))
+                .map_err(db_error)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db_error)?;
+            ids
+        };
+        for id in ids {
+            let mut sub = self.get(&id)?;
+            sub.clear();
+            sub.note.clear();
+            sub.feedback = "申请已过期，请重新申请".into();
+            sub.status = "closed".into();
+            sub.expires = 0;
+            self.save(&mut sub, "system", "expire", "")?;
+        }
+        Ok(())
+    }
     fn apply(&self, v: &Value) -> Result<Value> {
+        let book = field(v, "book", 64)?;
+        let edition = field(v, "edition", 120)?;
+        let chapter = field(v, "chapter", 128)?;
+        let note = field(v, "note", 1000)?;
+        // A client-generated secret permits retry after a lost response without
+        // revealing the existence or content of another author's request.
+        let token = if let Some(key) = v.get("request_key").filter(|x| !x.is_null()) {
+            let key = key.as_str().filter(|k| {
+                k.len() == 64 && k.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            }).ok_or_else(|| ApiError::bad_request("申请凭证格式无效"))?;
+            let existing: Option<String> = self.db.query_row(
+                "SELECT id FROM submissions WHERE receipt=?", [digest(key)], |r| r.get(0),
+            ).optional().map_err(db_error)?;
+            if let Some(id) = existing {
+                let previous = self.get(&id)?;
+                if previous.book == book && previous.edition == edition &&
+                    previous.chapter == chapter && previous.note == note &&
+                    !matches!(previous.status.as_str(), "closed" | "withdrawn") {
+                    return Ok(json!({"id":previous.id,"receipt":key,"status":previous.status}));
+                }
+                return Err(ApiError::conflict("申请暂不可受理，请重新申请"));
+            }
+            key.to_owned()
+        } else {
+            secret()
+        };
         let count: i64 = self
             .db
             .query_row(
-                "SELECT count(*) FROM submissions WHERE status NOT IN ('withdrawn','closed')",
+                "SELECT count(*) FROM submissions WHERE status IN ('requested','authorized','pending','prepared')",
                 [],
                 |r| r.get(0),
             )
             .map_err(db_error)?;
         if count >= 500 {
-            return Err(ApiError::conflict("投稿队列已满"));
+            return Err(ApiError::conflict("申请暂不可受理，请稍后再试"));
+        }
+        let outstanding: i64 = self.db.query_row(
+            "SELECT count(*) FROM submissions WHERE status IN ('requested','authorized') AND scope_book=? AND scope_edition=? AND scope_chapter=?",
+            params![book, edition, chapter], |r| r.get(0),
+        ).map_err(db_error)?;
+        if outstanding >= MAX_REQUESTS_PER_SCOPE as i64 {
+            return Err(ApiError::conflict("申请暂不可受理，请稍后再试"));
         }
         let sub = Submission {
             id: hex::encode(rand::random::<[u8; 16]>()),
-            book: field(v, "book", 64)?.into(),
-            edition: field(v, "edition", 120)?.into(),
-            chapter: field(v, "chapter", 128)?.into(),
-            note: field(v, "note", 1000)?.into(),
+            book: book.into(),
+            edition: edition.into(),
+            chapter: chapter.into(),
+            note: note.into(),
             version: 1,
-            expires: 0,
+            expires: now() + REQUEST_TTL,
             base: String::new(),
             changes: vec![],
             status: "requested".into(),
             feedback: String::new(),
             consent: false,
+            recipient: None,
             draft: None,
+            prepared: None,
+            prior: None,
         };
         sub.chapter(self.state)?;
-        let token = secret();
         self.db
             .execute(
-                "INSERT INTO submissions VALUES(?,?,?,?,?)",
+                "INSERT INTO submissions(id,receipt,status,updated,data,scope_book,scope_edition,scope_chapter,expires) VALUES(?,?,?,?,?,?,?,?,?)",
                 params![
                     sub.id,
                     digest(&token),
                     sub.status,
                     now(),
-                    json!(sub).to_string()
+                    json!(sub).to_string(),
+                    sub.book,
+                    sub.edition,
+                    sub.chapter,
+                    sub.expires,
                 ],
             )
             .map_err(db_error)?;
@@ -299,11 +395,42 @@ impl AdminService<'_> {
         sub.version += 1;
         self.db
             .execute(
-                "UPDATE submissions SET status=?,updated=?,data=? WHERE id=?",
-                params![sub.status, now(), json!(sub).to_string(), sub.id],
+                "UPDATE submissions SET status=?,updated=?,data=?,scope_book=?,scope_edition=?,scope_chapter=?,expires=? WHERE id=?",
+                params![sub.status, now(), json!(sub).to_string(), sub.book, sub.edition, sub.chapter, sub.expires, sub.id],
             )
             .map_err(db_error)?;
         self.audit(&sub.id, actor, action, sub.version, hash)
+    }
+    // A stale or legacy export is invalidated before returning a conflict.
+    // None means the invalidation was saved successfully and must be committed.
+    fn reexport(&self, v: &Value) -> Result<Option<Value>> {
+        if !self.admin {
+            return Err(denied());
+        }
+        let mut sub = self.get(field(v, "id", 32)?)?;
+        if sub.status != "prepared" || v["version"] != sub.version {
+            return Err(stale());
+        }
+        let exact = sub.prepared.as_ref().and_then(|p| {
+            if p.hash != digest(p.bundle.to_string())
+                || p.bundle["book"]["id"] != sub.book
+                || p.bundle["book"]["edition"] != sub.edition
+                || p.bundle["format"] != "open-book-library/revisions/2"
+            {
+                return None;
+            }
+            let changes: Vec<Change> = serde_json::from_value(p.bundle["changes"].clone()).ok()?;
+            sub.verify(self.state, &changes).ok()?;
+            Some((p.bundle.clone(), p.hash.clone()))
+        });
+        if let Some((bundle, hash)) = exact {
+            self.audit(&sub.id, "admin", "reexport", sub.version, &hash)?;
+            return Ok(Some(bundle));
+        }
+        sub.prepared = None;
+        sub.status = "pending".into();
+        self.save(&mut sub, "admin", "invalidate_export", "")?;
+        Ok(None)
     }
     fn dispatch(&self, action: &str, v: &Value) -> Result<Value> {
         if matches!(
@@ -326,7 +453,11 @@ impl AdminService<'_> {
                 .map_err(|_| denied())?;
             let mut sub = self.get(&id)?;
             if action == "status" {
-                return Ok(sub.summary());
+                let mut result = sub.summary();
+                if sub.status == "authorized" {
+                    result["recipients"] = json!(tasks::recipients(self.state.ai_enabled).unwrap_or_default());
+                }
+                return Ok(result);
             }
             if v["version"] != sub.version || matches!(sub.status.as_str(), "withdrawn" | "closed")
             {
@@ -335,6 +466,7 @@ impl AdminService<'_> {
             if action == "withdraw" {
                 sub.clear();
                 sub.status = "withdrawn".into();
+                sub.expires = 0;
                 sub.note.clear();
                 sub.feedback.clear();
             } else {
@@ -362,6 +494,14 @@ impl AdminService<'_> {
         let mut sub = self.get(field(v, "id", 32)?)?;
         if action == "inspect" {
             let mut result = json!(sub);
+            // Only re-export can release a prepared bundle, after fresh validation.
+            if let Some(object) = result.as_object_mut() {
+                object.remove("prepared");
+            }
+            result["has_prepared"] = json!(sub.prepared.is_some());
+            if let Some(p) = &sub.prepared {
+                result["prepared_digest"] = json!(p.hash);
+            }
             if !sub.changes.is_empty() {
                 match sub.verify(self.state, &sub.changes) {
                     Ok(rows) => result["originals"] = json!(rows),
@@ -381,14 +521,21 @@ impl AdminService<'_> {
             "authorize" | "return" => {
                 if (action == "authorize"
                     && !matches!(sub.status.as_str(), "requested" | "authorized"))
-                    || (action == "return" && sub.status != "pending")
+                    || (action == "return" && !matches!(sub.status.as_str(), "pending" | "prepared"))
                 {
                     return Err(stale());
                 }
                 if action == "return" {
                     sub.feedback = field(v, "feedback", 1500)?.into();
+                    // Preserve the immediate prior submitted round until this
+                    // request terminates; a returned author can resubmit by version.
+                    sub.prior = Some(PriorSubmission {
+                        version: sub.version,
+                        base: sub.base.clone(),
+                        changes: sub.changes.clone(),
+                    });
                 }
-                sub.clear();
+                sub.clear_current();
                 sub.base = sub.chapter(self.state)?.hash;
                 sub.status = "authorized".into();
                 sub.expires = now() + DAY;
@@ -397,7 +544,13 @@ impl AdminService<'_> {
                 sub.draft = None;
             }
             "prepare" => {
-                output = Some(sub.candidate(self.state, v)?);
+                let bundle = sub.candidate(self.state, v)?;
+                let hash = digest(bundle.to_string());
+                sub.prepared = Some(Prepared {
+                    bundle: bundle.clone(),
+                    hash,
+                });
+                output = Some(bundle);
                 sub.status = "prepared".into();
             }
             "close" => {
@@ -416,6 +569,59 @@ impl AdminService<'_> {
         self.save(&mut sub, "admin", action, &hash)?;
         Ok(output.unwrap_or_else(|| sub.summary()))
     }
+}
+
+fn init_schema(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT,scope_book TEXT NOT NULL DEFAULT '',scope_edition TEXT NOT NULL DEFAULT '',scope_chapter TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, hash TEXT, expires INTEGER, data TEXT);
+ CREATE TABLE IF NOT EXISTS audit(at INTEGER,id TEXT,actor TEXT,action TEXT,version INTEGER,hash TEXT);
+ CREATE INDEX IF NOT EXISTS history ON audit(id);
+ CREATE INDEX IF NOT EXISTS submissions_status ON submissions(status);").map_err(db_error)?;
+    let columns = {
+        let mut stmt = db.prepare("PRAGMA table_info(submissions)").map_err(db_error)?;
+        let columns = stmt.query_map([], |r| r.get::<_,String>(1)).map_err(db_error)?
+            .collect::<std::result::Result<Vec<_>,_>>().map_err(db_error)?;
+        columns
+    };
+    let mut migrate = false;
+    for (column, sql) in [
+        ("scope_book","ALTER TABLE submissions ADD COLUMN scope_book TEXT NOT NULL DEFAULT ''"),
+        ("scope_edition","ALTER TABLE submissions ADD COLUMN scope_edition TEXT NOT NULL DEFAULT ''"),
+        ("scope_chapter","ALTER TABLE submissions ADD COLUMN scope_chapter TEXT NOT NULL DEFAULT ''"),
+        ("expires","ALTER TABLE submissions ADD COLUMN expires INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !columns.iter().any(|c| c == column) {
+            db.execute_batch(sql).map_err(db_error)?;
+            migrate = true;
+        }
+    }
+    if migrate {
+        // Old records stored indexed metadata solely inside JSON. Only active
+        // request/authorization rows need backfilling; subsequent writes keep
+        // all new columns synced. One-off migration, one draft in memory.
+        let ids = {
+            let mut stmt = db.prepare(
+                "SELECT id,updated FROM submissions WHERE status IN ('requested','authorized')"
+            ).map_err(db_error)?;
+            let ids = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,u64>(1)?)))
+                .map_err(db_error)?.collect::<std::result::Result<Vec<_>,_>>().map_err(db_error)?;
+            ids
+        };
+        for (id, updated) in ids {
+            let data: String = db.query_row("SELECT data FROM submissions WHERE id=?", [&id], |r| r.get(0)).map_err(db_error)?;
+            let mut sub: Submission = serde_json::from_str(&data).map_err(db_error)?;
+            if sub.expires == 0 {
+                sub.expires = updated.saturating_add(if sub.status == "authorized" { DAY } else { REQUEST_TTL });
+            }
+            db.execute(
+                "UPDATE submissions SET scope_book=?,scope_edition=?,scope_chapter=?,expires=?,data=? WHERE id=?",
+                params![sub.book,sub.edition,sub.chapter,sub.expires,json!(sub).to_string(),id],
+            ).map_err(db_error)?;
+        }
+    }
+    db.execute_batch("CREATE INDEX IF NOT EXISTS submissions_expiry ON submissions(status,expires,id);
+ CREATE INDEX IF NOT EXISTS submissions_scope ON submissions(status,scope_book,scope_edition,scope_chapter);").map_err(db_error)?;
+    Ok(())
 }
 
 fn execute(state: &AppState, admin: bool, token: String, action: &str, v: &Value) -> Result<Value> {
@@ -437,22 +643,30 @@ fn execute(state: &AppState, admin: bool, token: String, action: &str, v: &Value
     let mut db = Connection::open(path).map_err(db_error)?;
     db.pragma_update(None, "secure_delete", true)
         .map_err(db_error)?;
+    // Commit one-off migration and expiration separately: an invalid public
+    // request must not roll them back and force repeated expensive maintenance.
+    {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        init_schema(&tx)?;
+        AdminService { state, admin: false, token: String::new(), db: &tx }.expire_requests()?;
+        tx.commit().map_err(db_error)?;
+    }
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT);
- CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, hash TEXT, expires INTEGER, data TEXT);
- CREATE TABLE IF NOT EXISTS audit(at INTEGER,id TEXT,actor TEXT,action TEXT,version INTEGER,hash TEXT);
- CREATE INDEX IF NOT EXISTS history ON audit(id);").map_err(db_error)?;
     let service = AdminService {
         state,
         admin,
         token,
         db: &tx,
     };
-    let result = service.dispatch(action, v)?;
+    let result = if action == "reexport" {
+        service.reexport(v)?
+    } else {
+        Some(service.dispatch(action, v)?)
+    };
     tx.commit().map_err(db_error)?;
-    Ok(result)
+    result.ok_or_else(stale)
 }
 
 pub(crate) async fn handle(

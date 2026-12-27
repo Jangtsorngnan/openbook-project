@@ -10,6 +10,56 @@ Windows 也可用 `run.cmd preflight` 加相同参数；Docker 可把包复制�
 
 想提书、认领章节或报告某段译文问题，可用 GitHub 议题模板；提交变更时由维护者看差异。未授权公开的书稿不要提交。
 
+## 站内投稿审核（默认关闭）
+
+部署者在独立站点设置管理员密码后，以同一专用数据目录启用 `OBL_ENABLE_REVIEW=1`，例如从 `app/` 启动：
+
+~~~sh
+OBL_DATA=/path/to/site-data ./target/release/openbook-server password
+OBL_DATA=/path/to/site-data OBL_ENABLE_REVIEW=1 ./target/release/openbook-server serve --site-only
+~~~
+
+不与本机私人书库、直读或局域网只读共享混用。数据目录不能位于 Web 静态目录内；保护 `review.sqlite3` 及其备份，绝不提交 Git。对外试用须使用可信 HTTPS 反向代理，限制匿名请求及请求体，不记录凭证或投稿正文。审核关闭不影响阅读与原有 Git 投稿。
+
+1. 访客点「参与校订」，选本站已上架书目、版次和章节，说明校订范围；保存唯一私密回执。获准后上传工作台导出的改稿 JSON（单章 1–50 段纯文字，网页限 500 KiB），核对分享权利。未授权申请三天过期，单次交稿授权一天有效；每书号/版次/章最多 20 份未交稿申请、全站最多 500 份未结束投稿，这些限制不替代公网防滥用措施。
+2. 登录管理员点「审核投稿」；查看投稿、原文和底本，授权、退修、结束或选段导出候选稿。退修保留最近一轮投稿，重新授权及交稿；撤回或结束清除暂存稿，不能召回已导出副本。已导出候选稿可重新下载，底本变化时重新核对。审核与导出不修改原书或正式书库，不代表已经发布。
+3. 如需正式发布，使用下文 `prepare_revision_pr.py` 生成 Git 补丁；核对确切 Git 书号、版本、HEAD、清单摘要、投稿状态与权利，再提交人工 PR。发布状态不与 Git 自动联动，重复导出不等于允许重复发布。
+
+### 委托校对（可选）
+
+默认仅人工审核。部署者可通过 `OBL_REVIEW_RECIPIENTS` 注册明确可信的接收方（JSON 数组，最多 20 个，勿填密钥），例如：
+
+~~~json
+[
+  {"id":"editor-harness","label":"编辑部审核工具","mode":"external"},
+  {"id":"editor-model","label":"编辑部模型","mode":"byok","endpoint":"https://llm.example.org/v1/chat/completions","model":"review-model"}
+]
+~~~
+
+`byok` 另需启用 `OBL_ENABLE_AI=1`，遵循[AI 伴读部署边界](README.md#可选-ai-伴读默认关闭)。投稿人交稿时可选择具体接收方或保持仅人工审核；未明确同意、不匹配或撤销的接收方不获得稿件。注册名称、接口与模型变化须再次授权。外部 Agent 取得稿件后，本站不能控制其后续传输。
+
+管理员在审核队列的「委托预审」勾选对应稿件、填写自然语言要求，选 1–20 稿、1–60 分钟及稿次上限，一次确认。外部工具领取限权任务，只写建议；内置模型使用已获准的接口、模型及当次输入的 API Key，不提供任意工具调用。领取稿件消耗一个稿次；内置模型每稿最多请求一次、输出上限 2048 tokens，失败需重新授权，稿次不是金额或总 token 上限，费用以供应商实际计费为准。建议可在审核详情逐段采纳或丢弃，撤销凭证停止后续领取和提交；不保证追回已交给接收方的内容。
+
+### HTTP 接入
+
+均为 `POST /api/review/{action}`，JSON 请求，带 `Content-Type: application/json` 和 `X-OBL: 1`。同源管理员会话执行管理操作；投稿回执与任务凭证独立，用 `Authorization: Bearer <凭证>`，不得写入 URL、公开仓、日志或聊天记录。未授权操作拒绝；版本冲突时重新读取，不猜段号，不自动重试发布。
+
+- 访客：`apply` 提交 `book, edition, chapter, note`；保存返回的 `id, receipt`。默认由服务端生成回执；仅需支持丢失响应重试的客户端可附加 `request_key`（密码学安全随机 32 字节编码为 64 位小写十六进制，它本身就是私密回执，相同请求才能重试）。`status` 返回当前版本；`upload` 带 `version, bundle, rights: true, recipient`（仅人工为 `null`，其他必须为 `status` 返回的精确接收方对象）；`withdraw` 带当前 `version`。
+- 管理员：`list`、`inspect`（`id`）、`authorize`、`return`（含 `feedback`）、`discard`、`prepare`（`selected` 段号、`use_draft` 采用建议段号、`confirm: true`）、`reexport`、`close`（含 `feedback`）；有写入或重新导出时提供当前 `id, version`。`grant` 接受 `items:[{id,version}], instruction, mode, recipient`（已登记 ID）、`minutes, budget, confirm:true`；`tasks` 查看任务，`revoke` 带 `task` 撤销。`byok` 的 `run` 带 `task, id, llm:{base_url,model,api_key}`，服务端仅认可授权接收方。
+- 外部 Agent：管理者授权后私下提供返回的任务 ID、凭证与授权投稿 ID；Agent 使用任务 Bearer 调 `claim`，仅读本稿审核上下文，再用 `propose` 保存报告与改稿候选。不得领取其他稿件或代替管理员决定发布。
+
+外部工具的两个请求体示意（ID 用实际授权响应值替换，凭证仅置于安全传输头中）：
+
+~~~text
+POST /api/review/claim
+{"task":"<任务 ID>","id":"<投稿 ID>"}
+
+POST /api/review/propose
+{"task":"<任务 ID>","id":"<投稿 ID>","report":"建议与依据","edits":[{"id":"<已领取段号>","text":"建议译文"}]}
+~~~
+
+只提供所授稿件的改动、对应底本及原文。外部建议仍须符合预检，不能自行审批、写正式稿或发布。当前不含整书/跨章/图片投稿、自动 PR、自动发布或实测模型质量与金额控制；Git 与人工流程独立可用。
+
 ## 合入本站文字
 
 管理员在对应章的工作台点「··· → 核对改稿」，选择导出的 JSON。对照旧底本、当前站内译文和拟改内容，勾选需要合入的段落；冲突项不能直接合入。一次只提交本章勾选的文字，原文、未选段和图不变。合入后可在同一浏览器重新打开该入口撤销，撤销前会核对本章其后有没有新修改。站内数据卷需随站保留。插图改动与跨章批量合入仍需人工处理。
