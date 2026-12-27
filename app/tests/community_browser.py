@@ -190,7 +190,7 @@ def e2e(binary, chromium, width):
                 a.get_by_label("抽检种子").fill("fixed-synthetic")
                 a.get_by_label("抽检段数").fill("2")
                 a.get_by_role("button",name="预览范围").click()
-                expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("入选 2 / 2 段")
+                expect(a.locator("#reviewManuscriptPreview")).to_contain_text("入选 2 / 2 段")
                 expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("待查 2")
                 expect(a.locator("#reviewManuscriptPreview")).to_contain_text("Original one")
                 assert len(calls)==1,"manual manuscript preview reached provider"
@@ -211,7 +211,7 @@ def e2e(binary, chromium, width):
                 a.get_by_label("末段").select_option(SECOND)
                 a.get_by_label("审校接收方").select_option(profile["id"])
                 a.get_by_role("button",name="预览范围").click()
-                expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("入选 2 / 2 段")
+                expect(a.locator("#reviewManuscriptPreview")).to_contain_text("入选 2 / 2 段")
                 expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("待查 2")
                 assert len(calls)==1,"range preview sent manuscript before consent"
                 a.get_by_label("审校 API Key").fill(KEY_AI)
@@ -228,6 +228,10 @@ def e2e(binary, chromium, width):
                     a.get_by_role("button",name="下载审校报告").click()
                 report_bytes=Path(report_download.value.path()).read_bytes()
                 assert DRAFT.encode() in report_bytes and KEY_AI.encode() not in report_bytes
+                report=json.loads(report_bytes)
+                assert len(report["original_batch_reports"])==1
+                assert report["original_batch_reports"][0]["report_ids"]==[FIRST,SECOND]
+                assert report["original_batch_reports"][0]["current_scope_ids"]==[FIRST,SECOND]
                 assert a.evaluate("(el)=>el.scrollWidth<=el.clientWidth+1")
                 a.get_by_role("button",name="‹ 调整范围").click()
                 a.get_by_label("审校方式").select_option("range")
@@ -235,6 +239,13 @@ def e2e(binary, chromium, width):
                 a.get_by_label("末段").select_option(SECOND)
                 a.get_by_role("button",name="预览范围").click()
                 expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("模型已查 1")
+                expect(a.locator(".proof-report")).to_contain_text("含本次未选段落")
+                with admin.expect_download() as narrowed_download:
+                    a.get_by_role("button",name="下载审校报告").click()
+                narrowed=json.loads(Path(narrowed_download.value.path()).read_bytes())
+                assert narrowed["original_batch_reports"][0]["report_ids"]==[FIRST,SECOND]
+                assert narrowed["original_batch_reports"][0]["current_scope_ids"]==[SECOND]
+                assert [row["id"] for batch in narrowed["batches"] for row in batch]==[SECOND]
                 assert a.get_by_role("button",name="确认发送第").count()==0 and len(calls)==2
                 assert trees(data)==before,"UI and Agent changed official/private data"
                 assert not errors,errors

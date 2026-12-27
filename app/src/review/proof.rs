@@ -244,6 +244,32 @@ impl Request {
             .ok_or_else(invalid)
     }
 }
+// The report is produced for the complete actual provider request, not for
+// an individual paragraph. Store that immutable scope with every row so a
+// later overlapping plan cannot mistake it for its own (possibly smaller)
+// batch. Suggestions remain paragraph-specific.
+fn report_result(report: &Value, suggestion: Option<&Value>, claim: &str, report_ids: &[&str]) -> Value {
+    json!({"report":report,"suggestion":suggestion,"batch":claim,"report_ids":report_ids})
+}
+
+fn read_report_result(data: &str, paragraph: &str) -> Result<Value> {
+    let mut value: Value = serde_json::from_str(data).map_err(db_error)?;
+    let result = value.as_object_mut().ok_or_else(|| db_error("invalid proof row"))?;
+    let recorded = result.get("report_ids").and_then(Value::as_array).is_some_and(|ids| {
+        let mut seen = BTreeSet::new();
+        (1..=BATCH).contains(&ids.len())
+            && ids.iter().all(|id| id.as_str().is_some_and(|id| !id.is_empty() && seen.insert(id)))
+            && seen.contains(paragraph)
+    });
+    if !recorded {
+        // Existing records may contain only an opaque report and a batch
+        // claim. Never infer a per-row report from that; preserve the original
+        // report and candidate and explicitly mark the scope as unrecorded.
+        result.insert("report_ids".into(), Value::Null);
+    }
+    Ok(value)
+}
+
 impl AdminService<'_> {
     pub(super) fn proof_action(&self, action: &str, v: &Value) -> Result<Value> {
         if !self.admin {
@@ -307,7 +333,7 @@ impl AdminService<'_> {
                         failures += 1;
                         "failed"
                     } else {
-                        row["result"] = serde_json::from_str(&data).map_err(db_error)?;
+                        row["result"] = read_report_result(&data, row["id"].as_str().ok_or_else(invalid)?)?;
                         completed += 1;
                         "done"
                     }
@@ -381,15 +407,15 @@ impl AdminService<'_> {
                     .is_ok()
             })
         });
-        for row in selected {
+        let report_ids = selected.iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
+        for row in &selected {
             let data = if valid {
                 let suggestion = edits
                     .unwrap()
                     .iter()
                     .find(|e| e["id"] == row.id)
                     .map(|e| &e["text"]);
-                json!({"report":response["report"],"suggestion":suggestion,"batch":claim})
-                    .to_string()
+                report_result(&response["report"], suggestion, claim, &report_ids).to_string()
             } else {
                 "failed".into()
             };
@@ -461,6 +487,36 @@ mod tests {
             hash: "frozen".into(),
             translated: rows.iter().map(|r| (r.id.clone(), "译文".into())).collect(),
             rows,
+        }
+    }
+    #[test]
+    fn history_preserves_actual_batch_scope_after_narrowing() {
+        let report = json!("Only P01 has a terminology risk");
+        let suggestion = json!("corrected");
+        let ids = ["P01", "P02"];
+        let first = report_result(&report, Some(&suggestion), "claim", &ids);
+        let second = report_result(&report, None, "claim", &ids);
+        let narrowed = read_report_result(&second.to_string(), "P02").unwrap();
+        assert_eq!(narrowed["report_ids"], json!(ids));
+        assert_eq!(narrowed["report"], report);
+        assert!(narrowed["suggestion"].is_null());
+        assert_eq!(narrowed["batch"], "claim");
+        assert_eq!(read_report_result(&first.to_string(), "P01").unwrap()["suggestion"], suggestion);
+    }
+    #[test]
+    fn legacy_or_invalid_report_scope_is_unknown_without_losing_candidate() {
+        let legacy = json!({"report":"previous whole-batch report","suggestion":"candidate","batch":"old"});
+        let loaded = read_report_result(&legacy.to_string(), "P02").unwrap();
+        assert!(loaded["report_ids"].is_null());
+        assert_eq!(loaded["report"], legacy["report"]);
+        assert_eq!(loaded["suggestion"], legacy["suggestion"]);
+        assert_eq!(loaded["batch"], legacy["batch"]);
+        for bad_scope in [json!(["P01"]), json!(["P02","P02"]), json!([null]), json!([])] {
+            let mut malformed = legacy.clone();
+            malformed["report_ids"] = bad_scope;
+            let loaded = read_report_result(&malformed.to_string(), "P02").unwrap();
+            assert!(loaded["report_ids"].is_null());
+            assert_eq!(loaded["suggestion"], "candidate");
         }
     }
     #[test]

@@ -449,7 +449,7 @@ export function openReview({admin,books,ai,current}){
       // Use the same current-plan and explicit manuscript-consent path as manual preview.
       await proofPreview(args,revision,key,result.preview.digest);
     });
-    natural.append(node('summary','自然语言规划（可选）'),hint('仅发送选定章节的管理元数据和指令，不发送书稿。生成范围后，还需确认正文接收方。'),
+    natural.append(node('summary','自然语言规划（可选）'),hint('只输入审校指令，不要粘贴私稿或私人信息。仅发送选定章节的管理元数据和所填指令；生成范围后，还需确认正文接收方。'),
       instruction,key,labeled('同意向所选模型发送审校管理元数据及指令',consent),aiPlan);
     natural.ontoggle=()=>{if(!natural.open){consent.checked=false;key.value=''}};
     const invalidate=()=>{consent.checked=false;key.value='';};
@@ -467,6 +467,19 @@ export function openReview({admin,books,ai,current}){
       ...(profileError?[hint(profileError)]:[]),manual,natural);
     dialog.addEventListener('close',()=>{key.value='';consent.checked=false;},{once:true});
     show(form);
+  }
+  // Stored reports belong to the original model call, not to this selection
+  // or to an individual paragraph. Overlapping later scopes can reuse them.
+  function originalBatchReports(rows){
+    const grouped=new Map(),selected=new Set(rows.map(r=>r.id));
+    for(const r of rows){
+      const x=r.result;
+      if(!x||typeof x.batch!=='string'||typeof x.report!=='string'||grouped.has(x.batch))continue;
+      const ids=Array.isArray(x.report_ids)&&x.report_ids.length&&x.report_ids.every(id=>typeof id==='string')&&
+        new Set(x.report_ids).size===x.report_ids.length&&x.report_ids.includes(r.id)?x.report_ids:null;
+      grouped.set(x.batch,{batch:x.batch,report_ids:ids,current_scope_ids:ids?.filter(id=>selected.has(id))??null,report:x.report});
+    }
+    return [...grouped.values()];
   }
   async function proofPreview(args,revision,key=input('审校 API Key','password'),expectedDigest){
     const p=await call('proof_plan',args);
@@ -527,7 +540,7 @@ export function openReview({admin,books,ai,current}){
           finally{llm.api_key=''}
           if(!dialog.open){key.value='';return;}
           await proofPreview(args,revision,key);
-          if(!result.ok){key.value='';notice.textContent='本批未通过检查，不会自动重试。请人工核对。'}
+          if(!result.ok){key.value='';notice.textContent='本批审校未完成（模型调用或响应校验未通过），不是段落风险判定。不会自动重试，请人工核对。'}
         },true);
         const updateSend=()=>{send.disabled=consent.disabled||!key.value.trim()||!consent.checked};
         key.oninput=updateSend;consent.onchange=updateSend;updateSend();
@@ -535,16 +548,17 @@ export function openReview({admin,books,ai,current}){
           hint('本批段号 · '+ids.join('、')),send);
       }else key.value='';
     }else actions.append(hint('仅人工查看，未调用模型。'));
-    const reports=new Set();
+    if(failed)actions.append(hint('失败或未确认表示审校尚未完成，不代表段落存在风险。'));
+    for(const report of originalBatchReports(rows)){
+      const ids=report.report_ids;
+      const scope=ids?'范围 '+ids.join('、')+(report.current_scope_ids.length<ids.length?'；含本次未选段落':''):'原范围未记录，仅供参考';
+      list.append(node('p','原批次报告（'+scope+'）\n'+report.report,'proof-report'));
+    }
     for(const [i,batch] of p.batches.entries()){
       const part=node('section');
       part.append(node('strong','第 '+(i+1)+' 批'+(i===waiting&&profile?' · 下一批':'')));
       for(const r of batch){
         const result=r.result;
-        if(result&&!reports.has(result.batch)){
-          reports.add(result.batch);
-          part.append(node('p','批次风险与说明 · '+result.report,'proof-report'));
-        }
         part.append(hint(r.id+' · '+proofStatus[r.status]),node('p','原文 · '+r.original),node('p','现译 · '+r.text));
         if(typeof result?.suggestion==='string')part.append(node('p','候选 · '+result.suggestion,'proof-edit'));
       }
@@ -557,7 +571,9 @@ export function openReview({admin,books,ai,current}){
       const {book,edition,chapter,revision:version,mode,seed,total,scope_total,scope_eligible,eligible,requested,selected,excluded,missing,oversize,completed,failed,batches,recipient}=latest;
       saveJSON({format:'openbook/manuscript-review-report/1',book:{id:book,edition},chapter,revision:version,
         mode,seed,total,scope_total,scope_eligible,eligible,requested,selected,excluded,missing,oversize,completed,failed,recipient,
-        batches:batches.map(batch=>batch.map(({id,kind,text,status,result})=>({id,kind,previous:text,status,result})))},
+        original_batch_reports:originalBatchReports(batches.flat()),
+        batches:batches.map(batch=>batch.map(({id,kind,text,status,result})=>({id,kind,previous:text,status,
+          result:result?{batch:result.batch,suggestion:result.suggestion}:undefined})))},
         'manuscript-review-'+book+'-'+chapter+'.json');
     }));
     dialog.addEventListener('close',()=>{key.value='';},{once:true});
