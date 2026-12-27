@@ -38,14 +38,14 @@ OBL_DATA=/path/to/site-data OBL_ENABLE_REVIEW=1 ./target/release/openbook-server
 
 `byok` 另需启用 `OBL_ENABLE_AI=1`，遵循[AI 伴读部署边界](README.md#可选-ai-伴读默认关闭)。投稿人交稿时可选择具体接收方或保持仅人工审核；未明确同意、不匹配或撤销的接收方不获得稿件。注册名称、接口与模型变化须再次授权。外部 Agent 取得稿件后，本站不能控制其后续传输。
 
-管理员在审核队列的「委托预审」勾选对应稿件、填写自然语言要求，选 1–20 稿、1–60 分钟及稿次上限，一次确认。外部工具领取限权任务，只写建议；内置模型使用已获准的接口、模型及当次输入的 API Key，不提供任意工具调用。领取稿件消耗一个稿次；内置模型每稿最多请求一次、输出上限 2048 tokens，失败需重新授权，稿次不是金额或总 token 上限，费用以供应商实际计费为准。建议可在审核详情逐段采纳或丢弃，撤销凭证停止后续领取和提交；不保证追回已交给接收方的内容。
+管理员在当前投稿队列直接勾选同一授权接收方的 1–20 稿，填写自然语言要求，一次确认；默认 15 分钟，稿次按所选数量确定，授权时限可展开调整。历史记录另行分页查看。外部工具领取限权任务，只写建议；内置模型使用已获准的接口、模型及当次输入的 API Key，不提供任意工具调用。领取稿件消耗一个稿次；内置模型每稿最多请求一次、输出上限 2048 tokens，失败需重新授权，稿次不是金额或总 token 上限，费用以供应商实际计费为准。建议可在审核详情逐段采纳或丢弃，撤销凭证停止后续领取和提交；不保证追回已交给接收方的内容。
 
 ### HTTP 接入
 
 均为 `POST /api/review/{action}`，JSON 请求，带 `Content-Type: application/json` 和 `X-OBL: 1`。同源管理员会话执行管理操作；投稿回执与任务凭证独立，用 `Authorization: Bearer <凭证>`，不得写入 URL、公开仓、日志或聊天记录。未授权操作拒绝；版本冲突时重新读取，不猜段号，不自动重试发布。
 
 - 访客：`apply` 提交 `book, edition, chapter, note`；保存返回的 `id, receipt`。默认由服务端生成回执；仅需支持丢失响应重试的客户端可附加 `request_key`（密码学安全随机 32 字节编码为 64 位小写十六进制，它本身就是私密回执，相同请求才能重试）。`status` 返回当前版本；`upload` 带 `version, bundle, rights: true, recipient`（仅人工为 `null`，其他必须为 `status` 返回的精确接收方对象）；`withdraw` 带当前 `version`。
-- 管理员：`list`、`inspect`（`id`）、`authorize`、`return`（含 `feedback`）、`discard`、`prepare`（`selected` 段号、`use_draft` 采用建议段号、`confirm: true`）、`reexport`、`close`（含 `feedback`）；有写入或重新导出时提供当前 `id, version`。`grant` 接受 `items:[{id,version}], instruction, mode, recipient`（已登记 ID）、`minutes, budget, confirm:true`；`tasks` 查看任务，`revoke` 带 `task` 撤销。`byok` 的 `run` 带 `task, id, llm:{base_url,model,api_key}`，服务端仅认可授权接收方。
+- 管理员：`list`（默认当前投稿、`history:true` 查看历史，支持 `offset`、`limit`，每页最多 50 条）、`inspect`（`id`）、`authorize`、`return`（含 `feedback`）、`discard`、`prepare`（`selected` 段号、`use_draft` 采用建议段号、`confirm: true`）、`reexport`、`close`（含 `feedback`）；有写入或重新导出时提供当前 `id, version`。`grant` 接受 `items:[{id,version}], instruction, mode, recipient`（已登记 ID）、`minutes, budget, confirm:true`；`tasks` 查看任务，`revoke` 带 `task` 撤销。`byok` 的 `run` 带 `task, id, llm:{base_url,model,api_key}`，服务端仅认可授权接收方。
 - 外部 Agent：管理者授权后私下提供返回的任务 ID、凭证与授权投稿 ID；Agent 使用任务 Bearer 调 `claim`，仅读本稿审核上下文，再用 `propose` 保存报告与改稿候选。不得领取其他稿件或代替管理员决定发布。
 
 外部工具的两个请求体示意（ID 用实际授权响应值替换，凭证仅置于安全传输头中）：

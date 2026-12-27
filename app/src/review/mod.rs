@@ -479,17 +479,43 @@ impl AdminService<'_> {
             return Err(denied());
         }
         if action == "list" {
-            let mut stmt=self.db.prepare("SELECT data FROM submissions ORDER BY status IN ('closed','withdrawn'),updated DESC,rowid DESC LIMIT 500").map_err(db_error)?;
-            let mut result = vec![];
-            for row in stmt
-                .query_map([], |r| r.get::<_, String>(0))
+            const MAX_PAGE: u64 = 50;
+            const MAX_OFFSET: u64 = 10_000;
+            let invalid = || ApiError::bad_request("分页参数无效");
+            let history = match v.get("history") {
+                None => false,
+                Some(Value::Bool(value)) => *value,
+                _ => return Err(invalid()),
+            };
+            let page_arg = |key: &str, default: u64, min: u64, max: u64| {
+                match v.get(key) {
+                    None => Ok(default),
+                    Some(value) => value.as_u64()
+                        .filter(|n| (min..=max).contains(n))
+                        .ok_or_else(invalid),
+                }
+            };
+            let offset = page_arg("offset", 0, 0, MAX_OFFSET)?;
+            let limit = page_arg("limit", MAX_PAGE, 1, MAX_PAGE)?;
+            // Order only lightweight row identifiers; don't sort large draft
+            // JSON blobs or deserialize more than one page of submissions.
+            let sql = if history {
+                "SELECT id FROM submissions WHERE status IN ('closed','withdrawn') ORDER BY updated DESC,rowid DESC LIMIT ? OFFSET ?"
+            } else {
+                "SELECT id FROM submissions WHERE status IN ('requested','authorized','pending','prepared') ORDER BY updated DESC,rowid DESC LIMIT ? OFFSET ?"
+            };
+            let mut stmt = self.db.prepare(sql).map_err(db_error)?;
+            let ids = stmt.query_map(params![limit + 1, offset], |r| r.get::<_, String>(0))
                 .map_err(db_error)?
-            {
-                let sub: Submission =
-                    serde_json::from_str(&row.map_err(db_error)?).map_err(db_error)?;
-                result.push(sub.summary());
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db_error)?;
+            let next = offset + limit;
+            let next_offset = (ids.len() > limit as usize && next <= MAX_OFFSET).then_some(next);
+            let mut items = Vec::with_capacity(ids.len().min(limit as usize));
+            for id in ids.iter().take(limit as usize) {
+                items.push(self.get(id)?.summary());
             }
-            return Ok(json!({"items":result}));
+            return Ok(json!({"items":items,"has_more":next_offset.is_some(),"next_offset":next_offset}));
         }
         let mut sub = self.get(field(v, "id", 32)?)?;
         if action == "inspect" {

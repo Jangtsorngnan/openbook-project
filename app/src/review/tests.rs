@@ -299,3 +299,45 @@ fn legacy_request_migrates_indexed_scope_and_expiry_once() {
     // A second request uses persisted indexes and does not renew the old deadline.
     assert_eq!(execute(&s,false,"active".into(),"status",&json!({})).unwrap(),status);
 }
+
+#[test]
+fn admin_queue_pages_and_history_are_separate_and_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(dir.path());
+    let admin = |action: &str, v: Value| execute(&s, true, String::new(), action, &v);
+    let mut rows = Vec::new();
+    for _ in 0..12 { rows.push(apply(&s)); }
+    admin("close", json!({"id":rows[0]["id"],"version":1,"feedback":"done"})).unwrap();
+    execute(&s,false,rows[1]["receipt"].as_str().unwrap().into(),"withdraw",&json!({"version":1})).unwrap();
+    // Force timestamp ties to test the deterministic rowid tie-breaker.
+    let db = Connection::open(dir.path().join("review.sqlite3")).unwrap();
+    db.execute("UPDATE submissions SET updated=123",[]).unwrap();
+    drop(db);
+    let first = admin("list", json!({"limit":5})).unwrap();
+    assert_eq!(first["items"].as_array().unwrap().len(),5);
+    assert_eq!(first["has_more"],true);
+    assert_eq!(first["next_offset"],5);
+    let second = admin("list", json!({"offset":5,"limit":5})).unwrap();
+    assert_eq!(second["items"].as_array().unwrap().len(),5);
+    assert_eq!(second["has_more"],false);
+    assert!(second["next_offset"].is_null());
+    let mut ids = Vec::new();
+    for page in [&first,&second] {
+        for sub in page["items"].as_array().unwrap() {
+            assert!(sub.get("changes").is_none());
+            ids.push(sub["id"].clone());
+        }
+    }
+    let expected: Vec<Value> = rows[2..].iter().rev().map(|sub| sub["id"].clone()).collect();
+    assert_eq!(ids,expected);
+    let history = admin("list", json!({"history":true,"limit":1})).unwrap();
+    assert_eq!(history["items"][0]["id"],rows[1]["id"]);
+    assert_eq!(history["next_offset"],1);
+    let older = admin("list", json!({"history":true,"limit":1,"offset":1})).unwrap();
+    assert_eq!(older["items"][0]["id"],rows[0]["id"]);
+    assert!(older["next_offset"].is_null());
+    for invalid in [json!({"limit":0}),json!({"limit":51}),json!({"offset":10001}),json!({"offset":-1}),json!({"history":"true"}),json!({"limit":null})] {
+        assert!(admin("list",invalid).is_err());
+    }
+    assert!(execute(&s,false,rows[1]["receipt"].as_str().unwrap().into(),"list",&json!({})).is_err());
+}

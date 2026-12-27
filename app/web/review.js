@@ -58,10 +58,19 @@ export function openReview({admin,books,ai}){
   function show(...nodes){body.replaceChildren(...nodes);dialog.scrollTop=0}
   const hint=text=>node('p',text,'review-hint');
   const name=s=>books.find(b=>b.id===s.book)?.title||s.book;
+  const eligible=s=>s.status==='pending'&&s.recipient&&!s.has_draft&&(s.recipient.mode!=='byok'||ai);
+  let history=false,offset=0;
+  const pageSize=50;
+  function issues(){
+    const a=node('a','求书 · 认领 · 推荐书库');
+    a.href='https://github.com/Jangtsorngnan/openbook-public-library/issues';
+    a.target='_blank';a.rel='noopener noreferrer';a.className='review-hint';
+    return a;
+  }
   async function visitor(){
     const receipt=input('粘贴私密回执','password');
     const check=button('查进度',()=>progress(receipt.value.trim()));
-    show(node('h3','已有申请'),row(receipt,check));
+    show(node('h3','已有申请'),row(receipt,check),issues());
     if(!books.length){body.append(hint('本站暂无开放校订的书目。'));return}
     const book=node('select'), chapter=node('select'), note=node('textarea');
     book.setAttribute('aria-label','站内书目');chapter.setAttribute('aria-label','章节');
@@ -118,7 +127,7 @@ export function openReview({admin,books,ai}){
       if(s.expires*1000<=Date.now())body.append(hint('已过期，请联系维护者重新授权。'));
       else body.append(hint('一次交稿，有效至 '+time(s.expires)),file,preview,
         labeled('我有权分享所选改动，同意审核后通过 Git 公开入选文字',rights),
-        hint('校对接收方（可选，只提供所选改动及对应底本、原文。外部 Agent 获取内容后，本站无法控制其后续传输。）'),recipient,
+        ...(allowedRecipients.size?[hint('校对接收方（可选，只提供所选改动及对应底本、原文。外部 Agent 获取内容后，本站无法控制其后续传输。）'),recipient]:[]),
         button('私密交稿',async()=>{
           if(!bundle||!rights.checked)throw Error('请选择文件并确认投稿权利');
           await call('upload',{version:s.version,bundle,rights:true,recipient:allowedRecipients.get(recipient.value)||null},token);
@@ -132,53 +141,52 @@ export function openReview({admin,books,ai}){
       await call('withdraw',{version:s.version},token);await progress(token);
     }));
   }
-  function batch(items){
-    const eligible=items.filter(s=>s.status==='pending'&&s.recipient&&!s.has_draft&&(s.recipient.mode!=='byok'||ai));
-    const panel=node('details'),controls=node('div');
-    panel.append(node('summary','委托预审 · '+eligible.length+' 稿可选'),controls);
-    controls.append(hint('按投稿人选定的接收方委托。仅提供所选改动、对应底本和原文。结果留在审核详情，可丢弃。'));
-    const recipients=new Map(eligible.map(s=>[recipientKey(s.recipient),s.recipient]));
-    const receiver=node('select');receiver.setAttribute('aria-label','投稿人已同意的接收方');
-    for(const [key,p] of recipients)receiver.add(new Option(recipientName(p),key));
-    controls.append(receiver);
-    const checks=eligible.map(s=>{
-      const check=input(s.id,'checkbox');
-      const label=labeled(name(s)+' · '+describe(s)+' · '+s.id.slice(0,8),check);
-      controls.append(label);
-      return {s,check,label};
-    });
-    if(!checks.length)return panel;
-    const instruction=node('textarea');instruction.rows=2;instruction.placeholder='说明校对要求，例如核查数字、人名和漏译，标出需人工复核的段落';
-
-    const minutes=input('有效分钟','number'),budget=input('最多领取稿数','number');
+  // Queue checkboxes are the selection; no second list or separate provider picker.
+  function batch(checks){
+    const panel=node('details'),summary=node('summary','委托预审'),controls=node('div');
+    panel.append(summary, hint('勾选待审核稿件，同一批须使用同一授权接收方。'),controls);
+    const instruction=node('textarea');instruction.rows=2;
+    instruction.setAttribute('aria-label','校对任务');
+    instruction.value='核查数字、人名、漏译及术语一致性，标出需人工复核的段落。';
+    const receiver=hint(''),provider=node('div'),key=input('API Key','password');
+    provider.append(key,hint('密钥仅用于本次委托。每稿最多请求一次，输出上限 2048 tokens，费用以服务商为准。'));
+    const advanced=node('details'),minutes=input('有效分钟','number');
     minutes.value=15;minutes.min=1;minutes.max=60;
-    budget.value=Math.min(20,checks.length);budget.min=1;budget.max=20;
-    const provider=node('div'),key=input('API Key','password');
-    provider.append(key,hint('仅在本次委托使用密钥。每稿最多请求一次，最多输出 2048 tokens，费用以服务商为准。'));
-    function filterRecipients(){
-      let count=0;
-      for(const x of checks){const match=recipientKey(x.s.recipient)===receiver.value;x.label.hidden=!match;x.check.disabled=!match;if(!match)x.check.checked=false;else count++;}
-      budget.value=Math.min(20,count);provider.hidden=recipients.get(receiver.value)?.mode!=='byok';key.value='';
+    advanced.append(node('summary','授权时限 · 默认 15 分钟'),labeled('分钟',minutes));
+    minutes.oninput=()=>advanced.firstChild.textContent='授权时限 · '+minutes.value+' 分钟';
+    let lastProfile;
+    const selected=()=>checks.filter(x=>x.check.checked).map(x=>x.s);
+    function selectionChanged(){
+      const picked=selected(),profile=picked[0]?.recipient;
+      const profileKey=profile?recipientKey(profile):undefined;
+      if(lastProfile!==profileKey){key.value='';lastProfile=profileKey;}
+      for(const {s,check} of checks)check.disabled=!check.checked&&!!profile&&
+        (recipientKey(s.recipient)!==profileKey||picked.length>=20);
+      summary.textContent='委托预审 · '+(picked.length?'已选 '+picked.length+' 稿':checks.length+' 稿可选');
+      controls.hidden=!picked.length;
+      provider.hidden=profile?.mode!=='byok';
+      receiver.textContent=profile?recipientName(profile):'';
+      if(picked.length)panel.open=true;
     }
-    receiver.onchange=filterRecipients;filterRecipients();
-    controls.append(instruction,provider,row(labeled('分钟',minutes),labeled('稿次上限',budget)),
+    for(const {check} of checks)check.onchange=selectionChanged;
+    controls.append(receiver,instruction,provider,advanced,
       button('核对并授权',async()=>{
-        const profile=recipients.get(receiver.value);
-        const selected=checks.filter(x=>x.check.checked&&!x.check.disabled).map(x=>x.s);
-        if(!selected.length||selected.length>20||!instruction.value.trim())throw Error('请勾选 1–20 稿并写明任务');
-        const items=selected.map(({id,version})=>({id,version}));
-        const byok=profile.mode==='byok',max=+budget.value;
+        const picked=selected(),profile=picked[0]?.recipient;
+        if(!profile||picked.length>20||picked.some(s=>recipientKey(s.recipient)!==recipientKey(profile))||!instruction.value.trim())
+          throw Error('请勾选同一接收方的 1–20 稿并写明任务');
+        const items=picked.map(({id,version})=>({id,version}));
+        const byok=profile.mode==='byok';
         const llm={base_url:profile.endpoint,model:profile.model,api_key:key.value.trim()};
         if(byok&&!llm.api_key)throw Error('请填写所选接收方的模型密钥');
-        if(!minutes.checkValidity()||!budget.checkValidity()||!+minutes.value||!max||max<items.length)throw Error('请核对时限及稿次上限');
+        if(!minutes.checkValidity()||!+minutes.value)throw Error('请核对时限');
         if(!confirm('将所选文字交给 '+recipientName(profile)+'？\n'+
-          selected.map(s=>describe(s)+' · '+s.id.slice(0,8)+' #'+s.version).join('\n')+'\n'+minutes.value+' 分钟内，最多 '+items.length+' 稿次。仅可写建议。'))return;
-        const grant=await call('grant',{items,instruction:instruction.value,mode:profile.mode,recipient:profile.id,minutes:+minutes.value,budget:max,confirm:true});
+          picked.map(s=>describe(s)+' · '+s.id.slice(0,8)+' #'+s.version).join('\n')+'\n'+minutes.value+' 分钟内，最多 '+items.length+' 稿次。仅可写建议。'))return;
+        const grant=await call('grant',{items,instruction:instruction.value,mode:profile.mode,recipient:profile.id,minutes:+minutes.value,budget:items.length,confirm:true});
         key.value='';
         if(!byok){
           const out=node('textarea');out.readOnly=true;out.rows=7;
           out.value=JSON.stringify({...grant,items},null,2);
-          show(node('h3','外部 Agent 授权'),hint('凭证仅显示一次。仅交给投稿人选定的接收方，切勿粘贴到公开议题。外部工具获取的内容无法由本站追回。'),out,button('返回队列',queue));return;
+          show(node('h3','外部 Agent 授权'),hint('凭证仅显示一次。仅交给投稿人选定的接收方，切勿公开。外部工具获取的内容无法由本站追回。'),out,button('返回队列',queue));return;
         }
         const output=node('div'),stop=node('button','停止并撤销');
         let stopped=false,done=0,failed=0;
@@ -206,22 +214,48 @@ export function openReview({admin,books,ai}){
         notice.textContent='成功 '+done+' / '+items.length+' 稿，失败 '+failed+'。失败稿如需重试，请重新授权。';
         body.append(button('返回队列',queue));
       },true));
+    selectionChanged();
     return panel;
   }
   async function queue(){
-    const {items}=await call('list');
-    show(row(node('strong','投稿队列 · '+items.length),button('刷新',queue)));
-    const {tasks}=await call('tasks');
-    if(items.length)body.append(batch(items));
-    for(const t of tasks){
-      body.append(row(hint((t.recipient?recipientName(t.recipient):t.mode+'（旧授权）')+' · '+t.task.slice(0,8)+' · 剩余 '+t.remaining+' 稿次 · '+time(t.expires)),
-        button('撤销授权',async()=>{await call('revoke',{task:t.task});await queue()})));
+    let result=await call('list',{history,offset,limit:pageSize});
+    if(!result.items.length&&offset){offset=0;result=await call('list',{history,offset,limit:pageSize});}
+    const {items,next_offset}=result;
+    const toggle=button(history?'当前投稿':'历史记录',async()=>{history=!history;offset=0;await queue();});
+    show(row(node('strong',history?'投稿历史':'投稿队列'),toggle,button('刷新',queue)));
+    if(history===false){
+      const {tasks}=await call('tasks');
+      if(tasks.length){
+        const active=node('details');active.append(node('summary','有效授权 · '+tasks.length));
+        for(const t of tasks){
+          const label=hint((t.recipient?t.recipient.label:t.mode+'（旧授权）')+' · 剩余 '+t.remaining+' 稿次 · '+time(t.expires));
+          label.title=t.task;
+          active.append(row(label,button('撤销授权',async()=>{await call('revoke',{task:t.task});await queue()})));
+        }
+        body.append(active);
+      }
+      body.append(issues());
     }
-    if(!items.length)body.append(hint('还没有投稿申请。'));
+    const checks=[],entries=[];
     for(const s of items){
       const b=button(name(s),()=>inspect(s.id));b.className='review-open';
-      b.append(hint(describe(s)+' · '+s.id.slice(0,8)));
-      body.append(row(b,node('span',s.has_draft&&s.status==='pending'?'待核对建议':labels[s.status])));
+      b.title=describe(s)+' · '+s.id;b.id='review-entry-'+s.id;
+      b.append(hint(s.edition+' · '+s.chapter+' · '+s.id.slice(0,8)));
+      const status=node('span',s.has_draft&&s.status==='pending'?'待核对建议':labels[s.status]);
+      if(!history&&eligible(s)){
+        const check=input(s.id,'checkbox');check.title='选入委托预审';check.setAttribute('aria-describedby',b.id);
+        entries.push(row(check,b,status));checks.push({s,check});
+      }else entries.push(row(b,status));
+    }
+    if(checks.length)body.append(batch(checks));
+    if(!items.length)body.append(hint(history?'没有历史投稿。':'暂无待处理稿件。'));
+    body.append(...entries);
+    if(offset||Number.isInteger(next_offset)){
+      const previous=button('上一页',async()=>{offset=Math.max(0,offset-pageSize);await queue()});
+      previous.disabled=offset===0;
+      const next=button('下一页',async()=>{offset=next_offset;await queue()});
+      next.disabled=!Number.isInteger(next_offset);
+      body.append(row(previous,hint('第 '+(Math.floor(offset/pageSize)+1)+' 页 · '+items.length+' 稿'),next));
     }
   }
   async function inspect(id){
@@ -266,8 +300,8 @@ export function openReview({admin,books,ai}){
       saveJSON(await call('prepare',{id,version,selected,use_draft,confirm:true}));await inspect(id);
     },true));
     if(s.status==='prepared'){
-      body.append(hint('仅已导出。请用 prepare_revision_pr.py 核对 Git 书号、提交及清单，提交 PR 前再次核查撤回状态。'),
-        hint(s.has_prepared?'已保存候选稿，可重新下载。摘要：'+s.prepared_digest:'旧候选稿未保存，请刷新核验。'),
+      const digest=node('details');digest.append(node('summary','候选稿校验摘要'),hint(s.prepared_digest||'旧候选稿未保存，请刷新核验。'));
+      body.append(hint('仅已导出，尚未发布。提交 PR 前再次核查撤回状态。'),digest,
         button('重新下载候选稿',async()=>{
           try{saveJSON(await call('reexport',{id,version}));await inspect(id);}
           catch(e){await inspect(id);throw e;}

@@ -535,11 +535,43 @@ def test_legacy_migration(binary,data):
         check(again==live,"restart renewed or altered migrated deadline")
 
 
+def test_admin_pagination(binary,data):
+    with server(data,binary,ai=False) as c:
+        items=[apply(c) for _ in range(7)]
+        c.ok("close",{"id":items[1]["id"],"version":1,"feedback":"关闭合成请求"})
+        assert_ok(c.user(items[4]["receipt"],"withdraw",{"version":1}))
+        active_ids=[x["id"] for i,x in reversed(list(enumerate(items))) if i not in (1,4)]
+        history_ids=[items[4]["id"],items[1]["id"]]
+        check([x["id"] for x in c.ok("list")["items"]]==active_ids,
+              "default queue does not contain precisely active submissions")
+        for hist,expected,limit in ((False,active_ids,2),(True,history_ids,1)):
+            offset=0;actual=[]
+            while True:
+                page=c.ok("list",{"history":hist,"offset":offset,"limit":limit})
+                found=[x["id"] for x in page["items"]]
+                actual.extend(found)
+                check(len(found)<=limit,"returned more than requested page size")
+                check(page["has_more"] is (page["next_offset"] is not None),
+                      "next offset disagrees with has_more")
+                continuation=page["next_offset"]
+                if continuation is None:
+                    break
+                check(continuation==offset+limit and found,"nonadvancing/incorrect page offset")
+                offset=continuation
+            check(actual==expected and len(set(actual))==len(actual),
+                  "stable queue pagination duplicate, omissions or ordering error")
+        last=c.ok("list",{"limit":2,"offset":10000})
+        check(last=={"items":[],"has_more":False,"next_offset":None},"out-of-range page not empty")
+        for bad in ({"history":None},{"history":"false"},{"offset":-1},{"offset":10001},
+                    {"offset":"0"},{"limit":0},{"limit":51},{"limit":None}):
+            check(c.admin("list",bad)[0]==400,"pagination accepts malformed/excessive parameters")
+        assert_denied(c.guest("list",{"history":True,"limit":1}),"anonymous history")
+
 def main():
     p=ArgumentParser(description=__doc__);p.add_argument("--rust-bin",type=Path,required=True)
     args=p.parse_args();binary=args.rust_bin.resolve(strict=True)
     failed=[]
-    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration]
+    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination]
     for case in tests:
         with tempfile.TemporaryDirectory(prefix="openbook-review-http-") as tmp:
             data=Path(tmp)/"site";setup(data)
@@ -551,4 +583,5 @@ def main():
     if failed:raise SystemExit(1)
 
 if __name__=="__main__":main()
+
 

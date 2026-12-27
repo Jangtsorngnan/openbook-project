@@ -4,15 +4,51 @@ from argparse import ArgumentParser
 import json
 from pathlib import Path
 import tempfile
+from urllib.parse import urlsplit
 from playwright.sync_api import expect,sync_playwright
 from community_http import (setup,server,trees,KEY,CHAPTER,EDITION,FIRST,BEFORE,
-                            NEW,DRAFT,NOTE,EXT,bundle,grant,task_req,assert_ok)
+                            NEW,DRAFT,NOTE,EXT,EXT2,bundle,submit,task_req,assert_ok)
 
-def desk(page):
-    page.locator("#reviewButton").click()
-    dlg=page.locator("#reviewDesk")
-    expect(dlg).to_be_visible(timeout=10000)
-    return dlg
+def isolate_unrelated_sources(page,origin):
+    # Only real local site API/review requests pass through. Supply disposable
+    # catalog results for the unrelated Git source (and its optional proxy).
+    site=urlsplit(origin)
+    def dispatch(route):
+        url=urlsplit(route.request.url)
+        same=(url.scheme,url.netloc)==(site.scheme,site.netloc)
+        if (same and url.path=="/api/public-sources"):
+            route.fulfill(status=200,json=[]);return
+        if same and not url.path.startswith("/api/public-library/"):
+            route.continue_();return
+        if url.path.endswith("/catalog.json"):
+            route.fulfill(status=200,json={"schema":1,"books":[]},headers={"Access-Control-Allow-Origin":"*"})
+        else:
+            route.fulfill(status=503,json={"detail":"Synthetic remote source unavailable"},
+                          headers={"Access-Control-Allow-Origin":"*"})
+    page.route("**/*",dispatch)
+
+def desk(page,origin,errors):
+    state=page.request.get(origin+"/api/books")
+    assert state.ok and state.json().get("review_available") is True, "real /api/books lacks review_available"
+    try:
+        # The real entry point is in the shelf's More menu.
+        details=page.locator("#advancedSearch")
+        expect(details.locator("summary")).to_be_visible(timeout=10000)
+        if not details.evaluate("el=>el.open"):
+            details.locator("summary").click()
+        expect(page.locator("#reviewButton")).to_be_visible(timeout=10000)
+        page.locator("#reviewButton").click()
+        dlg=page.locator("#reviewDesk")
+        expect(dlg).to_be_visible(timeout=10000)
+        return dlg
+    except Exception:
+        print("Review entry diagnostic:",page.evaluate("""() => {
+          const d=document.querySelector('#advancedSearch'), b=document.querySelector('#reviewButton');
+          return {moreOpen:d?.open,buttonHidden:b?.hidden,buttonDisplay:b&&getComputedStyle(b).display,
+            shelf:document.querySelector('#shelfName')?.textContent,notice:document.querySelector('#notice')?.textContent,
+            hash:location.hash};
+        }"""),"page errors:",errors,flush=True)
+        raise
 
 def e2e(binary, chromium, width):
     with tempfile.TemporaryDirectory(prefix="openbook-review-browser-") as tmp:
@@ -25,8 +61,10 @@ def e2e(binary, chromium, width):
             for page in (guest,admin):
                 page.on("pageerror",lambda e:errors.append(str(e)))
             origin=f"http://127.0.0.1:{c.port}"
+            for page in (guest,admin):
+                isolate_unrelated_sources(page,origin)
             guest.goto(origin)
-            g=desk(guest)
+            g=desk(guest,origin,errors)
             g.get_by_label("站内书目").select_option(KEY)
             g.get_by_label("章节").select_option(CHAPTER)
             g.get_by_placeholder("说明校订范围及授权依据，请勿填写私人资料").fill(NOTE)
@@ -51,8 +89,9 @@ def e2e(binary, chromium, width):
               data={"password":"fictional-密码-fixture"})
             assert login.ok
             admin.goto(origin)
-            a=desk(admin)
-            expect(a.get_by_text("投稿队列 · 1")).to_be_visible(timeout=10000)
+            a=desk(admin,origin,errors)
+            expect(a.get_by_text("投稿队列",exact=True)).to_be_visible(timeout=10000)
+            expect(a.locator(".review-open")).to_have_count(1)
             a.locator(".review-open").click()
             a.get_by_role("button",name="授权单次交稿").click()
             expect(a.get_by_text("可交稿",exact=True)).to_be_visible()
@@ -69,18 +108,40 @@ def e2e(binary, chromium, width):
             a.locator(".review-open").click()
             expect(a.get_by_text("原文 · Original one",exact=True)).to_be_visible()
             expect(a.get_by_text("投稿 · "+NEW,exact=True)).to_be_visible()
-            # External Agent changes exactly one isolated candidate; UI sees it.
+            # Actual admin UI selects an inline queue item and authorizes the
+            # external harness; mismatched recipients cannot be co-selected.
             sub=c.ok("list")["items"][0]
-            job=assert_ok(grant(c,[sub]))
+            other=submit(c,EXT2["id"],text="其他接收方的投稿")
+            a.get_by_role("button",name="‹ 投稿队列").click()
+            pick=a.get_by_role("checkbox",name=sub["id"],exact=True)
+            incompatible=a.get_by_role("checkbox",name=other["id"],exact=True)
+            expect(pick).to_be_visible()
+            expect(incompatible).to_be_enabled()
+            pick.check()
+            expect(incompatible).to_be_disabled()
+            pick.uncheck()
+            expect(incompatible).to_be_enabled()
+            pick.check()
+            instruction=a.get_by_label("校对任务",exact=True)
+            expect(instruction).to_be_visible()
+            instruction.fill("检查术语，只提供校对建议")
+            admin.on("dialog",lambda dialog:dialog.accept())
+            a.get_by_role("button",name="核对并授权").click()
+            expect(a.get_by_text("外部 Agent 授权",exact=True)).to_be_visible(timeout=10000)
+            job=json.loads(a.locator("textarea[readonly]").input_value())
+            assert job["recipient"]["id"]==EXT["id"]
+            assert job["items"]==[{"id":sub["id"],"version":sub["version"]}]
+            task=next(t for t in c.ok("tasks")["tasks"] if t["task"]==job["task"])
+            assert task["remaining"]==1
+            a.get_by_role("button",name="返回队列").click()
             assert_ok(c.guest("claim",task_req(job,sub),token=job["token"]))
             assert_ok(c.guest("propose",task_req(job,sub,report="synthetic review",edits=[{"id":FIRST,"text":DRAFT}]),token=job["token"]))
-            a.get_by_role("button",name="‹ 投稿队列").click()
+            a.get_by_role("button",name="刷新").click()
             expect(a.get_by_text("待核对建议",exact=True)).to_be_visible()
-            a.locator(".review-open").click()
+            a.locator(".review-open").filter(has_text=sub["id"][:8]).click()
             expect(a.get_by_text("采用建议 · "+DRAFT,exact=True)).to_be_visible()
             a.get_by_label("采用建议 "+FIRST).check()
             expect(a.get_by_label(FIRST,exact=True)).to_be_checked()
-            admin.on("dialog",lambda dialog:dialog.accept())
             with admin.expect_download() as dl:
                 a.get_by_role("button",name="导出选中改稿").click()
             result=json.loads(Path(dl.value.path()).read_bytes())
@@ -91,6 +152,16 @@ def e2e(binary, chromium, width):
             assert json.loads(Path(redl.value.path()).read_bytes())==result,"re-export UI lost chosen payload"
             g.get_by_role("button",name="刷新").click()
             expect(g.get_by_text("已导出候选稿",exact=True)).to_be_visible()
+            # Archive toggle only shows closed records; active candidate stays active.
+            c.ok("close",{"id":other["id"],"version":other["version"],"feedback":"结束合成投稿"})
+            a.get_by_role("button",name="‹ 投稿队列").click()
+            expect(a.locator(".review-open")).to_have_count(1)
+            expect(a.locator(".review-open").filter(has_text=sub["id"][:8])).to_be_visible()
+            a.get_by_role("button",name="历史记录").click()
+            expect(a.locator(".review-open")).to_have_count(1)
+            expect(a.locator(".review-open").filter(has_text=other["id"][:8])).to_be_visible()
+            a.get_by_role("button",name="当前投稿").click()
+            expect(a.locator(".review-open").filter(has_text=sub["id"][:8])).to_be_visible()
             assert trees(data)==before,"UI and Agent changed official/private data"
             assert not errors,errors
             # No horizontal overflow in either role's modal.
@@ -105,4 +176,5 @@ if __name__=="__main__":
     parser.add_argument("--chromium",default="/usr/bin/chromium")
     args=parser.parse_args()
     for width in (390,1440): e2e(args.rust_bin.resolve(strict=True),args.chromium,width)
+
 
