@@ -23,7 +23,7 @@
 
 ## 开始使用
 
-1. **下载程序**：从 [最新版预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) 下载对应平台安装包；Windows 解压后双击「启动.bat」。[开发构建](https://github.com/Jangtsorngnan/openbook-project/actions/workflows/build-reader.yml) · [安装说明](app/RELEASE.md)
+1. **下载程序**：从 [已发布预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) 下载对应平台安装包；Windows 解压后双击「启动.bat」。[开发构建](https://github.com/Jangtsorngnan/openbook-project/actions/workflows/build-reader.yml) · [安装说明](app/RELEASE.md)
 2. **找书（可选）**：程序内置示例书。打开「公共」找书，获取到私人书架即可离线读；需要自己的书源时，在「私人」导入或添加订阅。搜索旁的「更多」可切换封面与列表。[部署与书库选择](app/README.md)
 
 ## 一句话接入 Agent
@@ -43,7 +43,7 @@
 
 [公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [待办](TODO.md) · [已完成](DONE.md) · [社区规划](docs/COMMUNITY.md)
 
-当前 Rust 开发版：0.2.1-dev.19（原生端 dev.16） · 已发布预览：dev.16 · [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases)
+当前 Rust 开发版：0.2.1-dev.20（原生端 dev.16） · 已发布预览：dev.16 · [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases)
 
 项目许可：[MITNC-1.0](LICENSE)。
 

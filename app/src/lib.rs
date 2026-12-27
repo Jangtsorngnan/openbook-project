@@ -1,3 +1,4 @@
+pub mod review;
 pub mod ai;
 pub mod auth;
 pub mod catalog;
@@ -165,6 +166,7 @@ async fn security_guard(State(state): State<Arc<AppState>>, req: Request, next: 
         }
         if (req.method() != Method::GET && req.method() != Method::HEAD)
             || req.uri().path().starts_with("/api/ai/")
+            || req.uri().path().starts_with("/api/review/")
             || req.uri().path() == "/api/public-sources/manage" {
             return with_security_headers(api_error_response(ApiError::forbidden("局域网共享书库只读")));
         }
@@ -272,6 +274,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/public-library/{*path}", get(library::public_file))
         .route("/offline-worker.js", get(routes::get_offline_worker))
         .route("/web/{*path}", get(routes::get_web_asset))
+        .route("/api/review/{action}", post(review::handle))
         .route("/api/login", post(routes::post_login))
         .route("/api/logout", post(routes::post_logout))
         .route("/api/books", get(routes::get_books))

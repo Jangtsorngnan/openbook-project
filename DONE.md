@@ -1,6 +1,6 @@
 # 已完成
 
-Rust 开发版 `0.2.1-dev.19`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长期预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [待办与待验收](TODO.md)
+Rust 开发版 `0.2.1-dev.20`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长期预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [待办与待验收](TODO.md)
 
 ## 阅读与工作台
 
@@ -39,6 +39,8 @@ Rust 开发版 `0.2.1-dev.19`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长
 - 共用章段格式和出版工具。Skill 提供多语制批、术语、断点续作、结构校验、Word 成书、书籍包和公开稿预检。
 - README 提供可复制的一句话 Agent 接入入口；Skill 改用实际公版书封面作为离线样例，统一版式而保留独立意象。
 - 公共目录支持独立分仓登记、分类及停用。Git 工具可预检新书、追加译本和准备单章文字校订；站内管理员可审核和撤销单章校订。
+- 站点可选开启私密单章投稿审核，访客凭回执申请、跟进、授权交稿及撤回，管理员退修保留最近一轮、按段采纳候选、重复下载准确补丁输入。申请幂等、到期清理、SQLite 索引和分页；公共书架可经 Issue 入口求书、认领与推荐分仓。阅读和私库不受影响。
+- 人工后台、限权外部审核 Agent 与内置 BYOK 共用审核和版本约束；准确接收方授权、模型返回段号覆盖校验、人工选择、稿次和撤销。自然语言管理支持所选投稿的元数据查询、拟定授权、退修、结束及丢弃草稿；仅在管理员确认具体计划后执行，计划一次有效、版本冲突整批回滚。13组实际 HTTP 验收与390/1440 Chromium 完整界面流程通过，模拟模型协议/失败/隐私验证及三平台 CI 全绿。[PR #38](https://github.com/Jangtsorngnan/openbook-project/pull/38) · [构建记录](https://github.com/Jangtsorngnan/openbook-project/actions/runs/52157553396)。尚未实测真实低价模型语义质量、整书抽检和实际 Git 发布链路；[48例离线盲测草案](app/tests/review-quality/README.md)可构建评分，未调用模型。
 - Rust 是现行服务端，提供 Windows、Linux x64／ARM64 构建，Flutter 提供 Android 和 iOS 构建。代码与公开书稿独立发布，各自沿用许可。
 
 [公开目录与单章投稿 CI](https://github.com/Jangtsorngnan/openbook-project/pull/26) · [GitHub 发布记录](https://github.com/Jangtsorngnan/openbook-project/releases) · [完整历史验收记录](https://github.com/Jangtsorngnan/openbook-project/blob/7ae98df2f68b378f308885357a741960af8b8c03/DONE.md)

@@ -1,6 +1,6 @@
 [package]
 name = "openbook-server"
-version = "0.2.1-dev.19"
+version = "0.2.1-dev.20"
 edition = "2024"
 description = "Rust backend for OpenBook Project"
 
@@ -46,6 +46,7 @@ ttf-parser = "0.25"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 ort = { optional = true, version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native"] }
 tokenizers = { optional = true, version = "1.0.0", default-features = false, features = ["parallelism", "serialize", "convert", "normalizers", "bpe", "unigram", "wordpiece", "wordlevel", "unicode-scripts", "regex"] }
+rusqlite = { version = "0.34", features = ["bundled"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

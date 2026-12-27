@@ -2,3 +2,19 @@
 #contribution-dialog .contribution-list p{margin:5px 0;font-size:.9rem;white-space:pre-wrap}
 #contribution-dialog input[type=checkbox]{width:auto;margin:0 8px 0 0}
 #contribution-dialog .contribution-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+
+#reviewDesk{width:min(660px,94vw);max-height:88dvh;padding:0 20px 20px;overflow-wrap:anywhere}
+#reviewDesk .review-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between}
+#reviewDesk .review-head{position:sticky;top:0;padding:12px 0;background:var(--paper);border-bottom:1px solid var(--line);font:19px var(--serif);z-index:1}
+#reviewDesk button{font:14px system-ui;border:1px solid var(--line)}
+#reviewDesk button.ok{background:var(--green);color:var(--paper)}
+#reviewDesk .review-row input:not([type=checkbox]),#reviewDesk .review-open{flex:1 1 150px;min-width:0}
+#reviewDesk .review-open{text-align:left;border:none;font-weight:600;white-space:normal}
+#reviewDesk .review-open p{margin:0;font-weight:400}
+#reviewDesk select,#reviewDesk textarea,#reviewDesk input:not([type=checkbox]){width:100%;max-width:100%;padding:9px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:7px}
+#reviewDesk section,#reviewDesk .review-row:not(.review-head){padding:9px 0;border-bottom:1px solid var(--line)}
+#reviewDesk p{white-space:pre-wrap;margin:6px 0}
+#reviewDesk .review-hint{font-size:13px;color:var(--muted)}
+#reviewDesk label,#reviewDesk select,#reviewDesk textarea,#reviewDesk details,#reviewDesk .ok{display:block;margin:12px 0}
+#reviewDesk input[type=checkbox]{accent-color:var(--green);margin-right:8px}
+#reviewDesk [role=status]:not(:empty){position:sticky;top:61px;background:var(--paper);padding:8px 0;color:var(--green)}
