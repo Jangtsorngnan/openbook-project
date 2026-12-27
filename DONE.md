@@ -1,6 +1,6 @@
 # 已完成
 
-Rust 开发版 `0.2.1-dev.21`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长期预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [待办与待验收](TODO.md)
+Rust 开发版 `0.2.1-dev.22`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长期预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [待办与待验收](TODO.md)
 
 ## 阅读与工作台
 
@@ -42,6 +42,7 @@ Rust 开发版 `0.2.1-dev.21`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长
 - 站点可选开启私密单章投稿审核，访客凭回执申请、跟进、授权交稿及撤回，管理员退修保留最近一轮、按段采纳候选、重复下载准确补丁输入。申请幂等、到期清理、SQLite 索引和分页；公共书架可经 Issue 入口求书、认领与推荐分仓。阅读和私库不受影响。
 - 人工后台、限权外部审核 Agent 与内置 BYOK 共用审核和版本约束；准确接收方授权、模型返回段号覆盖校验、人工选择、稿次和撤销。自然语言管理支持所选投稿的元数据查询、拟定授权、退修、结束及丢弃草稿；仅在管理员确认具体计划后执行，计划一次有效、版本冲突整批回滚。13组实际 HTTP 验收与390/1440 Chromium 完整界面流程通过，模拟模型协议/失败/隐私验证及三平台 CI 全绿。[PR #38](https://github.com/Jangtsorngnan/openbook-project/pull/38) · [构建记录](https://github.com/Jangtsorngnan/openbook-project/actions/runs/52157553396)。尚未实测真实低价模型语义质量、整书抽检和实际 Git 发布链路；[48例离线盲测草案](app/tests/review-quality/README.md)可构建评分，未调用模型。
 - 管理员审核后台和工作台共用「书稿审校」：当前本站公开正式译本单章可固定种子抽检或按段范围精校，先排除缺译及超长段，显示入选、未查、失败与完成；手工预览不调用模型，自然语言只规划范围，正文每批明确确认。按版本及接收方隔离记录，重叠、并发及重启不重复调用；原批次风险标明适用范围，候选仅随报告下载，不写正式书。16组真实 HTTP、390/1440 Chromium 与 Windows／Linux x64／ARM64 CI 通过，使用合成样本与模拟模型。[PR #39](https://github.com/Jangtsorngnan/openbook-project/pull/39) · [验收记录](https://github.com/Jangtsorngnan/openbook-project/actions/runs/52164104196)。真实公版长书、真实模型语义质量、任意版次与整书审校仍待验收。
+- 外部 Harness 可领取管理员选中的至多20稿元数据和有限操作授权，提出待确认计划；沿用同一任务、SQLite、管理员预览和事务执行。凭证与外部校对/投稿回执隔离，重放、过期、撤权、底本及接收方变化均复核。关闭内置 AI 时仍可使用，17组真实 HTTP、390/1440 Chromium 人机流程和三平台 CI 通过；测试服务及外部 HTTP 客户端在隔离环境。[PR #40](https://github.com/Jangtsorngnan/openbook-project/pull/40) · [验收记录](https://github.com/Jangtsorngnan/openbook-project/actions/runs/52167361146)。真实局域网设备、实际外部模型和正式 Git 发布待验。
 - Rust 是现行服务端，提供 Windows、Linux x64／ARM64 构建，Flutter 提供 Android 和 iOS 构建。代码与公开书稿独立发布，各自沿用许可。
 
 [公开目录与单章投稿 CI](https://github.com/Jangtsorngnan/openbook-project/pull/26) · [GitHub 发布记录](https://github.com/Jangtsorngnan/openbook-project/releases) · [完整历史验收记录](https://github.com/Jangtsorngnan/openbook-project/blob/7ae98df2f68b378f308885357a741960af8b8c03/DONE.md)

@@ -42,7 +42,11 @@ OBL_DATA=/path/to/site-data OBL_ENABLE_REVIEW=1 ./target/release/openbook-server
 
 ### AI 管理（可选）
 
-管理员可在审核队列展开「AI 管理」，明确勾选最多 20 份当前投稿，选择已登记模型并输入当次密钥、指令；同意仅将所选公开书目、版次、章节、处理状态等必要管理元数据交给该模型。书稿正文、投稿说明、回执、内部 ID 和密钥不进入模型对话。模型只产生有限操作方案，查看、标记及草拟建议不写入；授权、退修、结束和丢弃建议需预览准确对象与后果，再确认一次。方案 15 分钟内有效且只能成功执行一次；执行复核每稿版本，授权/退修另核对底本；任一项冲突则整批回滚。关闭 AI 后手工管理仍完整，暂不含自动发布、跨章抽检或外部 Agent 的高权限管理。
+管理员可在审核队列展开「AI 管理」，明确勾选最多 20 份当前投稿，选择已登记模型并输入当次密钥、指令；同意仅将所选公开书目、版次、章节、处理状态等必要管理元数据交给该模型。书稿正文、投稿说明、回执、内部 ID 和密钥不进入模型对话。模型只产生有限操作方案，查看、标记及草拟建议不写入；授权、退修、结束和丢弃建议需预览准确对象与后果，再确认一次。方案 15 分钟内有效且只能成功执行一次；执行复核每稿版本，授权/退修另核对底本；任一项冲突则整批回滚。关闭 AI 后手工管理仍完整，暂不含自动发布、跨章抽检或外部 Agent 的高权限管理。外部管理参谋可单独授权，不要求启用内置 AI。
+
+### 外部管理参谋
+
+在审核队列的「AI 管理 → 外部 Agent 管理授权」选稿、接收方、动作和期限，填写指令并确认。凭证仅显示一次，通过安全方式交给该 Agent。它只能领取管理元数据并提出计划；回到「有效授权」查看提案，管理员确认后才执行授权/退修。撤销或过期使尚未执行的计划失效。完整站点无需内置 AI 或互联网，客户端能访问站点即可；只读共享模式仍不开放后台。
 
 ### 书稿审校
 
@@ -56,6 +60,7 @@ OBL_DATA=/path/to/site-data OBL_ENABLE_REVIEW=1 ./target/release/openbook-server
 - 管理员：`list`（默认当前投稿、`history:true` 查看历史，支持 `offset`、`limit`，每页最多 50 条）、`inspect`（`id`）、`authorize`、`return`（含 `feedback`）、`discard`、`prepare`（`selected` 段号、`use_draft` 采用建议段号、`confirm: true`）、`reexport`、`close`（含 `feedback`）；有写入或重新导出时提供当前 `id, version`。`grant` 接受 `items:[{id,version}], instruction, mode, recipient`（已登记 ID）、`minutes, budget, confirm:true`；`tasks` 查看任务，`revoke` 带 `task` 撤销。`byok` 的 `run` 带 `task, id, llm:{base_url,model,api_key}`，服务端仅认可授权接收方。
 - 管理命令：管理员 `command_profiles` 查看可用 BYOK；`command_plan` 接受 `items:[{id,version}], recipient`（完整登记对象）、`instruction, consent:true, llm:{base_url,model,api_key}`，只返回查询结果或待确认方案。仅在真实管理员确认准确预览后以 `command_execute` 提供 `plan,digest,confirm:true`；旧方案不自动重试。
 - 公开书稿：管理员 `proof_index` 提供 `book, edition, chapter`，返回版本摘要、文字段 `text_ids` 与合格段 `eligible_ids`。`proof_plan` 再提供 `mode:sample, seed, count` 或 `mode:range, first, last`，及完整已登记 `recipient`（人工预览为 `null`）；返回实际范围、摘要和分批状态。`command_plan` 可用 `proof_scope:{book,edition,chapter}` 替代投稿 `items`，只生成同样的预览，不自动提交正文。明确确认后 `proof_run` 提供原计划字段、`digest, ids, batch, confirm:true, llm:{base_url,model,api_key}`。失败或不确定状态不自动重试，正式书保持只读。
+- 外部管理：管理员 `manager_grant` 提供 `items:[{id,version}], instruction, recipient`（完整登记 external 对象）、`allowed_actions, minutes`（不超过15）、`confirm:true`；外部 Bearer 凭证调用 `manager_claim`（`task`）获取有序管理元数据，`manager_propose`（`task, intent:{action,items,feedback?}`；items 是领取序号）提出计划。允许查询、查看、标记、拟稿、授权和退修，以实际授权集合为准。管理员 `manager_preview`（`task`）查看提案，并使用原 `command_execute` 确认；外部凭证不能执行、访问正文或发布。
 - 外部 Agent：管理者授权后私下提供返回的任务 ID、凭证与授权投稿 ID；Agent 使用任务 Bearer 调 `claim`，仅读本稿审核上下文，再用 `propose` 保存报告与改稿候选。不得领取其他稿件或代替管理员决定发布。
 
 外部工具的两个请求体示意（ID 用实际授权响应值替换，凭证仅置于安全传输头中）：
