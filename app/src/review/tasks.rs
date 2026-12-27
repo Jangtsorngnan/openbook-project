@@ -19,7 +19,7 @@ pub(super) struct Recipient {
 fn invalid_recipient() -> ApiError {
     ApiError::bad_request("校对接收方配置无效或与投稿授权不一致")
 }
-fn endpoint(raw: &str) -> Result<String> {
+pub(super) fn endpoint(raw: &str) -> Result<String> {
     let raw = raw.trim().trim_end_matches('/');
     let parsed = reqwest::Url::parse(raw).map_err(|_| invalid_recipient())?;
     if raw.len() > 960 || parsed.host_str().is_none() || !parsed.username().is_empty()

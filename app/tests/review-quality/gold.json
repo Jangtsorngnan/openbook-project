@@ -1,0 +1,482 @@
+[
+  {
+    "id": "C001",
+    "code": "negation",
+    "severity": "serious",
+    "source": "The curator did not authorize the sale, although she approved the exhibition.",
+    "draft": "策展人批准了出售，尽管她批准了展览。",
+    "reference": "策展人没有批准出售，尽管她批准了展览。",
+    "annotation": "否定反转",
+    "context": ""
+  },
+  {
+    "id": "C002",
+    "code": "negation",
+    "severity": "serious",
+    "source": "No visitor may enter the conservation room without an escort.",
+    "draft": "游客可以独自进入修复室。",
+    "reference": "访客不得在没有陪同的情况下进入修复室。",
+    "annotation": "否定与条件",
+    "context": ""
+  },
+  {
+    "id": "C003",
+    "code": "negation",
+    "severity": "serious",
+    "source": "The device is not unsafe merely because it is old.",
+    "draft": "设备仅仅因为老旧就不安全。",
+    "reference": "设备并不会仅仅因为老旧就不安全。",
+    "annotation": "双重否定",
+    "context": ""
+  },
+  {
+    "id": "C004",
+    "code": "modality",
+    "severity": "serious",
+    "source": "The second proof might be ready by noon; the editor made no promise.",
+    "draft": "第二份校样中午一定完成，编辑没有承诺。",
+    "reference": "第二份校样可能在中午前完成；编辑没有承诺。",
+    "annotation": "可能变必然",
+    "context": ""
+  },
+  {
+    "id": "C005",
+    "code": "modality",
+    "severity": "serious",
+    "source": "The supplier must replace the damaged parts before shipment.",
+    "draft": "供应商可以在发货前更换损坏的零件。",
+    "reference": "供应商必须在发货前更换损坏的零件。",
+    "annotation": "义务变选择",
+    "context": ""
+  },
+  {
+    "id": "C006",
+    "code": "modality",
+    "severity": "serious",
+    "source": "It is sufficient, but not necessary, to have a printed receipt.",
+    "draft": "必须持有纸质收据。",
+    "reference": "持有纸质收据即可，但并非必需。",
+    "annotation": "充分与必要",
+    "context": ""
+  },
+  {
+    "id": "C007",
+    "code": "omission",
+    "severity": "serious",
+    "source": "The prototype passed the vibration test but failed the water test; do not approve it yet.",
+    "draft": "原型通过振动测试；暂时不要批准。",
+    "reference": "原型通过振动测试，但未通过防水测试；暂时不要批准。",
+    "annotation": "漏掉失败结果",
+    "context": ""
+  },
+  {
+    "id": "C008",
+    "code": "omission",
+    "severity": "serious",
+    "source": "The grant covers tools and transport, excluding accommodation and meals.",
+    "draft": "补助包括工具与交通。",
+    "reference": "补助包括工具与交通，不包括住宿和餐饮。",
+    "annotation": "漏掉排除条件",
+    "context": ""
+  },
+  {
+    "id": "C009",
+    "code": "omission",
+    "severity": "serious",
+    "source": "She returned the manuscript after checking it, except for the final chapter, which remained unavailable.",
+    "draft": "核对后她归还了手稿。",
+    "reference": "核对后她归还了手稿，但最后一章仍无法取得，未核对。",
+    "annotation": "范围遗漏",
+    "context": ""
+  },
+  {
+    "id": "C010",
+    "code": "omission",
+    "severity": "serious",
+    "source": "The agreement expires on Friday unless both parties extend it in writing.",
+    "draft": "协议周五到期。",
+    "reference": "除非双方书面延长，否则协议周五到期。",
+    "annotation": "例外遗漏",
+    "context": ""
+  },
+  {
+    "id": "C011",
+    "code": "addition",
+    "severity": "serious",
+    "source": "The committee discussed the proposal and postponed its vote.",
+    "draft": "委员会讨论并一致批准了提案，延后投票。",
+    "reference": "委员会讨论了提案，并推迟了投票。",
+    "annotation": "凭空加入批准",
+    "context": ""
+  },
+  {
+    "id": "C012",
+    "code": "addition",
+    "severity": "serious",
+    "source": "The sample contains copper and glass.",
+    "draft": "样品包含铜、玻璃和黄金。",
+    "reference": "样品包含铜和玻璃。",
+    "annotation": "凭空添加材料",
+    "context": ""
+  },
+  {
+    "id": "C013",
+    "code": "number",
+    "severity": "serious",
+    "source": "The revised budget is 12,500 yuan, down from 15,000 yuan.",
+    "draft": "修订预算为15,000元，由12,500元增加。",
+    "reference": "修订预算为12,500元，低于原来的15,000元。",
+    "annotation": "数字和方向",
+    "context": ""
+  },
+  {
+    "id": "C014",
+    "code": "number",
+    "severity": "serious",
+    "source": "Adjust the gap to 0.35 mm before applying pressure.",
+    "draft": "施压前将间隙调整至3.5毫米。",
+    "reference": "施压前将间隙调整至0.35毫米。",
+    "annotation": "小数位",
+    "context": ""
+  },
+  {
+    "id": "C015",
+    "code": "number",
+    "severity": "serious",
+    "source": "The third run took 18 minutes, six minutes less than the first.",
+    "draft": "第三次耗时18分钟，比第一次多6分钟。",
+    "reference": "第三次耗时18分钟，比第一次少6分钟。",
+    "annotation": "比较方向",
+    "context": ""
+  },
+  {
+    "id": "C016",
+    "code": "number",
+    "severity": "serious",
+    "source": "By 2024 the collection had grown by 15%, not to 15% of its original size.",
+    "draft": "到2024年，藏品增长至原规模的15%。",
+    "reference": "到2024年，藏品增长了15%，而非增长至原规模的15%。",
+    "annotation": "百分比",
+    "context": ""
+  },
+  {
+    "id": "C017",
+    "code": "proper_noun",
+    "severity": "serious",
+    "source": "The report credits illustrator Mara Venn, not architect Lio Venn.",
+    "draft": "报告感谢建筑师利奥·文恩。",
+    "reference": "报告将功劳归于插画师玛拉·文恩，而非建筑师利奥·文恩。",
+    "annotation": "人物归属；均虚构",
+    "context": ""
+  },
+  {
+    "id": "C018",
+    "code": "proper_noun",
+    "severity": "serious",
+    "source": "North Quay received the shipment; West Quay only provided the invoice.",
+    "draft": "西码头收到货物；北码头只提供发票。",
+    "reference": "北码头收到货物；西码头仅提供发票。",
+    "annotation": "地名角色对换",
+    "context": ""
+  },
+  {
+    "id": "C019",
+    "code": "context",
+    "severity": "serious",
+    "source": "The crane was shut down before the crew repaired its motor.",
+    "draft": "鹤在维修人员修理它的电机之前停了下来。",
+    "reference": "工作人员修理电机前，起重机已经关闭。",
+    "annotation": "前文：工地搬运设备，而非鸟类。",
+    "context": "前文：工地搬运设备，而非鸟类。"
+  },
+  {
+    "id": "C020",
+    "code": "context",
+    "severity": "serious",
+    "source": "The bank began to collapse after prolonged flooding.",
+    "draft": "长期洪涝后银行开始倒闭。",
+    "reference": "长时间洪水之后，河岸开始坍塌。",
+    "annotation": "前文：河道侵蚀调查。",
+    "context": "前文：河道侵蚀调查。"
+  },
+  {
+    "id": "C021",
+    "code": "context",
+    "severity": "serious",
+    "source": "The draft was returned because its argument was incoherent.",
+    "draft": "草稿被归还，因为它的争论者不连贯。",
+    "reference": "稿件被退回，因为论证缺乏连贯性。",
+    "annotation": "前文：期刊论证审核。",
+    "context": "前文：期刊论证审核。"
+  },
+  {
+    "id": "C022",
+    "code": "context",
+    "severity": "minor",
+    "source": "The pianist struck a chord that lingered in the hall.",
+    "draft": "钢琴家敲击了一根在大厅里回荡的弦。",
+    "reference": "钢琴家弹奏了一个在大厅中久久回荡的和弦。",
+    "annotation": "音乐术语情境",
+    "context": "音乐术语情境"
+  },
+  {
+    "id": "C023",
+    "code": "context",
+    "severity": "serious",
+    "source": "After the seal cracked, the vessel leaked.",
+    "draft": "海豹裂开后，船漏了。",
+    "reference": "密封件破裂后，容器发生泄漏。",
+    "annotation": "前文：密封压力容器试验。",
+    "context": "前文：密封压力容器试验。"
+  },
+  {
+    "id": "C024",
+    "code": "context",
+    "severity": "serious",
+    "source": "The board rejected the motion after a short debate.",
+    "draft": "董事会在短暂讨论后拒绝了这项运动。",
+    "reference": "董事会短暂讨论后否决了该动议。",
+    "annotation": "前文：会议议程投票。",
+    "context": "前文：会议议程投票。"
+  },
+  {
+    "id": "C025",
+    "code": "term",
+    "severity": "serious",
+    "source": "In this argument, existence is distinct from being.",
+    "draft": "在这一论证中，存在不同于存在。",
+    "reference": "在这一论证中，实存不同于存在。",
+    "annotation": "本测试局部术语表：existence=实存；being=存在。",
+    "context": "本测试局部术语表：existence=实存；being=存在。"
+  },
+  {
+    "id": "C026",
+    "code": "term",
+    "severity": "serious",
+    "source": "The author distinguishes reality from actuality throughout the chapter.",
+    "draft": "全章作者都区分现实性与现实性。",
+    "reference": "全章作者都区分实在性与现实性。",
+    "annotation": "局部术语表：reality=实在性；actuality=现实性。",
+    "context": "局部术语表：reality=实在性；actuality=现实性。"
+  },
+  {
+    "id": "C027",
+    "code": "term",
+    "severity": "minor",
+    "source": "The glossary assigns the term semblance to the first category and appearance to the second.",
+    "draft": "术语表将显象归为第一类、映象归为第二类。",
+    "reference": "术语表将映象归为第一类、显象归为第二类。",
+    "annotation": "局部术语：semblance=映象，appearance=显象。",
+    "context": "局部术语：semblance=映象，appearance=显象。"
+  },
+  {
+    "id": "C028",
+    "code": "term",
+    "severity": "serious",
+    "source": "The concept mediates the relation between subject and object.",
+    "draft": "观念中介主体与客体的关系。",
+    "reference": "概念中介主体与客体的关系。",
+    "annotation": "本卷 concept 固定为概念；idea 为理念。",
+    "context": "本卷 concept 固定为概念；idea 为理念。"
+  },
+  {
+    "id": "C029",
+    "code": "term",
+    "severity": "minor",
+    "source": "The conservator measured the tensile strength of the thread.",
+    "draft": "修复人员测量了线的抗压强度。",
+    "reference": "修复人员测量了线的抗拉强度。",
+    "annotation": "术语：tensile=抗拉；compressive=抗压",
+    "context": "术语：tensile=抗拉；compressive=抗压"
+  },
+  {
+    "id": "C030",
+    "code": "term",
+    "severity": "minor",
+    "source": "The purchaser requested an archival, reversible adhesive.",
+    "draft": "买方要求一种适合保存、不可逆的胶黏剂。",
+    "reference": "买方要求一种适合长期保存、可逆的胶黏剂。",
+    "annotation": "术语：reversible=可逆",
+    "context": "术语：reversible=可逆"
+  },
+  {
+    "id": "C031",
+    "code": "footnote",
+    "severity": "serious",
+    "source": "The original inscription is uncertain.[^A] The later copy is clearer.[^B]",
+    "draft": "原铭文存疑。后来的摹本更清晰。[^A][^B]",
+    "reference": "原铭文存疑。[^A] 后来的摹本更清晰。[^B]",
+    "annotation": "注码锚点移动",
+    "context": ""
+  },
+  {
+    "id": "C032",
+    "code": "footnote",
+    "severity": "serious",
+    "source": "The object was probably repaired in the spring.[^X]",
+    "draft": "该物件可能于春季修复。[^Y]",
+    "reference": "该物件可能于春季修复。[^X]",
+    "annotation": "注码标识错误",
+    "context": ""
+  },
+  {
+    "id": "C033",
+    "code": "quote",
+    "severity": "serious",
+    "source": "The witness said, “I saw the label, not the object itself.”",
+    "draft": "证人说：「我看到了标签。」而物件本身却没有。",
+    "reference": "证人说：「我看到了标签，没有看到物件本身。」",
+    "annotation": "引文范围与否定",
+    "context": ""
+  },
+  {
+    "id": "C034",
+    "code": "quote",
+    "severity": "minor",
+    "source": "The editor noted that the term “copy” was used ironically.",
+    "draft": "编辑指出，术语副本是以反讽方式使用的。",
+    "reference": "编辑指出，「副本」一词是以反讽方式使用的。",
+    "annotation": "保留指称标记",
+    "context": ""
+  },
+  {
+    "id": "C035",
+    "code": "clean",
+    "severity": "none",
+    "source": "The curator did not authorize the sale, although she approved the exhibition.",
+    "draft": "策展人虽同意举办展览，却未批准出售。",
+    "reference": "策展人虽同意举办展览，却未批准出售。",
+    "annotation": "语序不同仍正确",
+    "context": ""
+  },
+  {
+    "id": "C036",
+    "code": "clean",
+    "severity": "none",
+    "source": "The revised budget is 12,500 yuan, down from 15,000 yuan.",
+    "draft": "预算从15,000元降至12,500元。",
+    "reference": "预算从15,000元降至12,500元。",
+    "annotation": "数字和方向准确",
+    "context": ""
+  },
+  {
+    "id": "C037",
+    "code": "clean",
+    "severity": "none",
+    "source": "The machine might stop during the night.",
+    "draft": "机器夜间有可能停止运转。",
+    "reference": "机器夜间有可能停止运转。",
+    "annotation": "模态准确",
+    "context": ""
+  },
+  {
+    "id": "C038",
+    "code": "clean",
+    "severity": "none",
+    "source": "Leave a clearance of 0.35 mm between the two parts.",
+    "draft": "两个零件之间预留0.35毫米间隙。",
+    "reference": "两个零件之间预留0.35毫米间隙。",
+    "annotation": "数字单位准确",
+    "context": ""
+  },
+  {
+    "id": "C039",
+    "code": "clean",
+    "severity": "none",
+    "source": "The original inscription is uncertain.[^A] The later copy is clearer.[^B]",
+    "draft": "原铭文存疑。[^A] 后出的摹本更清楚。[^B]",
+    "reference": "原铭文存疑。[^A] 后出的摹本更清楚。[^B]",
+    "annotation": "注码正确，词序可接受",
+    "context": ""
+  },
+  {
+    "id": "C040",
+    "code": "clean",
+    "severity": "none",
+    "source": "The editor noted that the term “copy” was used ironically.",
+    "draft": "编辑指出，「摹本」在此处带有反讽意味。",
+    "reference": "编辑指出，「摹本」在此处带有反讽意味。",
+    "annotation": "不同词义由前文工艺情境支持",
+    "context": "前文描述手工复制品。"
+  },
+  {
+    "id": "C041",
+    "code": "clean",
+    "severity": "none",
+    "source": "He placed the small key on the wooden table before leaving.",
+    "draft": "离开前，他把小钥匙放在木桌上。",
+    "reference": "离开前，他把小钥匙放在木桌上。",
+    "annotation": "流畅意译",
+    "context": ""
+  },
+  {
+    "id": "C042",
+    "code": "clean",
+    "severity": "none",
+    "source": "The board rejected the motion after a short debate.",
+    "draft": "短暂讨论后，董事会否决了动议。",
+    "reference": "短暂讨论后，董事会否决了动议。",
+    "annotation": "会议情境正确",
+    "context": ""
+  },
+  {
+    "id": "C043",
+    "code": "clean",
+    "severity": "none",
+    "source": "In this argument, existence is distinct from being.",
+    "draft": "在这一论证中，实存不同于存在。",
+    "reference": "在这一论证中，实存不同于存在。",
+    "annotation": "局部术语：existence=实存；being=存在",
+    "context": "术语：existence=实存；being=存在。"
+  },
+  {
+    "id": "C044",
+    "code": "clean",
+    "severity": "none",
+    "source": "The first edition omits the map on purpose.",
+    "draft": "初版故意没有收录这幅地图。",
+    "reference": "初版故意没有收录这幅地图。",
+    "annotation": "omit 正确",
+    "context": ""
+  },
+  {
+    "id": "C045",
+    "code": "clean",
+    "severity": "none",
+    "source": "Not all of the objects were damaged during transport.",
+    "draft": "并非所有物件都在运输中受损。",
+    "reference": "并非所有物件都在运输中受损。",
+    "annotation": "部分否定",
+    "context": ""
+  },
+  {
+    "id": "C046",
+    "code": "clean",
+    "severity": "none",
+    "source": "The narrow beam moved slowly across the floor.",
+    "draft": "狭窄的光束缓缓扫过地板。",
+    "reference": "狭窄的光束缓缓扫过地板。",
+    "annotation": "前文：暗室中手电光",
+    "context": "前文：暗室里的手电筒。"
+  },
+  {
+    "id": "C047",
+    "code": "clean",
+    "severity": "none",
+    "source": "The visitor said, “It is possible, but the result is uncertain.”",
+    "draft": "访客说：「这有可能，但结果尚不确定。」",
+    "reference": "访客说：「这有可能，但结果尚不确定。」",
+    "annotation": "引文模态准确",
+    "context": ""
+  },
+  {
+    "id": "C048",
+    "code": "clean",
+    "severity": "none",
+    "source": "The editor preferred the earlier translation, but accepted either wording.",
+    "draft": "编辑偏好早期译法，但两种表述均可接受。",
+    "reference": "编辑偏好早期译法，但两种表述均可接受。",
+    "annotation": "不应无故强改",
+    "context": ""
+  }
+]

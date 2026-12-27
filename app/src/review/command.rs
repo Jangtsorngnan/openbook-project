@@ -198,7 +198,8 @@ pub(super) async fn plan(state: Arc<AppState>, headers: HeaderMap, v: Value) -> 
     let mut config:crate::ai::LlmConfig=serde_json::from_value(v["llm"].clone()).map_err(|_|invalid())?;
     // The operator has approved this exact model endpoint. No tools/search,
     // custom body, credentials in URLs or alternate recipients.
-    if recipient["endpoint"] != config.base_url.trim() || recipient["model"] != config.model.trim()
+    let normalized_endpoint = tasks::endpoint(&config.base_url)?;
+    if recipient["endpoint"] != normalized_endpoint.as_str() || recipient["model"] != config.model.trim()
         || config.api_key.trim().is_empty() || config.api_key.len()>4096
         || config.api_key.chars().any(char::is_control) {
         return Err(denied());

@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
 
 from transaction_parity import ROOT, WEB, PASSWORD, KEY, FIRST, SECOND, BEFORE, fixture, write_json
 
@@ -650,9 +651,14 @@ def test_command_planner(binary,data):
             assert_denied(req(c.port,URL+"command_plan",request,cookie=c.cookie,token="fabricated"),"bearer plus admin cookie cannot command")
             for bad in (dict(request,consent=False),dict(request,consent=None),
                         dict(request,llm=wrong),dict(request,recipient=dict(profile,label="wrong")),
+                        dict(request,llm=dict(llm,base_url=llm["base_url"]+"/wrong")),
+                        dict(request,llm=dict(llm,model="different")),
+                        dict(request,llm=dict(llm,base_url=profile["endpoint"]+"?other=1")),
+                        dict(request,llm=dict(llm,base_url=profile["endpoint"].replace("://","://user@",1))),
                         dict(request,items=[request["items"][0],request["items"][0]])):
                 assert_denied(c.admin("command_plan",bad),"invalid plan request")
             check(not wrong_calls and not calls,"invalid/unauthorized command contacted provider")
+            # Bare /v1 must normalize to the same exact approved completion endpoint.
             plan=c.ok("command_plan",request)
             check(plan["action"]=="authorize" and plan["requires_confirmation"] is True and
                   {x["id"] for x in plan["items"]}=={a["id"],b["id"]} and plan["plan"] and plan["digest"],
@@ -670,7 +676,9 @@ def test_command_planner(binary,data):
                   {x["id"]:x["status"] for x in done["results"]}=={a["id"]:"authorized",b["id"]:"authorized"},
                   "human-approved exact authorization didn't execute")
             assert_denied(c.admin("command_execute",execute),"consumed plan replay")
-            stale=c.ok("command_plan",command_request(profile,llm,[d,e]))
+            # The canonical URL is an equivalent valid spelling, not a new destination.
+            canonical_llm=dict(llm,base_url=profile["endpoint"])
+            stale=c.ok("command_plan",command_request(profile,canonical_llm,[d,e]))
             c.ok("authorize",{"id":d["id"],"version":d["version"]})
             assert_denied(c.admin("command_execute",{"plan":stale["plan"],"digest":stale["digest"],"confirm":True}),"stale batch")
             check(c.inspect(e)["status"]=="requested","stale batch committed partial mutation")
@@ -710,9 +718,11 @@ def main():
                 case(binary,data);print("PASS",case.__name__,flush=True)
             except Exception as e:
                 failed.append(case.__name__);print("FAIL",case.__name__,repr(e),flush=True)
+                traceback.print_exc()
     print(f"{len(tests)-len(failed)}/{len(tests)} HTTP cases passed; no external publication attempted.")
     if failed:raise SystemExit(1)
 
 if __name__=="__main__":main()
+
 
 
