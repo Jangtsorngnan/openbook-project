@@ -18,6 +18,56 @@ struct Pair {
     text: String,
 }
 
+// Compute eligibility once, using exactly the same serialized byte estimate
+// that constrains each batch. Missing and oversized rows remain addressable
+// by their chapter IDs so a range never silently jumps over them.
+#[derive(Clone, Copy)]
+enum Availability {
+    Missing,
+    Oversize,
+    Eligible(usize),
+}
+struct Candidate {
+    pair: Pair,
+    availability: Availability,
+}
+fn candidates(ch: &Chapter) -> Result<Vec<Candidate>> {
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::new();
+    for row in &ch.rows {
+        if !TRANSLATABLE_KINDS.contains(&row.kind.as_str()) {
+            continue;
+        }
+        if row.id.trim().is_empty() || row.id.len() > 1024 || !seen.insert(&row.id) {
+            return Err(invalid());
+        }
+        let original = row.text.as_deref().unwrap_or_default();
+        let text = ch
+            .translated
+            .get(&row.id)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let pair = Pair {
+            kind: row.kind.clone(),
+            id: row.id.clone(),
+            original: original.into(),
+            text: text.into(),
+        };
+        let availability = if original.trim().is_empty() || text.trim().is_empty() {
+            Availability::Missing
+        } else {
+            let bytes = serde_json::to_vec(&pair).map_err(db_error)?.len() + pair.id.len() + 64;
+            if bytes > MAX_BYTES {
+                Availability::Oversize
+            } else {
+                Availability::Eligible(bytes)
+            }
+        };
+        rows.push(Candidate { pair, availability });
+    }
+    Ok(rows)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Plan {
     book: String,
@@ -26,8 +76,18 @@ struct Plan {
     revision: String,
     mode: String,
     seed: Option<String>,
+    // Chapter-level counts, independent of the requested range.
     total: usize,
+    eligible: usize,
+    // Sample scope is the entire chapter; range scope is inclusive of
+    // both endpoints on the original textual order.
+    scope_total: usize,
+    scope_eligible: usize,
+    requested: usize,
+    selected: usize,
     excluded: Vec<String>,
+    missing: Vec<String>,
+    oversize: Vec<String>,
     batches: Vec<Vec<Pair>>,
 }
 impl Plan {
@@ -36,72 +96,72 @@ impl Plan {
         let edition = field(v, "edition", 120)?.to_owned();
         let chapter = field(v, "chapter", 128)?.to_owned();
         let mode = field(v, "mode", 12)?.to_owned();
-        let mut seen = BTreeSet::new();
-        let mut excluded = Vec::new();
-        let mut rows = Vec::new();
-        for row in &ch.rows {
-            if !TRANSLATABLE_KINDS.contains(&row.kind.as_str()) {
-                continue;
-            }
-            if row.id.trim().is_empty() || row.id.len() > 1024 || !seen.insert(&row.id) {
-                return Err(invalid());
-            }
-            let original = row.text.as_deref().unwrap_or_default();
-            let text = ch
-                .translated
-                .get(&row.id)
-                .map(String::as_str)
-                .unwrap_or_default();
-            if original.trim().is_empty() || text.trim().is_empty() {
-                excluded.push(row.id.clone());
-                continue;
-            }
-            rows.push(Pair {
-                kind: row.kind.clone(),
-                id: row.id.clone(),
-                original: original.into(),
-                text: text.into(),
-            });
-        }
+        let rows = candidates(&ch)?;
         let total = rows.len();
-        let textual = total + excluded.len();
-        let seed = match mode.as_str() {
+        let eligible = rows
+            .iter()
+            .filter(|r| matches!(r.availability, Availability::Eligible(_)))
+            .count();
+        let (scope, requested, seed) = match mode.as_str() {
             "sample" => {
                 let seed = field(v, "seed", 128)?;
                 let count = v["count"]
                     .as_u64()
                     .filter(|n| (1..=MAX_ROWS as u64).contains(n))
                     .ok_or_else(invalid)? as usize;
-                // JSON array encoding makes variable-length keys unambiguous across clients.
-                let mut indices: Vec<_> = (0..total).collect();
-                indices.sort_by_cached_key(|&i| {
-                    digest(json!([seed, ch.hash, rows[i].id]).to_string())
-                });
-                indices.truncate(count);
-                indices.sort_unstable();
-                rows = indices.into_iter().map(|i| rows[i].clone()).collect();
-                Some(seed.to_owned())
+                (0..total, count, Some(seed.to_owned()))
             }
             "range" => {
-                let index =
-                    |key: &str| rows.iter().position(|r| v[key] == r.id).ok_or_else(invalid);
+                let index = |key: &str| {
+                    rows.iter()
+                        .position(|r| v[key] == r.pair.id)
+                        .ok_or_else(invalid)
+                };
                 let (first, last) = (index("first")?, index("last")?);
                 if first > last || last - first >= MAX_ROWS {
                     return Err(invalid());
                 }
-                rows = rows.drain(first..=last).collect();
-                None
+                (first..last + 1, last - first + 1, None)
             }
             _ => return Err(invalid()),
         };
+        let scope_total = scope.len();
+        let mut excluded = Vec::new();
+        let mut missing = Vec::new();
+        let mut oversize = Vec::new();
+        let mut indices = Vec::new();
+        for i in scope {
+            let row = &rows[i];
+            match row.availability {
+                Availability::Eligible(_) => indices.push(i),
+                Availability::Missing => {
+                    excluded.push(row.pair.id.clone());
+                    missing.push(row.pair.id.clone());
+                }
+                Availability::Oversize => {
+                    excluded.push(row.pair.id.clone());
+                    oversize.push(row.pair.id.clone());
+                }
+            }
+        }
+        let scope_eligible = indices.len();
+        if let Some(seed) = &seed {
+            // Hash only eligible rows so the requested sample cannot be
+            // silently reduced by an unprocessable paragraph.
+            indices.sort_by_cached_key(|&i| {
+                digest(json!([seed, ch.hash, rows[i].pair.id]).to_string())
+            });
+            indices.truncate(requested);
+            indices.sort_unstable();
+        }
+        let selected = indices.len();
         let mut batches: Vec<Vec<Pair>> = vec![];
         let mut used = 0;
-        for row in rows {
-            let bytes = serde_json::to_vec(&row).map_err(db_error)?.len() + row.id.len() + 64;
-            if bytes > MAX_BYTES {
-                excluded.push(row.id);
-                continue;
-            }
+        for i in indices {
+            let row = &rows[i];
+            let Availability::Eligible(bytes) = row.availability else {
+                unreachable!("only eligible candidate indices are batched");
+            };
             if batches
                 .last()
                 .is_none_or(|b| b.len() >= BATCH || used + bytes > MAX_BYTES)
@@ -110,7 +170,7 @@ impl Plan {
                 used = 0;
             }
             used += bytes;
-            batches.last_mut().unwrap().push(row);
+            batches.last_mut().unwrap().push(row.pair.clone());
         }
         Ok(Self {
             book,
@@ -119,8 +179,15 @@ impl Plan {
             revision: ch.hash,
             mode,
             seed,
-            total: textual,
+            total,
+            eligible,
+            scope_total,
+            scope_eligible,
+            requested,
+            selected,
             excluded,
+            missing,
+            oversize,
             batches,
         })
     }
@@ -189,20 +256,21 @@ impl AdminService<'_> {
                 field(v, "edition", 120)?,
                 field(v, "chapter", 128)?,
             )?;
-            let ids = ch
-                .rows
+            let rows = candidates(&ch)?;
+            // Keep the original ids API (non-empty source + translation)
+            // and add explicit text/eligible IDs for range and count controls.
+            let ids = rows
                 .iter()
-                .filter(|r| {
-                    TRANSLATABLE_KINDS.contains(&r.kind.as_str())
-                        && r.text.as_ref().is_some_and(|t| !t.trim().is_empty())
-                        && ch
-                            .translated
-                            .get(&r.id)
-                            .is_some_and(|t| !t.trim().is_empty())
-                })
-                .map(|r| &r.id)
+                .filter(|r| !matches!(r.availability, Availability::Missing))
+                .map(|r| &r.pair.id)
                 .collect::<Vec<_>>();
-            return Ok(json!({"ids":ids,"revision":ch.hash}));
+            let text_ids = rows.iter().map(|r| &r.pair.id).collect::<Vec<_>>();
+            let eligible_ids = rows
+                .iter()
+                .filter(|r| matches!(r.availability, Availability::Eligible(_)))
+                .map(|r| &r.pair.id)
+                .collect::<Vec<_>>();
+            return Ok(json!({"ids":ids,"text_ids":text_ids,"eligible_ids":eligible_ids,"revision":ch.hash}));
         }
         let r = Request::load(self.state, v)?;
         if action == "proof_plan" {
@@ -418,6 +486,69 @@ mod tests {
         assert_ne!(first, ids(Plan::build(ch, &v).unwrap()));
         v["count"] = json!(99);
         assert_eq!(ids(Plan::build(source(), &v).unwrap()).len(), 18);
+    }
+    #[test]
+    fn sample_fills_eligible_quota_and_accounts_for_exclusions() {
+        let mut ch = source();
+        ch.translated.remove("P00");
+        ch.translated.insert("P01".into(), "长".repeat(MAX_BYTES));
+        // Deliberately use a seed for which the old algorithm's first rank
+        // would select the oversized row, then request a one-row sample.
+        let seed = (0..1000)
+            .map(|n| format!("test-{n}"))
+            .find(|seed| {
+                (1..18).min_by_key(|n| {
+                    digest(json!([seed, ch.hash, format!("P{n:02}")]).to_string())
+                }) == Some(1)
+            })
+            .unwrap();
+        let v = json!({"book":"demo","chapter":"C001","edition":"V1","mode":"sample","seed":seed,"count":1});
+        let p = Plan::build(ch, &v).unwrap();
+        assert_eq!((p.total, p.eligible, p.scope_total, p.scope_eligible), (18, 16, 18, 16));
+        assert_eq!((p.requested, p.selected), (1, 1));
+        assert_eq!(p.missing, ["P00"]);
+        assert_eq!(p.oversize, ["P01"]);
+        assert_eq!(p.excluded, ["P00", "P01"]);
+        assert_eq!(p.batches.iter().map(Vec::len).sum::<usize>(), 1);
+        let mut ch = source();
+        ch.translated.remove("P00");
+        ch.translated.insert("P01".into(), "长".repeat(MAX_BYTES));
+        let mut v = v;
+        v["count"] = json!(18);
+        let p = Plan::build(ch, &v).unwrap();
+        assert_eq!((p.requested, p.selected), (18, 16));
+        let ids = p.batches.iter().flatten().map(|r| r.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids.first(), Some(&"P02"));
+        assert_eq!(ids.last(), Some(&"P17"));
+    }
+    #[test]
+    fn range_preserves_unavailable_endpoints_and_scope_counts() {
+        let mut ch = source();
+        ch.translated.remove("P00"); // excluded outside selected scope
+        ch.translated.remove("P03"); // unavailable endpoint
+        ch.translated.insert("P05".into(), "长".repeat(MAX_BYTES));
+        ch.translated.insert("P06".into(), "长".repeat(MAX_BYTES)); // unavailable endpoint
+        ch.translated.remove("P17"); // excluded outside selected scope
+        let v = json!({"book":"demo","chapter":"C001","edition":"V1","mode":"range","first":"P03","last":"P06"});
+        let p = Plan::build(ch, &v).unwrap();
+        assert_eq!((p.total, p.eligible, p.scope_total, p.scope_eligible), (18, 13, 4, 1));
+        assert_eq!((p.requested, p.selected), (4, 1));
+        assert_eq!(p.missing, ["P03"]);
+        assert_eq!(p.oversize, ["P05", "P06"]);
+        assert_eq!(p.excluded, ["P03", "P05", "P06"]);
+        assert_eq!(p.batches[0][0].id, "P04");
+    }
+    #[test]
+    fn all_unavailable_range_is_reported_without_batch() {
+        let mut ch = source();
+        ch.translated.remove("P02");
+        ch.translated.insert("P03".into(), "长".repeat(MAX_BYTES));
+        let v = json!({"book":"demo","chapter":"C001","edition":"V1","mode":"range","first":"P02","last":"P03"});
+        let p = Plan::build(ch, &v).unwrap();
+        assert_eq!((p.scope_total, p.scope_eligible, p.requested, p.selected), (2, 0, 2, 0));
+        assert!(p.batches.is_empty());
+        assert_eq!(p.missing, ["P02"]);
+        assert_eq!(p.oversize, ["P03"]);
     }
     #[test]
     fn ranges_reject_ambiguity_and_never_split() {

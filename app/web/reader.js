@@ -797,7 +797,16 @@ const Reader=(() => {
     const importDraft=document.createElement('button');
     importDraft.type='button';importDraft.textContent='核对改稿';importDraft.hidden=true;
     importDraft.id='reviewContribution';
-    $('#menu').append(importDraft);
+    const proof=document.createElement('button');
+    proof.type='button';proof.id='reviewManuscriptChapter';proof.textContent='本章审校';proof.hidden=true;
+    proof.onclick=()=>{
+      if(proof.hidden||!admin||directView||state.book?.local||!state.current||$('#reader').inert||!serverState.review_available)return;
+      const published=serverState.books.find(b=>b.id===state.book.id&&b.public&&!b.local&&b.edition===state.base);
+      if(!published)return;
+      $('#menu').hidden=true;
+      openReviewDesk({book:published.id,edition:published.edition,chapter:state.current.code});
+    };
+    $('#menu').append(importDraft,proof);
     importDraft.onclick=()=>{
       if(!admin||directView||state.book?.local||!state.current||$('#reader').inert||typeof ContributionReview==='undefined')return;
       const book=state.book,edition=state.base,chapter=state.current.code;
@@ -811,6 +820,7 @@ const Reader=(() => {
       $('#restoreParagraph').hidden=figure||protectedText()||!id||!ch||ch.baseMap[id]==null||ch.baseMap[id]===ch.workMap[id];
       $('#publishEdit').hidden=figure||directView||state.book.local||!admin;
       importDraft.hidden=!admin||directView||state.book.local||!ch||typeof ContributionReview==='undefined';
+      proof.hidden=importDraft.hidden||!serverState.review_available||!serverState.books.some(b=>b.id===state.book.id&&b.public&&!b.local&&b.edition===state.base);
     };
     document.addEventListener('pointerdown',e=>{if(!e.target.closest('#more,#menu'))$('#menu').hidden=true});
     document.addEventListener('keydown',e=>{
