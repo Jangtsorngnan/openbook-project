@@ -1,6 +1,5 @@
 (function(){
   'use strict';
-  if(location.pathname==='/public-read')return;
 
   const STORAGE_KEY = 'obl.ai.config.v1';
   const ENABLE_KEY = 'obl.ai.enabled.v1';
@@ -328,6 +327,7 @@
   let lastResearchResult = null;
   let chatBusy = false;
   let researchBusy = false;
+  let testingConnection = false;
 
   const drawer = $('#aiDrawer');
   if (!drawer) return;
@@ -338,30 +338,28 @@
   const enableControl = $('#aiEnabled');
   const themeControl = $('#darkThemeEnabled');
   const preferences = $('#preferences');
-  let openAfterPreferences = false;
+  const openShortcut = $('#aiOpenShortcut');
+  function openFromPreferences() {
+    if(!enabled||!document.body.classList.contains('reading'))return;
+    if(preferences?.open)preferences.close();
+    openDrawer('chat');
+    readerBtn?.focus({preventScroll:true});
+  }
   function syncPreferences() {
     document.documentElement.classList.toggle('ai-enabled', enabled);
     document.documentElement.classList.toggle('dark-theme', darkTheme);
     if(enableControl) enableControl.checked = enabled;
     if(themeControl) themeControl.checked = darkTheme;
-    for(const btn of [readerBtn, $('#blk-ask-ai'), $('#aiApiSettingsShortcut')].filter(Boolean)) btn.hidden = !enabled;
+    for(const btn of [readerBtn, $('#blk-ask-ai'), openShortcut].filter(Boolean)) btn.hidden = !enabled;
     if(shelfBtn)shelfBtn.hidden=true;
     if(!enabled) { config.api_key=""; config.search_api_key=""; config.extra_body_text=""; closeDrawer(); populateSettingsForm(); syncConfigIndicators(); }
     window.Reader?.syncAuxPanels();
   }
   enableControl?.addEventListener('change', () => {
     enabled = enableControl.checked;
-    openAfterPreferences = enabled && !!preferences?.open;
     setPreference(ENABLE_KEY, enabled);
     syncPreferences();
-  });
-  preferences?.addEventListener('close', () => {
-    const shouldOpen = openAfterPreferences && !drawerOpen;
-    openAfterPreferences = false;
-    if (shouldOpen && enabled && document.body.classList.contains('reading')) {
-      openDrawer('chat');
-      readerBtn?.focus({ preventScroll:true });
-    }
+    if(enabled)openFromPreferences();
   });
   if(themeControl) themeControl.addEventListener('change', () => { darkTheme = themeControl.checked; setPreference(DARK_KEY, darkTheme); syncPreferences(); });
   function syncToggleButtons() {
@@ -427,9 +425,17 @@
     return [];
   }
 
+  const unavailableReason=()=>window.OpenBookShelf?.aiUnavailableReason?.()||'';
   function syncConfigIndicators() {
     const ok = hasValidLlm(config);
-    $('#aiConfigWarn').hidden = ok || activeTab === 'settings';
+    const unavailable = unavailableReason();
+    $('#aiConfigWarn').hidden = !unavailable&&(ok||activeTab==='settings');
+    $('#aiConfigNotice').textContent = unavailable||'尚未配置 API Key';
+    $('#aiJumpSettings').hidden = !!unavailable;
+    $('#aiSendBtn').disabled = chatBusy||!!unavailable;
+    $('#drRunBtn').disabled = researchBusy||!!unavailable;
+    $('#aiTestBtn').disabled = !!unavailable||testingConnection;
+    $('#aiFileInput').disabled = $('#drFileInput').disabled = !!unavailable;
     const cap = $('#aiModelCaption');
     if (cap) {
       if (ok) {
@@ -673,7 +679,7 @@
   }
 
   async function sendChatMessage() {
-    if (!enabled || chatBusy) return;
+    if (!enabled || chatBusy || unavailableReason()) return;
     const input = $('#aiPrompt');
     const text = input.value.trim();
     if (!text) return;
@@ -752,7 +758,7 @@
       });
     } finally {
       chatBusy = false;
-      sendBtn.disabled = false;
+      sendBtn.disabled = !!unavailableReason();
       sendBtn.textContent = '发送';
       renderChatMessages();
     }
@@ -900,7 +906,7 @@
   }
 
   async function runDeepResearch() {
-    if (!enabled || researchBusy) return;
+    if (!enabled || researchBusy || unavailableReason()) return;
     const topic = $('#drTopic').value.trim();
     if (!topic) {
       notify('请先输入研究主题');
@@ -1015,7 +1021,7 @@
       errBox.hidden = false;
     } finally {
       researchBusy = false;
-      runBtn.disabled = false;
+      runBtn.disabled = !!unavailableReason();
       runBtn.textContent = '开始深度研究';
     }
   }
@@ -1062,7 +1068,7 @@
   // ---------- Event Wiring ----------
 
   if (readerBtn) readerBtn.addEventListener('click', () => drawerOpen?closeDrawer():openDrawer('chat'));
-  $('#aiApiSettingsShortcut').addEventListener('click',()=>{preferences.close();openDrawer('settings')});
+  openShortcut?.addEventListener('click',openFromPreferences);
   $('#aiClose').addEventListener('click', () => {
     closeDrawer();
     readerBtn?.focus({ preventScroll:true });
@@ -1202,6 +1208,7 @@
   });
 
   $('#aiTestBtn').addEventListener('click', async () => {
+    if(unavailableReason())return;
     const candidate = readSettingsForm();
     if(!safeBaseUrl(candidate.base_url)){showSettingsStatus('请输入不含凭据或参数的 HTTPS API 地址',true);return}
     let llm;
@@ -1216,6 +1223,7 @@
       return;
     }
     const btn = $('#aiTestBtn');
+    testingConnection = true;
     btn.disabled = true;
     btn.textContent = '测试中…';
     showSettingsStatus('正在向模型接口发起连通性校验…', false);
@@ -1235,7 +1243,8 @@
     } catch (err) {
       showSettingsStatus(err.message || '连接测试失败', true);
     } finally {
-      btn.disabled = false;
+      testingConnection = false;
+      btn.disabled = !!unavailableReason();
       btn.textContent = '测试连接';
     }
   });
@@ -1249,6 +1258,7 @@
   });
 
   window.addEventListener('openbook:state', () => {
+    syncConfigIndicators();
     syncContextStrip();
     syncResearchSources();
   });
@@ -1280,4 +1290,6 @@
   populateSettingsForm();
   syncConfigIndicators();
   renderChatMessages();
+  if(enableControl)enableControl.disabled=false;
+  if(themeControl)themeControl.disabled=false;
 })();

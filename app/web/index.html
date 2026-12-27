@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=26"><link rel="stylesheet" href="/web/reader.css?v=37"><link rel="stylesheet" href="/web/ai.css?v=6"><script defer src="/web/reader.js?v=51"></script>
-<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=55"></script><script defer src="/web/library-sources.js?v=23"></script><script defer src="/web/ai.js?v=9"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=26"><link rel="stylesheet" href="/web/reader.css?v=38"><link rel="stylesheet" href="/web/ai.css?v=6"><script defer src="/web/reader.js?v=51"></script>
+<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=57"></script><script defer src="/web/library-sources.js?v=23"></script><script defer src="/web/ai.js?v=11"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
@@ -154,8 +154,8 @@
     </div></div>
 </details><button type="button" id="aiClose" class="ai-icon-btn" aria-label="收起 AI 伴读" title="收起（Esc）">×</button>
   </header>
-  <div id="aiConfigWarn" class="ai-banner warn" hidden>
-    <span>尚未配置 API Key</span>
+  <div id="aiConfigWarn" class="ai-banner warn" role="status" hidden>
+    <span id="aiConfigNotice">尚未配置 API Key</span>
     <button type="button" id="aiJumpSettings" class="ai-inline-link">去设置</button>
   </div>
 
@@ -399,6 +399,7 @@
 
 <dialog id="preferences"><form method="dialog">
 <div class="dlgTitle"><b>全局阅读设置</b><button aria-label="关闭">×</button></div>
+<div class="preferences-body">
 <div class="setting">布局<div class="layouts options" aria-label="阅读模式" role="group"><button type="button" data-view="pure">纯读</button><button type="button" data-view="parallel">对照</button><button type="button" data-view="desk">工作台</button></div></div>
 <div id="read-display-settings">
 <div class="setting">字号<div class="options"><button type="button" id="smaller" aria-label="减小字号">A−</button><output id="fontSize"></output><button type="button" id="larger" aria-label="增大字号">A+</button></div></div>
@@ -463,10 +464,16 @@
       </div>
 
 </div>
-<label class="setting">深色主题<input id="darkThemeEnabled" type="checkbox" role="switch"></label>
-<label class="setting">AI 伴读（自备 API）<input id="aiEnabled" type="checkbox" role="switch"></label>
-<button type="button" id="aiApiSettingsShortcut" hidden>AI 设置</button>
+<label class="setting">深色主题<input id="darkThemeEnabled" type="checkbox" role="switch" disabled></label>
+<div class="setting">
+  <label for="aiEnabled">AI 伴读（自备 API）</label>
+  <div class="ai-preference-controls">
+    <button type="button" id="aiOpenShortcut" hidden>打开伴读</button>
+    <input id="aiEnabled" type="checkbox" role="switch" disabled>
+  </div>
+</div>
 </details>
+</div>
 </form></dialog>
 </div>
 <dialog id="word-dialog" aria-label="导出 Word">

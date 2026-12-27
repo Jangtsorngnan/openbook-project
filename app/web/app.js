@@ -46,6 +46,12 @@ window.OpenBookShelf={
   getBooks:()=>library.slice(),
   getShelf:()=>shelf,
   isAdmin:()=>admin,
+  aiUnavailableReason:()=>{
+    if(fromShared||serverState.shared_library===true)return '此共享书架仅供阅读。请在本机阅读器使用 AI 伴读。';
+    if(shelfOffline)return '当前处于离线状态。联网后可使用 AI 伴读。';
+    if(publicRead)return '当前是公开阅读页面。请在本机阅读器使用 AI 伴读。';
+    return '';
+  },
   notify:message
 };
 function message(text){

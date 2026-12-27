@@ -476,7 +476,10 @@ body[data-view=desk] .blk.src-view.focus{background:#edf2f4;box-shadow:0 0 0 5px
 #reader #topbar [hidden]{display:none!important}
 #preferences .setting,#preferences .options{display:flex;align-items:center}
 #preferences .setting{justify-content:space-between}
-#reader #preferences{width:min(420px,92vw);padding:22px;font-size:14px;max-height:calc(100dvh - 24px);overflow:auto}
+#reader #preferences{width:min(420px,92vw);padding:0;font-size:14px;max-height:calc(100dvh - 24px);overflow:hidden}
+#preferences form{display:flex;flex-direction:column;max-height:calc(100dvh - 26px)}
+#preferences .dlgTitle{flex:none;margin:0;padding:12px 22px;border-bottom:1px solid var(--line)}
+.preferences-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 22px 20px}
 #preferences .field-row{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:14px}
 #preferences .field-row .field{min-width:0;margin-bottom:0}
 #preferences .radio-row{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -700,7 +703,8 @@ body.extra-ref-left:not(.drawer) #toc{display:none}
 #advancedPreferences{border-top:1px solid var(--line);margin-top:10px}
 #advancedPreferences>summary{padding:12px 0;color:var(--green);cursor:pointer;font-weight:600}
 #advancedPreferences .setting{min-height:36px}
-#aiApiSettingsShortcut{color:var(--green);padding-left:0}
+.ai-preference-controls{display:flex;align-items:center;gap:8px}
+#aiOpenShortcut{padding:4px 8px;color:var(--green);background:var(--accent-soft)}
 #tb-center #aiToggleReader,#tb-center #refReopen{color:var(--green);padding:5px 7px}
 #aiToggleReader[aria-expanded=true]{background:var(--accent-soft)}
 @media(min-width:901px){

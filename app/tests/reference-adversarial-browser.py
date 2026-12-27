@@ -6,6 +6,7 @@ and registered remote paths are fulfilled by Playwright without external traffic
 import hashlib
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 from urllib.parse import unquote, urlsplit
@@ -115,8 +116,9 @@ def remote_retry(browser,origin):
     source_id=hashlib.sha256(source.encode()).hexdigest()
     ctx=browser.new_context(viewport={'width':1440,'height':800},service_workers='block')
     page=ctx.new_page()
-    pending=[];requests=[];errors=[]
+    pending=[];requests=[];errors=[];ai_requests=[]
     page.on('pageerror',lambda error:errors.append(str(error)))
+    page.on('request',lambda request:ai_requests.append(request.url) if '/api/ai/' in request.url else None)
     try:
         headers={'Content-Type':'application/json','Access-Control-Allow-Origin':'*'}
         def respond(route):
@@ -140,6 +142,19 @@ def remote_retry(browser,origin):
         page.locator('#grid .card').filter(has=page.get_by_role('heading',name='甲书',exact=True)).locator('a').click()
         expect(page.locator('#content')).to_contain_text('甲书译文')
         choose_view(page,'pure')
+        page.locator('#size').click()
+        advanced=page.locator('#advancedPreferences')
+        if not advanced.evaluate('el=>el.open'):advanced.locator('summary').click()
+        page.locator('#darkThemeEnabled').check()
+        expect(page.locator('html')).to_have_class(re.compile('dark-theme'))
+        page.locator('#aiEnabled').check()
+        expect(page.locator('#preferences')).to_be_hidden()
+        expect(page.locator('#aiDrawer')).to_be_visible()
+        expect(page.locator('#aiConfigNotice')).to_contain_text('公开阅读页面')
+        expect(page.locator('#aiSendBtn')).to_be_disabled()
+        expect(page.locator('#aiTestBtn')).to_be_disabled()
+        assert not ai_requests,ai_requests
+        page.locator('#aiClose').click()
         set_reference(page,'JA')
         page.locator('#mode-en').click()
         expect(page.locator('#content')).to_contain_text('正在读取')

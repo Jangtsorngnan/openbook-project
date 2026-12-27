@@ -156,7 +156,6 @@ def exercise(binary,automation,root):
                 expect(page.locator('#content')).not_to_contain_text('日本語の本文です。')
                 # Open AI by focused paragraph (not a request). Copy choices are in one menu.
                 page.locator('#size').click();open_advanced(page);page.locator('#aiEnabled').check()
-                page.locator('#preferences [aria-label=关闭]').click()
                 page.locator('#aiClose').click()
                 para=page.locator('#content .passage[data-id=C001-P001] p')
                 para.click()
