@@ -42,7 +42,7 @@ class ReaderNavigation(unittest.TestCase):
         delayed.fulfill(status=503, json={"detail":"慢跳转失败"})
         expect(page.get_by_text("慢跳转失败", exact=True)).to_be_visible()
         expect(root).not_to_have_attribute("aria-busy","true")
-        expect(page).to_have_url(origin + "/?mode=desk#/read/first/C001")
+        expect(page).to_have_url(origin + "/?mode=desk#/read/first/C001/~public")
         self.assertFalse(root.evaluate("el => el.inert"))
         expect(draft).to_have_text("第一本未保存")
 

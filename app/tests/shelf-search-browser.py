@@ -182,7 +182,7 @@ def exercise(browser, origin, width, screenshots=None):
         search.fill('只有正文可以匹配')
         scope.select_option('content')
         expect(grid.locator('.card h3')).to_have_text('陌生的远方')
-        expect(grid.locator('.book-link')).to_have_attribute('href','#/read/three/C002/P003')
+        expect(grid.locator('.book-link')).to_have_attribute('href','#/read/three/C002/~public/P003')
         requests.clear()
         search.fill('索引正在准备')
         expect(grid.locator('.card h3')).to_have_text('哲学导论')
@@ -190,7 +190,7 @@ def exercise(browser, origin, width, screenshots=None):
         search.fill('只有正文可以匹配')
         semantic.uncheck()
         expect(grid.locator('.card h3')).to_have_text('哲学导论')
-        expect(grid.locator('.book-link')).to_have_attribute('href','#/read/two/C002/P003')
+        expect(grid.locator('.book-link')).to_have_attribute('href','#/read/two/C002/~public/P003')
         assert any('mode=exact' in url and 'field=content' in url for url in requests)
         scope.select_option('all')
         # Switching to the private shelf prevents a semantic request.

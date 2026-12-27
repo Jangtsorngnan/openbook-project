@@ -120,7 +120,7 @@ def draft_search(binary, automation, root):
             edit = page.locator('#content .blk[contenteditable=true]').first
             edit.fill('这是第二章的个人修改')
             page.locator('#chapter-nav .prev').click()
-            expect(page).to_have_url(origin+'/?mode=desk#/read/test/C001')
+            expect(page).to_have_url(origin+'/?mode=desk#/read/test/C001/~public')
             page.locator('#find-book').click()
             query=page.locator('#find-text')
             top=query.bounding_box()['y']

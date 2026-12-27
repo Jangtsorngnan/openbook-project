@@ -11,7 +11,7 @@ import tempfile
 import time
 from urllib.parse import unquote, urlsplit
 from playwright.sync_api import expect, sync_playwright
-from browser_parity import choose_view, original_test
+from browser_parity import choose_view, original_test, create_offline_fixture
 from contract import server
 
 
@@ -188,6 +188,76 @@ def remote_retry(browser,origin):
     print('PASS explicit reference retry and stale alternate fetch cannot overwrite raw original or duplicate requests')
 
 
+def stale_personal_draft(browser, origin):
+    """A server edit must not erase or silently rebase a browser draft."""
+    guest=browser.new_context(viewport={'width':1440,'height':850},service_workers='block')
+    admin=browser.new_context(service_workers='block')
+    p=guest.new_page()
+    errors=[]
+    p.on('pageerror',lambda e:errors.append(str(e)))
+    try:
+        p.route('https://**/*',lambda r:r.abort())
+        p.route('**/api/public-sources',lambda r:r.fulfill(json=[]))
+        p.route('**/api/public-library/**',lambda r:r.abort())
+        chapter=origin+'/api/book/test/chapter/C001'
+        ids=['C001-P001','C001-P002','C001-P003']
+        response=guest.request.get(chapter)
+        assert response.ok,response.text()
+        before={row['id']:row['translated'] for row in response.json() if row['id'] in ids}
+        personal=['个人乙：旧稿保留','底本不变的个人稿','个人稿与新底本一致']
+        def block(id): return p.locator('#content .blk[data-id="'+id+'"]')
+        key='obl.edits.1.["test","V1"]'
+        def saved(): return {d['id']:d for d in p.evaluate('key=>JSON.parse(localStorage.getItem(key)||"[]")',key)}
+        p.goto(origin+'/?mode=desk#/read/test/C001')
+        for id,text in zip(ids,personal):
+            expect(block(id)).to_have_attribute('contenteditable','true')
+            block(id).fill(text)
+        p.locator('#btn-save').click()
+        initial=saved()
+        assert all(initial[id]['previous']==before[id] and initial[id]['text']==text for id,text in zip(ids,personal))
+        expect(p.locator('#content [data-draft-conflict]')).to_have_count(0)
+
+        login=admin.request.post(origin+'/api/login',headers={'X-OBL':'1'},data={'password':'offline-regression-fixture'})
+        assert login.ok,login.text()
+        for id,text in [(ids[0],'服务器丙：底本更新'),(ids[2],personal[2])]:
+            result=admin.request.patch(chapter,headers={'X-OBL':'1'},data={'id':id,'previous':before[id],'text':text})
+            assert result.ok,result.text()
+        actual={row['id']:row['translated'] for row in guest.request.get(chapter).json() if row['id'] in ids}
+        assert actual=={ids[0]:'服务器丙：底本更新',ids[1]:before[ids[1]],ids[2]:personal[2]},actual
+        p.reload(wait_until='domcontentloaded')
+        for id,text in zip(ids,personal): expect(block(id)).to_have_text(text)
+        expect(p.locator('#content [data-draft-conflict]')).to_have_count(1)
+        expect(block(ids[0])).to_have_attribute('title',re.compile('底本已更新.*保留个人稿'))
+        expect(p.locator('#btn-save')).to_have_attribute('title',re.compile('1 段个人稿仍需核对'))
+        block(ids[0]).click()
+        badge=p.locator('#ws-list .ws-row[data-id="'+ids[0]+'"] .ws-badge')
+        expect(badge).to_have_text('底本已更新')
+        expect(badge).to_be_visible()
+        assert saved()==initial,'reload silently rebased or removed user draft'
+
+        p.locator('#btn-save').click()
+        expect(p.locator('#toast')).to_contain_text('已在此浏览器保存；底本已更新')
+        assert saved()==initial
+        p.locator('#more').click()
+        p.locator('#exportWord').click()
+        p.locator('#word-translation').click()
+        expect(p.locator('#toast')).to_contain_text('底本有变化，请核对 '+ids[0])
+        expect(p.locator('#word-dialog')).not_to_be_visible()
+        assert saved()==initial
+
+        block(ids[0]).click()
+        p.locator('#more').click()
+        p.once('dialog',lambda dialog:dialog.accept())
+        p.locator('#restoreParagraph').click()
+        expect(block(ids[0])).to_have_text('服务器丙：底本更新')
+        expect(p.locator('#content [data-draft-conflict]')).to_have_count(0)
+        assert ids[0] not in saved() and saved()[ids[1]]==initial[ids[1]]
+        assert not errors,errors
+    finally:
+        guest.close();admin.close()
+    print('PASS stale draft visible conflict, unchanged/converged base, export guard and explicit restore')
+
+
 def main():
     binary=Path(os.environ['OPENBOOK_RUST_BIN']).resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder,sync_playwright() as automation:
@@ -198,6 +268,10 @@ def main():
                 origin=f'http://127.0.0.1:{port}'
                 browser_local(browser,origin,root)
                 remote_retry(browser,origin)
+            data=root/'draft-conflict-data'
+            create_offline_fixture(data)
+            with server(root,data,binary) as port:
+                stale_personal_draft(browser, f'http://127.0.0.1:{port}')
         finally:
             browser.close()
 

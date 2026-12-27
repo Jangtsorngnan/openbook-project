@@ -333,3 +333,47 @@ test('automatic live catalog probes are bounded to eight seconds, ordinary files
   await f.open(0);
   assert.deepEqual(f.timers,[10000,30000]); // established explicit/manual behavior
 });
+
+
+const privateCode=shaCode+'\n'+fs.readFileSync(path.join(__dirname,'../web/browser-library.js'),'utf8')
+  .replace('export async function openBrowserLibrary','async function openBrowserLibrary')
+  .replace("import {sha256 as sha} from './sha256.js?v=1';",'const sha=sha256;');
+const privateFixture=(script,values={})=>vm.runInNewContext(privateCode+';'+script,{TextEncoder,TextDecoder,Map,Set,Uint8Array,ArrayBuffer,crypto:webcrypto,...values});
+const plainJSON=value=>JSON.parse(JSON.stringify(value));
+test('preparation preserves a validated chapter order and prefers complete unique original orders',async()=>{
+  const input=new Map(),enc=new TextEncoder(),add=(id,order)=>input.set('数据/原文/'+id+'.json',enc.encode(encode({
+    ...(order===undefined?{}:{order}),blocks:[{id:id+'-p1',kind:'paragraph',text:'Hello'}]
+  })));
+  add('C010');add('C020');
+  const ordered=['C020','C010'];
+  const prepared=await privateFixture('prepare("book",{},input,ordered)',{input,ordered});
+  assert.deepEqual(plainJSON(prepared.record.manifest.chapters),ordered);
+  assert.equal(prepared.record.summary.start,'C020');
+  await assert.rejects(()=>privateFixture('prepare("book",{},input,ordered)',{input,ordered:['C020','C020']}),/章节清单/);
+  await assert.rejects(()=>privateFixture('prepare("book",{},input,ordered)',{input,ordered:['C020']}),/章节清单/);
+  add('C010',2);add('C020',1);
+  const raw=await privateFixture('prepare("book",{},input,ordered)',{input,ordered:['C010','C020']});
+  assert.deepEqual(plainJSON(raw.record.manifest.chapters),ordered);
+  assert.equal(raw.record.summary.start,'C020');
+  add('C010',1); // Duplicate original order: retain a complete manifest order.
+  const duplicate=await privateFixture('prepare("book",{},input,ordered)',{input,ordered});
+  assert.deepEqual(plainJSON(duplicate.record.manifest.chapters),ordered);
+  const fallback=await privateFixture('prepare("book",{},input)',{input});
+  assert.deepEqual(plainJSON(fallback.record.manifest.chapters),['C010','C020']);
+});
+test('public acquisition passes the validated manifest order into private storage',async()=>{
+  const f=fixture(['A']),source=f.sources[0],endpoint=p=>new URL(p,source.url).href;
+  const manifestPath=endpoint('书/manifest.json'),m=JSON.parse(f.routes.get(manifestPath));
+  const chapterPath='数据/原文/C020.json',contents=encode([{id:'B2',kind:'paragraph',text:'another chapter'}]);
+  f.routes.set(endpoint('书/'+chapterPath),contents);
+  m.chapters=['C020','C001'];m.files.push({path:chapterPath,sha256:hash(contents),bytes:Buffer.byteLength(contents)});
+  m.bytes+=Buffer.byteLength(contents);const manifest=encode(m);f.routes.set(manifestPath,manifest);
+  const catalog=JSON.parse(f.routes.get(source.url));catalog.books[0].bytes=m.bytes;catalog.books[0].locator.sha256=hash(manifest);
+  f.routes.set(source.url,encode(catalog));
+  let saved;
+  const local={subscriptions:async()=>[],books:async()=>[],captureDestination:()=>({handle:{},epoch:0}),
+    directoryStatus:async()=>({permission:'granted'}),saveBook:async args=>{saved=args;return args.summary}};
+  const reader=await f.open(0,local),id=(await reader.request('books')).books[0].id;
+  await reader.save(id);
+  assert.deepEqual(plainJSON(saved.chapters),['C020','C001']);
+});

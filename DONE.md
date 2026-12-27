@@ -1,6 +1,6 @@
 # 已完成
 
-Rust 开发版 `0.2.1-dev.22`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长期预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [待办与待验收](TODO.md)
+Rust 开发版 `0.2.1-dev.23`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长期预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [待办与待验收](TODO.md)
 
 ## 阅读与工作台
 
@@ -24,6 +24,8 @@ Rust 开发版 `0.2.1-dev.22`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长
 - 打开已显示的书或切章时复用书架。返回时刷新目录，按书籍 ID 恢复原来的位置。收藏直接更新星标，保留其他书卡和焦点。私人书架区分仅收藏未下载和副本不可用，复用获取及找回入口，不自动下载；导入、订阅后打开私书保留书架偏好和章节位置。
 - 私人书架可直读获准目录。导入和获取写入选定目录；标准 ZIP 可离线携带，校验后新增副本。目录撤权、失败更新或断网时，现有本地副本和旧改稿仍可使用。 公共混合书架的本站书可正常保存离线，移除缓存不丢收藏和续读位置。
 - 本地部署可记住书库目录，Rust 提供局域网 HTTPS 共享。已用隔离目录验证读写、撤权、换目录、重新打开和冲突处理，ARM64 局域网部署已验书目、章节和插图。
+
+- 本站共享书架先独立显示，公网挂起及私人存储阻塞不拖住公共阅读；私人浏览不探公网。公私同 ID 仍按显式来源读取、下载和 ZIP 保留章序、目录失联不隐藏旧副本；新版底本冲突提示仍保留个人稿及原始基准。真实 Rust/Chromium 模拟双断网、目录移除、旧深链和丢失目录恢复，Node 21/21、三平台 CI 通过。[PR #42](https://github.com/Jangtsorngnan/openbook-project/pull/42) · [验收记录](https://github.com/Jangtsorngnan/openbook-project/actions/runs/52171064240)。实际移动设备、局域网硬件及真实断网仍待验。
 
 [公私书架与目录 CI](https://github.com/Jangtsorngnan/openbook-project/pull/29) · [多语书架与原生构建 CI](https://github.com/Jangtsorngnan/openbook-project/pull/28)
 

@@ -164,8 +164,9 @@ def check(browser):
         # Reading changes the chapter link from the initial placeholder to the
         # saved chapter. Require BOTH canonical identity and the resumed chapter,
         # not equality with the pre-read placeholder.
-        saved_href=href.rsplit('/',1)[0]+'/C001'
         canonical_id=href.split('/')[2]
+        assert href==f'#/read/{canonical_id}/first/~public',href
+        saved_href=f'#/read/{canonical_id}/C001/~public'
         assert page.evaluate("(id)=>localStorage.getItem('obl.chapter.'+id)",canonical_id)=='C001'
         # HTTP 200 invalid catalog also falls back rather than replacing cache.
         f.server_ok=True;f.server_invalid=True;reset_requests();open_catalog()
@@ -245,7 +246,7 @@ def check_favorite_download(browser):
         card.get_by_role("button",name=SHARED+" · 获取",exact=True).click()
         expect(page.locator("#notice")).to_contain_text("已保存")
         expect(card).not_to_contain_text("仅收藏")
-        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001")
+        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001/~private")
         assert page.evaluate("""async()=>{
             const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('favorite-private');
             let count=0;for await(const item of dir.values()){
@@ -265,10 +266,10 @@ def check_favorite_download(browser):
         expect(page.locator("#content")).to_contain_text("中译 A/shared/r1")
         page.locator("#btn-library").click()
         expect(private).to_have_attribute("aria-pressed","true")
-        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001")
+        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001/~private")
         page.reload()
         expect(private).to_have_attribute("aria-pressed","true")
-        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001")
+        expect(card.locator("a.book-link")).to_have_attribute("href","#/read/"+canonical_id+"/C001/~private")
     finally:
         context.close();server.shutdown();server.server_close()
     print("PASS private remote-only favorite, explicit acquisition, canonical chapter resume, and shelf preference")

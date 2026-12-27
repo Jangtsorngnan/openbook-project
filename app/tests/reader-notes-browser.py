@@ -142,7 +142,7 @@ def exercise(binary, automation, root):
         expect(content).to_contain_text('Source next chapter')
         search('译注二')
         expect(opened).to_have_text('译注二')
-        expect(p).to_have_url(origin+'/?mode=pure#/read/notes/C001/C001-N2')
+        expect(p).to_have_url(origin+'/?mode=pure#/read/notes/C001/~public/C001-N2')
         ref(first,'C001-N2').click()
         expect(opened).to_have_count(0)
         search('独立注释')

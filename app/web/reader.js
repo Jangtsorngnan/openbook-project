@@ -104,13 +104,13 @@ const Reader=(() => {
   function writeJSON(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* ignore */ } }
   function fmtTime(d) { const p = n => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
   let toastTimer = null;
-  function toast(text, isError = false) {
+  function toast(text, isError = false, duration = 800) {
     const t = $('#toast');
     t.textContent = text;
     t.classList.toggle('err', isError);
     t.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { t.hidden = true; }, 800);
+    toastTimer = setTimeout(() => { t.hidden = true; }, duration);
   }
 
   const state = {
@@ -869,9 +869,42 @@ const Reader=(() => {
     const items=readJSON(draftKey(),[]);
     return Array.isArray(items)?items.filter(x=>x&&typeof x.chapter==='string'&&typeof x.id==='string'&&typeof x.text==='string'):[];
   }
+  // Known baseline conflicts do not prevent saving the personal draft.
+  // Never replace its recorded previous value or invent one for legacy drafts.
+  const draftConflictTitle='底本已更新，保留个人稿，请核对';
+  function markDraftConflict(el,ch,id){
+    if(!el)return;
+    const conflict=ch?.draftConflicts?.has(id)===true;
+    el.toggleAttribute('data-draft-conflict',conflict);
+    if(conflict)el.title=draftConflictTitle;
+    else if(el.title===draftConflictTitle)el.removeAttribute('title');
+  }
+  function refreshDraftConflicts(ch,paint=true){
+    const previous=ch.draftConflicts||new Set();
+    const next=new Set();
+    for(const d of drafts){
+      if(d.chapter!==ch.code||typeof d.previous!=='string'||!Object.hasOwn(ch.baseMap,d.id))continue;
+      if(d.previous!==ch.baseMap[d.id]&&ch.workMap[d.id]!==ch.baseMap[d.id])next.add(d.id);
+    }
+    ch.draftConflicts=next;
+    if(!paint||!active||asReader())return;
+    for(const id of new Set([...previous,...next])){
+      if(previous.has(id)===next.has(id))continue;
+      if(ch===state.current){markDraftConflict(blockEl(id),ch,id);updateWsBadge(id);}
+      const selector='[data-note="'+CSS.escape(id)+'"]';
+      for(const el of content.querySelectorAll('.blk-note'+selector))markDraftConflict(el,ch,id);
+      for(const el of wsList.querySelectorAll('.ws-note'+selector))markDraftConflict(el,ch,id);
+    }
+  }
+  function draftConflictNotice(ch){
+    const count=ch?.draftConflicts?.size||0;
+    return count?'底本已更新：'+count+' 段个人稿仍需核对':'';
+  }
   function applyDrafts(ch){
     for(const d of drafts)if(d.chapter===ch.code&&Object.hasOwn(ch.baseMap,d.id))ch.workMap[d.id]=d.text;
     ch.lastLocal={...ch.workMap};
+    ch.draftConflictNotice=false;
+    refreshDraftConflicts(ch,false);
   }
   function flushChapter(ch){
     if(!ch?.dirty)return;
@@ -891,6 +924,7 @@ const Reader=(() => {
     try{
       localStorage.setItem(draftKey(),JSON.stringify(next));
       drafts=next;ch.lastLocal={...ch.workMap};ch.dirty=false;ch.error=null;ch.savedRev=ch.revision;
+      refreshDraftConflicts(ch);
     }catch{ch.error='此浏览器无法保存，请导出修改'}
     updateSaveStatus();
   }
@@ -1038,13 +1072,14 @@ const Reader=(() => {
       state.blockById.get(id).translated=d.text;
       drafts=readDrafts().filter(x=>x.chapter!==ch.code||x.id!==id||x.text!==d.text||x.previous!==d.previous);
       localStorage.setItem(series,JSON.stringify(drafts));
+      refreshDraftConflicts(ch);
       if(state.current===ch){updateWsRowView(id);if(displayOf(id)===published)paintBlock(blockEl(id))}
       toast('已更新站内译文');
     }catch(err){toast(err.message,true)}finally{$('#publishEdit').disabled=false}
   }
   function requestChapter(book,code){
-    const edition=(book.local||book.canChoose||directView)?'?edition='+encodeURIComponent(book.edition):'';
-    return api('book/'+book.id+'/chapter/'+code+edition);
+    const edition=(book.local||(book.canChoose??directView))?'?edition='+encodeURIComponent(book.edition):'';
+    return (book.readRequest||api)('book/'+book.id+'/chapter/'+code+edition);
   }
 
   const findDialog=$('#book-search');
@@ -1124,7 +1159,7 @@ const Reader=(() => {
     button.onclick=()=>{
       findDialog.close();
       if(ch.code===state.current.code){showHit(b.id,source);return}
-      const hash=url(state.book.id,ch.code)+'/'+encodeURIComponent(b.id);
+      const hash=url(state.book.id,ch.code,state.book.readOrigin)+'/'+encodeURIComponent(b.id);
       searchJump={hash,source};
       location.hash=hash;
     };
@@ -1303,7 +1338,7 @@ const Reader=(() => {
     einkJump=null;
     saveReadingPosition();
     if(!await leaveDraft()){
-      if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
+      if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code,state.book.readOrigin));
       return false;
     }
     if(token!==navigation||!started())return false;
@@ -1322,9 +1357,10 @@ const Reader=(() => {
     }
     for(const c of notes){if(!started())return false;await fetchChapter(c)}
     if(token!==navigation||!started())return false;
-    const canChoose=!!(book.local||directView);
+    const canChoose=!!(book.local||(book.canChoose??directView));
     state.versions=canChoose&&Array.isArray(book.editions)&&book.editions.length?book.editions:[book.edition];
     state.book={name:book.title,author:book.author,id:book.id,local:book.local,canChoose,edition:book.edition,
+      readOrigin:book.readOrigin,readRequest:book.readRequest,
       path:book.id+'@'+book.edition,editions:state.versions,source_language:book.source_language,
       edition_languages:book.edition_languages,translation_languages:book.translation_languages};
     state.current=null;state.focusId=activeRead=null;state.blockById=new Map();state.blockChapter=new Map();
@@ -1388,7 +1424,7 @@ const Reader=(() => {
     saveReadingPosition();
     navigation++;
     if(!await leaveDraft()){
-      if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code));
+      if(state.book&&state.current)history.replaceState(null,'',url(state.book.id,state.current.code,state.book.readOrigin));
       return false;
     }
     active=false;window.OpenBookAI?.clearContext();window.OpenBookAI?.close();einkJump=null;clearSentenceHighlights();
@@ -1681,6 +1717,7 @@ const Reader=(() => {
     el.toggleAttribute('data-missing',disp!=='current'&&!text);
     setRichText(el,text||(disp!=='current'?referencePlaceholder(ch,disp):''));
     el.classList.toggle('marker-error', !!(ch.badBlocks && ch.badBlocks.includes(id)));
+    markDraftConflict(el,ch,id);
   }
 
   // 个人插图跟随书、译本、个人稿和原始图片。原图始终由书库提供。
@@ -1938,6 +1975,11 @@ const Reader=(() => {
     syncDeskNoteRows();
     renderWorkspace(ch);
     renderChapterNav(ch);
+    updateSaveStatus();
+    if(ch.draftConflicts?.size&&!ch.draftConflictNotice){
+      ch.draftConflictNotice=true;
+      toast(draftConflictNotice(ch)+'（原个人稿已保留）',false,2800);
+    }
   }
 
   function paintInlineNote(el, disp) {
@@ -1953,6 +1995,7 @@ const Reader=(() => {
     const text=stepTextOf(noteChapter,nid,disp);
     el.toggleAttribute('data-missing',disp!=='current'&&!text);
     setRichText(el,text||(disp==='current'?'':referencePlaceholder(noteChapter,disp)));
+    markDraftConflict(el,noteChapter,nid);
   }
 
   function makeInlineNote(nid, parentId, disp) {
@@ -2026,6 +2069,7 @@ const Reader=(() => {
     const text=stepTextOf(noteChapter,nid,disp);
     el.toggleAttribute('data-missing',!text);
     paintReadonlyText(el,text||referencePlaceholder(noteChapter,disp));
+    markDraftConflict(el,noteChapter,nid);
   }
 
   function makeWsNote(nid, disp) {
@@ -2166,17 +2210,27 @@ const Reader=(() => {
     const ch = state.current;
     if (!row || !ch) return;
     const badge = row.querySelector('.ws-badge');
+    if(!badge)return;
     const hasBase = Object.prototype.hasOwnProperty.call(ch.baseMap, id);
     const work = ch.workMap[id] ?? '';
-    const showBadge = refDisplayOf(id) === 'current';
+    const conflict=ch.draftConflicts?.has(id)===true;
+    const showBadge = conflict||refDisplayOf(id) === 'current';
     badge.hidden = !showBadge;
-    if (!hasBase) {
+    markDraftConflict(row,ch,id);
+    if(conflict){
+      badge.textContent='底本已更新';
+      badge.className='ws-badge changed';
+      badge.title=draftConflictTitle;
+    } else if (!hasBase) {
+      badge.removeAttribute('title');
       badge.textContent = work ? '新译' : '未译';
       badge.className = 'ws-badge' + (work ? ' changed' : '');
     } else if (work === ch.baseMap[id]) {
+      badge.removeAttribute('title');
       badge.textContent = '同底本';
       badge.className = 'ws-badge';
     } else {
+      badge.removeAttribute('title');
       badge.textContent = '已改';
       badge.className = 'ws-badge changed';
     }
@@ -2446,7 +2500,7 @@ const Reader=(() => {
     if(!opts.loaded){
       if(document.body.classList.contains('drawer'))$('#veil').click();
       if(state.current?.code===code){readerWrap.scrollTop=0;return}
-      location.hash=url(state.book.id,code);return;
+      location.hash=url(state.book.id,code,state.book.readOrigin);return;
     }
     const ch = state.chapters.find(c => c.code === code);
     if (!ch) return;
@@ -2779,6 +2833,7 @@ const Reader=(() => {
     ch.revision++;
     ch.dirty = true;
     ch.error = null;
+    refreshDraftConflicts(ch);
     if(state.autoSave)flushChapter(ch);
     updateSaveStatus();
   }
@@ -2832,13 +2887,19 @@ const Reader=(() => {
     } else {
       btn.title='保存到此浏览器（Ctrl+S）';
     }
+    const conflict=draftConflictNotice(state.current);
+    if(conflict&&!asReader())btn.title+='；'+conflict;
   }
   async function doSave() {
     if (!state.book) return;
     await flushAll();
     const err = state.chapters.find(c => c.error);
     if (err) toast('保存失败：' + err.error, true);
-    else { persistFocusNow(); toast(`已在此浏览器保存`); }
+    else {
+      persistFocusNow();
+      const conflict=draftConflictNotice(state.current);
+      toast('已在此浏览器保存'+(conflict?'；'+conflict:''),false,conflict?2800:800);
+    }
   }
 
   // ------------------------------------------------------------------ 设置窗口
@@ -3887,7 +3948,7 @@ const Reader=(() => {
     if(delta>0?top>=maxScroll-1:top<=1){
       const i=state.chapters.indexOf(state.current), target=state.chapters[i+delta];
       if(target){
-        einkJump={hash:url(state.book.id,target.code),delta};
+        einkJump={hash:url(state.book.id,target.code,state.book.readOrigin),delta};
         openChapter(target.code);
       }
       return;
