@@ -294,8 +294,11 @@ def manager_e2e(binary,chromium,width):
             assert "authorize" in job["allowed_actions"] and not {"close","discard","publish"}&set(job["allowed_actions"])
             assert c.inspect(sub)["status"]=="requested","UI delegated before human approval"
             assert a.evaluate("(el)=>el.scrollWidth<=el.clientWidth+1")
+            credential_el=credential.element_handle()
             a.get_by_role("button",name="返回队列").click()
-            assert a.get_by_label("外部管理凭证").count()==0,"credential should only be displayed once"
+            expect(credential).to_have_count(0,timeout=10000)
+            assert credential_el.evaluate("(el)=>el.value")==""
+            expect(a.get_by_text("有效授权 · 1",exact=True)).to_be_visible(timeout=10000)
             claim=mgr_claim(c,job)
             assert claim["items"]==[{"ordinal":1,"book":KEY,"edition":EDITION,"chapter":CHAPTER,"status":"requested"}]
             assert NOTE not in json.dumps(claim,ensure_ascii=False)

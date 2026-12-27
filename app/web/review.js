@@ -290,6 +290,7 @@ export function openReview({admin,books,ai,current}){
       externalConsent.checked=false;key.value='';updateGrant();
       const grant=await call('manager_grant',{items:rows.map(({id,version})=>({id,version})),instruction:command,
         recipient,minutes:+minutes.value,allowed_actions,confirm:true});
+      if(!dialog.open){grant.token='';return;}
       if(typeof grant.task!=='string'||typeof grant.token!=='string'||!grant.task||!grant.token||
         recipientKey(grant.recipient||{})!==recipientKey(recipient)||!Array.isArray(grant.allowed_actions)||
         grant.allowed_actions.length!==allowed_actions.length||new Set(grant.allowed_actions).size!==allowed_actions.length||allowed_actions.some(a=>!grant.allowed_actions.includes(a)))
@@ -309,7 +310,7 @@ export function openReview({admin,books,ai,current}){
           out.focus();out.select();
           try{await navigator.clipboard.writeText(out.value);notice.textContent='已复制'}
           catch{notice.textContent='已选中，可手动复制（局域网 HTTP 可能不支持自动复制）。'}
-        }),button('返回队列',()=>{forget();return queue()})));
+        }),button('返回队列',()=>{forget();out.remove();return queue()})));
     },true);
     const updateGrant=()=>{grantButton.disabled=!externalProfiles.has(receiver.value)||!selected().length||
       !checks.some(x=>x.check.checked)||!instruction.value.trim()||!minutes.checkValidity()||
