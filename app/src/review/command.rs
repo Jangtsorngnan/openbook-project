@@ -48,7 +48,7 @@ fn is_mutation(action: &str) -> bool {
 }
 fn validate_intent(v: &Value, count: usize) -> Result<Intent> {
     let mut i: Intent = serde_json::from_value(v.clone()).map_err(|_| invalid())?;
-    if !matches!(i.action.as_str(), "query" | "inspect" | "flag" | "draft" | "authorize" | "return" | "close" | "discard") {
+    if !matches!(i.action.as_str(), "sample" | "proofread" | "query" | "inspect" | "flag" | "draft" | "authorize" | "return" | "close" | "discard") {
         return Err(invalid());
     }
     if i.action == "query" && i.items.is_empty() {
@@ -78,7 +78,7 @@ fn eligibility(sub: &Submission, action: &str) -> Result<()> {
         "return" => matches!(sub.status.as_str(), "pending" | "prepared"),
         "close" => true,
         "discard" => sub.status == "pending" && sub.draft.is_some(),
-        "query" | "inspect" | "flag" | "draft" => true,
+        "sample" | "proofread" | "query" | "inspect" | "flag" | "draft" => true,
         _ => false,
     };
     if !allowed { return Err(stale()); }
@@ -95,6 +95,94 @@ fn metadata(items: &[Target]) -> Value {
         "ordinal":n+1,"book":t.book,"edition":t.edition,"chapter":t.chapter,"status":t.status
     })).collect::<Vec<_>>())
 }
+// The operator selects one actual site chapter before interpretation. The model can
+// choose only a count or ordinal span, not a source, recipient, ID, URL or mutation.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum ProofIntent {
+    Query {},
+    Sample { count: usize },
+    Range { first: usize, last: usize },
+}
+fn validate_proof_intent(v: Value, eligible: usize, textual: usize) -> Result<ProofIntent> {
+    let intent: ProofIntent = serde_json::from_value(v).map_err(|_| invalid())?;
+    match &intent {
+        ProofIntent::Query {} => {},
+        ProofIntent::Sample { count } if (1..=eligible.min(120)).contains(count) => {},
+        ProofIntent::Range { first, last }
+            if *first > 0 && first <= last && *last <= textual && last - first < 120 => {},
+        _ => return Err(invalid()),
+    }
+    Ok(intent)
+}
+
+async fn plan_proof(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    v: &Value,
+    instruction: &str,
+    recipient: Value,
+    config: &crate::ai::LlmConfig,
+) -> Result<Value> {
+    if v.get("items").is_some_and(|x| !x.is_null()) {
+        return Err(invalid());
+    }
+    let chosen = v["proof_scope"].as_object().filter(|o| o.len() == 3).ok_or_else(invalid)?;
+    let scope = json!({
+        "book":field(&v["proof_scope"],"book",64)?,
+        "edition":field(&v["proof_scope"],"edition",120)?,
+        "chapter":field(&v["proof_scope"],"chapter",128)?
+    });
+    if !chosen.keys().all(|k| scope.get(k).is_some()) { return Err(invalid()); }
+    let start = state.clone();
+    let input = scope.clone();
+    let index = tokio::task::spawn_blocking(move ||
+        execute(&start, true, String::new(), "proof_index", &input)
+    ).await.map_err(db_error)??;
+    let eligible = index["eligible_ids"].as_array().ok_or_else(stale)?;
+    let textual = index["text_ids"].as_array().ok_or_else(stale)?;
+    let revision = index["revision"].as_str().ok_or_else(stale)?;
+    let meta = json!({
+        "book":scope["book"],"edition":scope["edition"],"chapter":scope["chapter"],
+        "eligible_count":eligible.len(),"text_count":textual.len()
+    });
+    // Empty chapter: no paid interpretation call needed.
+    if eligible.is_empty() {
+        return Ok(json!({"action":"proof_query","requires_confirmation":false,"eligible":0}));
+    }
+    let intent = crate::ai::admin_proof_intent(config, instruction, &meta).await?;
+    if !routes::is_admin_req(&state, &headers) { return Err(denied()); }
+    let mut proof = scope;
+    proof["recipient"] = recipient;
+    let action = match validate_proof_intent(intent, eligible.len(), textual.len())? {
+        ProofIntent::Query {} => {
+            return Ok(json!({"action":"proof_query","requires_confirmation":false,"eligible":eligible.len()}));
+        }
+        ProofIntent::Sample { count } => {
+            proof["mode"] = json!("sample");
+            proof["count"] = json!(count);
+            // The model has no control over the sample seed or selected IDs.
+            proof["seed"] = json!(secret());
+            "proof_sample"
+        }
+        ProofIntent::Range { first, last } => {
+            proof["mode"] = json!("range");
+            proof["first"] = json!(textual[first - 1].as_str().ok_or_else(stale)?);
+            proof["last"] = json!(textual[last - 1].as_str().ok_or_else(stale)?);
+            "proof_range"
+        }
+    };
+    let finish = state.clone();
+    let input = proof.clone();
+    let preview = tokio::task::spawn_blocking(move ||
+        execute(&finish, true, String::new(), "proof_plan", &input)
+    ).await.map_err(db_error)??;
+    if preview["revision"] != revision { return Err(stale()); }
+    // A normal proof_plan preview, never a command_execute capability. The
+    // human must explicitly confirm each normal proof_run batch to send text.
+    Ok(json!({"action":action,"proof":proof,"preview":preview,"requires_confirmation":true}))
+}
+
 impl AdminService<'_> {
     pub(super) fn command_action(&self, action: &str, v: &Value) -> Result<Value> {
         if !self.admin { return Err(denied()); }
@@ -130,6 +218,10 @@ impl AdminService<'_> {
                     let sub = self.get(&t.id)?;
                     if Target::from_sub(&sub) != *t { return Err(stale()); }
                     eligibility(&sub, &intent.action)?;
+                    if matches!(intent.action.as_str(), "sample" | "proofread") {
+                        // This only offers navigation; verify that the actual public chapter still exists.
+                        sub.chapter(self.state)?;
+                    }
                     let base = if matches!(intent.action.as_str(), "authorize" | "return") {
                         Some(sub.chapter(self.state)?.hash)
                     } else { None };
@@ -210,6 +302,9 @@ pub(super) async fn plan(state: Arc<AppState>, headers: HeaderMap, v: Value) -> 
     config.native_web_search=None;
     config.extra_body=None;
     let _permit=state.ai_inflight.try_acquire().map_err(|_|ApiError::conflict("模型任务繁忙"))?;
+    if v.get("proof_scope").is_some() {
+        return plan_proof(state.clone(), headers, &v, &instruction, recipient, &config).await;
+    }
     let start=state.clone();
     let scope_input=json!({"items":v["items"]});
     let scope=tokio::task::spawn_blocking(move || execute(&start,true,String::new(),"command_scope",&scope_input)).await.map_err(db_error)??;
@@ -224,6 +319,24 @@ pub(super) async fn plan(state: Arc<AppState>, headers: HeaderMap, v: Value) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn proof_planner_validates_exact_scope_and_no_extra_fields() {
+        assert_eq!(validate_proof_intent(json!({"action":"sample","count":2}),3,5).unwrap(), ProofIntent::Sample { count:2 });
+        assert_eq!(validate_proof_intent(json!({"action":"range","first":2,"last":5}),3,5).unwrap(), ProofIntent::Range { first:2,last:5 });
+        assert_eq!(validate_proof_intent(json!({"action":"query"}),0,0).unwrap(), ProofIntent::Query {});
+        for bad in [
+            json!({"action":"sample","count":4}),
+            json!({"action":"sample","count":0}),
+            json!({"action":"sample","count":1,"seed":"model-chosen"}),
+            json!({"action":"range","first":0,"last":1}),
+            json!({"action":"range","first":4,"last":2}),
+            json!({"action":"range","first":1,"last":6}),
+            json!({"action":"range","first":1,"last":2,"book":"elsewhere"}),
+            json!({"action":"query","chapter":"elsewhere"}),
+            json!({"action":"publish"}),
+        ] { assert!(validate_proof_intent(bad,3,5).is_err()); }
+        assert!(validate_proof_intent(json!({"action":"range","first":1,"last":121}),200,200).is_err());
+    }
     #[test]
     fn planner_cannot_exceed_scope_or_emit_unknown_action() {
         assert!(validate_intent(&json!({"action":"query","items":[]}),2).is_ok());

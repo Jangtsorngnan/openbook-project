@@ -20,9 +20,9 @@ function input(label,type='text'){
 function labeled(label,n){
   const wrap=node('label');wrap.append(n,label);return wrap;
 }
-function saveJSON(data){
+function saveJSON(data,filename='review-'+data.book.id+'.json'){
   const a=node('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-  a.download='review-'+data.book.id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+  a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
 }
 async function call(action,data={},token){
   const headers={'Content-Type':'application/json','X-OBL':'1'};
@@ -33,7 +33,8 @@ async function call(action,data={},token){
   return result;
 }
 
-export function openReview({admin,books,ai}){
+export function openReview({admin,books,ai,current}){
+  if(document.querySelector('#reviewDesk[open]'))return;
   const dialog=node('dialog');dialog.id='reviewDesk';
   const title=node('strong',admin?'审核投稿':'参与校订');
   dialog.setAttribute('aria-label',title.textContent);
@@ -285,7 +286,7 @@ export function openReview({admin,books,ai}){
     };
     return panel;
   }
-  const commandActions={query:'查询队列',inspect:'查看稿件',flag:'标记复核建议',draft:'拟稿建议',authorize:'授权单次交稿',return:'退修并重新授权',close:'结束处理',discard:'丢弃建议'};
+  const commandActions={sample:'公开章抽检',proofread:'公开章精校',query:'查询队列',inspect:'查看稿件',flag:'标记复核建议',draft:'拟稿建议',authorize:'授权单次交稿',return:'退修并重新授权',close:'结束处理',discard:'丢弃建议'};
   function displayPlan(plan,scope){
     const isMutation=['authorize','return','close','discard'].includes(plan?.action);
     if(!Object.prototype.hasOwnProperty.call(commandActions,plan?.action)||plan.requires_confirmation!==isMutation||!Array.isArray(plan.items))
@@ -331,9 +332,252 @@ export function openReview({admin,books,ai}){
       },true);
       preview.append(execute);
     }else{
-      for(const item of plan.items)preview.append(button('查看稿件 '+item.id.slice(0,8),()=>inspect(item.id)));
+      for(const item of plan.items){
+        if(['sample','proofread'].includes(plan.action)){
+          const s=original.get(item.id);
+          preview.append(button('选择公开章节范围 · '+s.chapter,()=>manuscript({...s,recipient:null,mode:plan.action==='sample'?'sample':'range'})));
+        }else preview.append(button('查看稿件 '+item.id.slice(0,8),()=>inspect(item.id)));
+      }
     }
     show(preview,button('返回队列',queue));
+  }
+  const proofStatus={unchecked:'未查',done:'已查',failed:'失败',running:'处理中',unknown:'结果未确认'};
+  async function manuscript(initial={}){
+    const select=label=>{const s=node('select');s.setAttribute('aria-label',label);return s};
+    const book=select('公开书目'),chapter=select('所查章节'),mode=select('审校方式');
+    const first=select('首段'),last=select('末段'),provider=select('审校接收方');
+    const seed=input('抽检种子'),count=input('抽检段数','number');
+    const parameter=(name,field)=>{
+      const label=node('label',name,'proof-parameter');label.append(field);return label;
+    };
+    const sample=row(parameter('段数',count),parameter('固定种子',seed)),range=row(parameter('首段',first),parameter('末段',last));
+    const form=node('section');form.id='reviewManuscript';
+    const key=input('审校 API Key','password');
+    const scopeInfo=hint('');
+    const scope=()=>({book:book.value,edition,chapter:chapter.value});
+    mode.add(new Option('本章抽检','sample'));mode.add(new Option('范围精校','range'));
+    mode.value=initial.mode==='range'?'range':'sample';
+    mode.onchange=()=>{sample.hidden=mode.value!=='sample';range.hidden=mode.value!=='range'};
+    mode.onchange();
+    count.min=1;count.max=120;seed.maxLength=128;
+    seed.value=initial.seed||Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,'0')).join('');
+    count.title='最多抽检段数';seed.title='相同种子和章节版本复现相同范围';
+    for(const b of books)book.add(new Option(b.title+' · '+b.edition,b.id));
+    if(initial.book)book.value=initial.book;
+    if(!book.value)throw Error('当前书目未在本站公开');
+    let revision,edition;
+    let indexData;
+    let profiles=[];
+    const chosenProfile=()=>profiles.find(p=>p.id===provider.value)||null;
+    async function index(){
+      first.replaceChildren();last.replaceChildren();revision=null;indexData=null;
+      if(!chapter.value){scopeInfo.textContent='没有可选择的公开章节。';return}
+      const data=await call('proof_index',scope());
+      if(!Array.isArray(data.ids)||typeof data.revision!=='string')throw Error('章节范围无法核验');
+      const textIds=Array.isArray(data.text_ids)?data.text_ids:data.ids;
+      const eligibleIds=Array.isArray(data.eligible_ids)?data.eligible_ids:data.ids;
+      for(const id of textIds){first.add(new Option(id,id));last.add(new Option(id,id))}
+      last.selectedIndex=Math.min(119,textIds.length-1);
+      count.value=Math.max(1,Math.min(eligibleIds.length,8,Math.max(3,Math.ceil(eligibleIds.length/10))));
+      indexData=data;
+      revision=data.revision;
+      scopeInfo.textContent='本站发布版 · '+edition+' · 本章 '+textIds.length+' 个文字段，其中 '+eligibleIds.length+' 段可提交模型。';
+    }
+    async function chapters(initialChapter){
+      chapter.replaceChildren();first.replaceChildren();last.replaceChildren();revision=null;indexData=null;
+      const published=books.find(b=>b.id===book.value);
+      if(!published)throw Error('书目不在本站公开范围');
+      const meta=await serverApi('book/'+encodeURIComponent(book.value));
+      if(meta.edition!==published.edition||!Array.isArray(meta.toc))throw Error('发布版本已变，请刷新书架');
+      edition=published.edition;
+      for(const c of meta.toc)chapter.add(new Option(c.id+' · '+c.title,c.id));
+      if(initialChapter){
+        chapter.value=initialChapter;
+        if(!chapter.value)throw Error('当前章节不在公开目录');
+      }
+      await index();
+    }
+    const argsFor=()=>{
+      if(!revision||!indexData)throw Error('请先选择已载入的公开章节');
+      const args={...scope(),mode:mode.value,recipient:chosenProfile()};
+      if(mode.value==='sample'){
+        if(!seed.value.trim()||!count.checkValidity()||!Number.isInteger(+count.value)||+count.value<1)
+          throw Error('请输入有效抽检段数及种子');
+        Object.assign(args,{count:+count.value,seed:seed.value.trim()});
+      }else{
+        if(!first.value||!last.value||last.selectedIndex<first.selectedIndex||last.selectedIndex-first.selectedIndex>=120)
+          throw Error('请选择按原书顺序、不超过 120 段的精校范围');
+        Object.assign(args,{first:first.value,last:last.value});
+      }
+      return args;
+    };
+    provider.add(new Option('仅人工核对 · 不外发',''));
+    let profileError='';
+    if(ai){
+      try{
+        const result=await call('command_profiles');
+        if(!Array.isArray(result.recipients))throw Error('无法读取已登记模型');
+        profiles=result.recipients.filter(p=>p.mode==='byok'&&p.id&&p.endpoint&&p.model);
+        for(const p of profiles)provider.add(new Option(recipientName(p),p.id));
+      }catch(e){profileError='管理模型暂不可用，仍可人工查看范围。'}
+    }
+    if(profiles.some(p=>recipientKey(p)===recipientKey(initial.recipient||{})))provider.value=initial.recipient.id;
+    const manual=button('预览范围',async()=>{key.value='';await proofPreview(argsFor(),revision);},true);
+    const natural=node('details');natural.hidden=!profiles.length;
+    const instruction=node('textarea');instruction.rows=2;instruction.maxLength=1000;
+    instruction.setAttribute('aria-label','审校指令');instruction.placeholder='例如：随机抽检本章 6 段，或精校第 1 至 5 段';
+    const consent=input('同意发送审校管理元数据','checkbox');
+    const aiPlan=button('AI 生成审校计划',async()=>{
+      if(!revision||!chosenProfile()||!key.value.trim()||!instruction.value.trim()||!consent.checked)
+        throw Error('请选择已登记模型，填写指令与密钥，并确认元数据发送范围');
+      const recipient=chosenProfile();
+      const llm={base_url:recipient.endpoint,model:recipient.model,api_key:key.value.trim()};
+      let result;
+      try{result=await call('command_plan',{instruction:instruction.value.trim(),proof_scope:scope(),recipient,consent:true,llm});}
+      finally{llm.api_key='';consent.checked=false;}
+      if(result.action==='proof_query'&&result.requires_confirmation===false){
+        key.value='';
+        notice.textContent='尚未生成明确范围 · 可审校 '+result.eligible+' 段。请补充指令或手动选择。';return;
+      }
+      const args=result.proof;
+      if(!['proof_sample','proof_range'].includes(result.action)||result.requires_confirmation!==true||
+        !args||!result.preview||args.book!==book.value||args.edition!==edition||args.chapter!==chapter.value||
+        recipientKey(args.recipient||{})!==recipientKey(recipient)||
+        args.mode!==(result.action==='proof_sample'?'sample':'range')||result.preview.revision!==revision){
+        key.value='';throw Error('AI 计划范围或版本无法核验，请手动选择');
+      }
+      // Use the same current-plan and explicit manuscript-consent path as manual preview.
+      await proofPreview(args,revision,key,result.preview.digest);
+    });
+    natural.append(node('summary','自然语言规划（可选）'),hint('只输入审校指令，不要粘贴私稿或私人信息。仅发送选定章节的管理元数据和所填指令；生成范围后，还需确认正文接收方。'),
+      instruction,key,labeled('同意向所选模型发送审校管理元数据及指令',consent),aiPlan);
+    natural.ontoggle=()=>{if(!natural.open){consent.checked=false;key.value=''}};
+    const invalidate=()=>{consent.checked=false;key.value='';};
+    provider.onchange=invalidate;instruction.oninput=()=>consent.checked=false;
+    book.onchange=()=>act(async()=>{invalidate();await chapters()});
+    chapter.onchange=()=>act(async()=>{invalidate();await index()});
+    first.onchange=()=>{if(last.selectedIndex<first.selectedIndex)last.selectedIndex=first.selectedIndex};
+    await chapters(initial.chapter);
+    if(initial.edition&&initial.edition!==edition)throw Error('当前阅读版次不是本站发布版，请从投稿队列选择');
+    if(initial.count!=null)count.value=initial.count;
+    if(initial.first&&initial.last){first.value=initial.first;last.value=initial.last}
+    form.append(row(button('‹ 投稿队列',()=>{key.value='';return queue()}),node('strong','公开书稿审校')),
+      hint('只读本站正式发布版。可人工核对，抽检不等于全章精校。'),book,chapter,scopeInfo,mode,sample,range,
+      hint('同一种子可复现抽检；精校含首末文字段，每次最多 120 段。'),provider,
+      ...(profileError?[hint(profileError)]:[]),manual,natural);
+    dialog.addEventListener('close',()=>{key.value='';consent.checked=false;},{once:true});
+    show(form);
+  }
+  // Stored reports belong to the original model call, not to this selection
+  // or to an individual paragraph. Overlapping later scopes can reuse them.
+  function originalBatchReports(rows){
+    const grouped=new Map(),selected=new Set(rows.map(r=>r.id));
+    for(const r of rows){
+      const x=r.result;
+      if(!x||typeof x.batch!=='string'||typeof x.report!=='string'||grouped.has(x.batch))continue;
+      const ids=Array.isArray(x.report_ids)&&x.report_ids.length&&x.report_ids.every(id=>typeof id==='string')&&
+        new Set(x.report_ids).size===x.report_ids.length&&x.report_ids.includes(r.id)?x.report_ids:null;
+      grouped.set(x.batch,{batch:x.batch,report_ids:ids,current_scope_ids:ids?.filter(id=>selected.has(id))??null,report:x.report});
+    }
+    return [...grouped.values()];
+  }
+  async function proofPreview(args,revision,key=input('审校 API Key','password'),expectedDigest){
+    const p=await call('proof_plan',args);
+    if(p.revision!==revision||(expectedDigest&&p.digest!==expectedDigest)){
+      key.value='';throw Error('章节、模型接收方或计划已变化，请重新选择范围');
+    }
+    if(!Array.isArray(p.batches)||!Array.isArray(p.excluded)||p.book!==args.book||p.edition!==args.edition||
+      p.chapter!==args.chapter||p.mode!==args.mode||(p.recipient?recipientKey(p.recipient):null)!==(args.recipient?recipientKey(args.recipient):null)){
+      key.value='';throw Error('审校计划无法核验');
+    }
+    const rows=p.batches.flat(),profile=p.recipient;
+    const waiting=p.batches.findIndex(b=>b.some(r=>r.status==='unchecked'));
+    const kind=p.mode==='sample'?'抽检 · 种子 '+p.seed:'范围精校';
+    const info=name(p)+' · '+p.edition+' · '+p.chapter;
+    const countStatus=status=>rows.filter(r=>r.status===status).length;
+    const completed=countStatus('done'),failed=countStatus('failed')+countStatus('unknown');
+    const pending=countStatus('unchecked'),running=countStatus('running');
+    if(completed!==p.completed||failed!==p.failed||completed+failed+pending+running!==rows.length){
+      key.value='';throw Error('审校覆盖统计无法核验，请刷新结果');
+    }
+    const total=p.scope_total??p.total;
+    const eligible=p.scope_eligible??Math.max(0,total-p.excluded.length);
+    const outside=Math.max(0,p.total-total),unselected=Math.max(0,eligible-rows.length);
+    const panel=node('section');panel.id='reviewManuscriptPreview';
+    const summary=node('strong',kind+' · 入选 '+rows.length+' / '+total+' 段');
+    const coverage=hint('模型已查 '+completed+' · 待查 '+pending+' · 处理中 '+running+' · 失败或未确认 '+failed);
+    coverage.id='reviewManuscriptCoverage';coverage.setAttribute('aria-live','polite');
+    const list=node('div'),actions=node('div');
+    panel.append(row(button('‹ 调整范围',()=>{key.value='';return manuscript(args)}),button('刷新结果',()=>proofPreview(args,revision,key))),
+      node('h3',info),summary,coverage,
+      hint('计划 '+(p.requested??(p.mode==='sample'?args.count:total))+' 段 · 范围内未抽取 '+unselected+' · 排除 '+p.excluded.length+' · 章内范围外 '+outside),
+      hint('章节版本 '+p.revision.slice(0,12)+' · '+(p.mode==='sample'?'抽检不代表全章通过':'仅检查选中范围')+' · 已查不等于无误。'),
+      actions,list);
+    const exclusions=(label,ids)=>{
+      if(!ids.length)return;
+      const d=node('details');
+      d.append(node('summary',label+' · '+ids.length+' 段'),hint(ids.join('、')));actions.append(d);
+    };
+    if(Array.isArray(p.missing)&&Array.isArray(p.oversize)){
+      exclusions('缺少原译，需人工检查',p.missing);
+      exclusions('单段超长，需人工检查',p.oversize);
+    }else exclusions('缺少原译或超长，需人工检查',p.excluded);
+    if(profile){
+      actions.append(hint('正文接收方：'+recipientName(profile)));
+      if(waiting>=0){
+        const ids=p.batches[waiting].filter(r=>r.status==='unchecked').map(r=>r.id);
+        const consent=input('同意发送选中书稿','checkbox');
+        const send=button('确认发送第 '+(waiting+1)+' 批 · '+ids.length+' 段',async()=>{
+          if(!key.value.trim()||!consent.checked)throw Error('请填写当次模型密钥，并确认本批公开原译发送范围');
+          const llm={base_url:profile.endpoint,model:profile.model,api_key:key.value.trim()};
+          consent.checked=false;consent.disabled=true;send.disabled=true;
+          let result;
+          try{result=await call('proof_run',{...args,ids,batch:waiting,digest:p.digest,confirm:true,llm})}
+          catch{
+            key.value='';consent.disabled=true;send.disabled=true;
+            notice.textContent='本批结果未确认，请刷新核对。不会自动重试。';return;
+          }
+          finally{llm.api_key=''}
+          if(!dialog.open){key.value='';return;}
+          await proofPreview(args,revision,key);
+          if(!result.ok){key.value='';notice.textContent='本批审校未完成（模型调用或响应校验未通过），不是段落风险判定。不会自动重试，请人工核对。'}
+        },true);
+        const updateSend=()=>{send.disabled=consent.disabled||!key.value.trim()||!consent.checked};
+        key.oninput=updateSend;consent.onchange=updateSend;updateSend();
+        actions.append(key,labeled('同意向上述接收方发送第 '+(waiting+1)+' 批共 '+ids.length+' 段公开原译（仅这些段，产生一次模型调用）。',consent),
+          hint('本批段号 · '+ids.join('、')),send);
+      }else key.value='';
+    }else actions.append(hint('仅人工查看，未调用模型。'));
+    if(failed)actions.append(hint('失败或未确认表示审校尚未完成，不代表段落存在风险。'));
+    for(const report of originalBatchReports(rows)){
+      const ids=report.report_ids;
+      const scope=ids?'范围 '+ids.join('、')+(report.current_scope_ids.length<ids.length?'；含本次未选段落':''):'原范围未记录，仅供参考';
+      list.append(node('p','原批次报告（'+scope+'）\n'+report.report,'proof-report'));
+    }
+    for(const [i,batch] of p.batches.entries()){
+      const part=node('section');
+      part.append(node('strong','第 '+(i+1)+' 批'+(i===waiting&&profile?' · 下一批':'')));
+      for(const r of batch){
+        const result=r.result;
+        part.append(hint(r.id+' · '+proofStatus[r.status]),node('p','原文 · '+r.original),node('p','现译 · '+r.text));
+        if(typeof result?.suggestion==='string')part.append(node('p','候选 · '+result.suggestion,'proof-edit'));
+      }
+      list.append(part);
+    }
+    if(!rows.length)list.append(hint('没有入选的可审校段落，请人工核对排除项或调整范围。'));
+    actions.append(button('下载审校报告',async()=>{
+      const latest=await call('proof_plan',args);
+      if(latest.revision!==revision||latest.digest!==p.digest)throw Error('计划已变化，请重新选择范围');
+      const {book,edition,chapter,revision:version,mode,seed,total,scope_total,scope_eligible,eligible,requested,selected,excluded,missing,oversize,completed,failed,batches,recipient}=latest;
+      saveJSON({format:'openbook/manuscript-review-report/1',book:{id:book,edition},chapter,revision:version,
+        mode,seed,total,scope_total,scope_eligible,eligible,requested,selected,excluded,missing,oversize,completed,failed,recipient,
+        original_batch_reports:originalBatchReports(batches.flat()),
+        batches:batches.map(batch=>batch.map(({id,kind,text,status,result})=>({id,kind,previous:text,status,
+          result:result?{batch:result.batch,suggestion:result.suggestion}:undefined})))},
+        'manuscript-review-'+book+'-'+chapter+'.json');
+    }));
+    dialog.addEventListener('close',()=>{key.value='';},{once:true});
+    show(panel);
   }
   async function queue(){
     let result=await call('list',{history,offset,limit:pageSize});
@@ -352,6 +596,7 @@ export function openReview({admin,books,ai}){
         }
         body.append(active);
       }
+      if(books.length)body.append(button('书稿审校',()=>manuscript()));
       body.append(issues());
       if(ai&&items.length)body.append(commandDesk(items));
     }
@@ -440,5 +685,5 @@ export function openReview({admin,books,ai}){
     for(const e of s.events)log.append(hint([time(e.at),e.actor,e.action,e.hash].join(' · ')));
     body.append(log);
   }
-  act(admin?queue:visitor);
+  act(admin?(current?()=>manuscript(current):queue):visitor);
 }

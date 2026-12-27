@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from urllib.parse import urlsplit
 from playwright.sync_api import expect,sync_playwright
-from community_http import (setup,server,trees,KEY,CHAPTER,EDITION,FIRST,BEFORE,
+from community_http import (SECOND,provider_response,setup,server,trees,KEY,CHAPTER,EDITION,FIRST,BEFORE,
                             NEW,DRAFT,NOTE,EXT,EXT2,bundle,submit,task_req,assert_ok,provider,command_provider,KEY_AI)
 
 def isolate_unrelated_sources(page,origin):
@@ -53,7 +53,7 @@ def desk(page,origin,errors):
 def e2e(binary, chromium, width):
     with tempfile.TemporaryDirectory(prefix="openbook-review-browser-") as tmp:
         data=Path(tmp)/"site";setup(data);before=trees(data)
-        with provider([(200,command_provider("close",[1],"结束合成投稿"))]) as (llm,calls):
+        with provider([(200,command_provider("close",[1],"结束合成投稿")),(200,provider_response(reviewed=[FIRST,SECOND]))]) as (llm,calls):
             profile={"id":"ui-command-model","mode":"byok","label":"Synthetic browser command",
                      "endpoint":llm["base_url"]+"/chat/completions","model":llm["model"]}
             with server(data,binary,recipients=[EXT,EXT2,profile]) as c,sync_playwright() as p:
@@ -184,6 +184,69 @@ def e2e(binary, chromium, width):
                 expect(a.locator(".review-open").filter(has_text=other["id"][:8])).to_be_visible()
                 a.get_by_role("button",name="当前投稿").click()
                 expect(a.locator(".review-open").filter(has_text=sub["id"][:8])).to_be_visible()
+                # Manual preview in the same desk must not call a model.
+                a.get_by_role("button",name="书稿审校").click()
+                a.get_by_label("审校接收方").select_option("")
+                a.get_by_label("抽检种子").fill("fixed-synthetic")
+                a.get_by_label("抽检段数").fill("2")
+                a.get_by_role("button",name="预览范围").click()
+                expect(a.locator("#reviewManuscriptPreview")).to_contain_text("入选 2 / 2 段")
+                expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("待查 2")
+                expect(a.locator("#reviewManuscriptPreview")).to_contain_text("Original one")
+                assert len(calls)==1,"manual manuscript preview reached provider"
+                # Real workbench route and normal More menu, then choose the exact
+                # first/last paragraphs through the chapter-review range controls.
+                admin.goto(origin+"/?mode=desk#/read/"+KEY+"/"+CHAPTER)
+                expect(admin.locator("#content .blk[data-id='"+FIRST+"']")).to_be_visible(timeout=10000)
+                expect(admin.locator("#content .blk[data-id='"+SECOND+"']")).to_be_visible(timeout=10000)
+                admin.locator("#more").click()
+                expect(admin.locator("#reviewManuscriptChapter")).to_be_visible(timeout=10000)
+                admin.locator("#reviewManuscriptChapter").click()
+                a=admin.locator("#reviewDesk")
+                expect(a).to_be_visible()
+                expect(a.get_by_label("公开书目")).to_have_value(KEY)
+                expect(a.get_by_label("所查章节")).to_have_value(CHAPTER)
+                a.get_by_label("审校方式").select_option("range")
+                a.get_by_label("首段").select_option(FIRST)
+                a.get_by_label("末段").select_option(SECOND)
+                a.get_by_label("审校接收方").select_option(profile["id"])
+                a.get_by_role("button",name="预览范围").click()
+                expect(a.locator("#reviewManuscriptPreview")).to_contain_text("入选 2 / 2 段")
+                expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("待查 2")
+                assert len(calls)==1,"range preview sent manuscript before consent"
+                a.get_by_label("审校 API Key").fill(KEY_AI)
+                confirm=a.get_by_role("button",name="确认发送第 1 批 · 2 段",exact=True)
+                expect(confirm).to_be_disabled()
+                a.get_by_label("同意发送选中书稿").check()
+                expect(confirm).to_be_enabled()
+                confirm.click()
+                expect(a.locator("#reviewManuscriptPreview")).to_contain_text("候选 · "+DRAFT,timeout=10000)
+                expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("模型已查 2")
+                expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("待查 0")
+                assert len(calls)==2 and trees(data)==before
+                with admin.expect_download() as report_download:
+                    a.get_by_role("button",name="下载审校报告").click()
+                report_bytes=Path(report_download.value.path()).read_bytes()
+                assert DRAFT.encode() in report_bytes and KEY_AI.encode() not in report_bytes
+                report=json.loads(report_bytes)
+                assert len(report["original_batch_reports"])==1
+                assert report["original_batch_reports"][0]["report_ids"]==[FIRST,SECOND]
+                assert report["original_batch_reports"][0]["current_scope_ids"]==[FIRST,SECOND]
+                assert a.evaluate("(el)=>el.scrollWidth<=el.clientWidth+1")
+                a.get_by_role("button",name="‹ 调整范围").click()
+                a.get_by_label("审校方式").select_option("range")
+                a.get_by_label("首段").select_option(SECOND)
+                a.get_by_label("末段").select_option(SECOND)
+                a.get_by_role("button",name="预览范围").click()
+                expect(a.locator("#reviewManuscriptCoverage")).to_contain_text("模型已查 1")
+                expect(a.locator(".proof-report")).to_contain_text("含本次未选段落")
+                with admin.expect_download() as narrowed_download:
+                    a.get_by_role("button",name="下载审校报告").click()
+                narrowed=json.loads(Path(narrowed_download.value.path()).read_bytes())
+                assert narrowed["original_batch_reports"][0]["report_ids"]==[FIRST,SECOND]
+                assert narrowed["original_batch_reports"][0]["current_scope_ids"]==[SECOND]
+                assert [row["id"] for batch in narrowed["batches"] for row in batch]==[SECOND]
+                assert a.get_by_role("button",name="确认发送第").count()==0 and len(calls)==2
                 assert trees(data)==before,"UI and Agent changed official/private data"
                 assert not errors,errors
                 # No horizontal overflow in either role's modal.
@@ -198,6 +261,7 @@ if __name__=="__main__":
     parser.add_argument("--chromium",default="/usr/bin/chromium")
     args=parser.parse_args()
     for width in (390,1440): e2e(args.rust_bin.resolve(strict=True),args.chromium,width)
+
 
 
 

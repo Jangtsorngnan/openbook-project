@@ -23,6 +23,7 @@ use std::{
 };
 mod tasks;
 mod command;
+mod proof;
 type Result<T> = std::result::Result<T, ApiError>;
 const DAY: u64 = 86400;
 const REQUEST_TTL: u64 = 3 * DAY;
@@ -128,25 +129,7 @@ impl Submission {
         self.prior = None;
     }
     fn chapter(&self, s: &AppState) -> Result<Chapter> {
-        if !store::re_site_key().is_match(&self.book) {
-            return Err(stale());
-        }
-        let folder = s.books_dir.join(&self.book);
-        let path = store::canonical_inside(&folder, &s.books_dir).ok_or_else(stale)?;
-        let b = store::load_site_book_stored(&path).map_err(|_| stale())?;
-        if !b.public || b.id != self.book || b.edition != self.edition {
-            return Err(stale());
-        }
-        let meta = store::site_meta_from_stored(&path, &b);
-        let (rows, _, translated) =
-            store::load_chapter_blocks(&path, &meta, &self.chapter, false, &s.image_registry)
-                .map_err(|_| stale())?;
-        let hash = digest(serde_json::to_vec(&(&rows, &translated)).map_err(db_error)?);
-        Ok(Chapter {
-            hash,
-            rows,
-            translated,
-        })
+        Chapter::load(s, &self.book, &self.edition, &self.chapter)
     }
     fn verify(&self, s: &AppState, changes: &[Change]) -> Result<Vec<Value>> {
         let ch = self.chapter(s)?;
@@ -259,6 +242,29 @@ struct Chapter {
     translated: std::collections::BTreeMap<String, String>,
 }
 
+impl Chapter {
+    fn load(s: &AppState, book: &str, edition: &str, chapter: &str) -> Result<Self> {
+        if !store::re_site_key().is_match(book) {
+            return Err(stale());
+        }
+        let folder = s.books_dir.join(book);
+        let path = store::canonical_inside(&folder, &s.books_dir).ok_or_else(stale)?;
+        let b = store::load_site_book_stored(&path).map_err(|_| stale())?;
+        if !b.public || b.id != book || b.edition != edition {
+            return Err(stale());
+        }
+        let meta = store::site_meta_from_stored(&path, &b);
+        let (rows, _, translated) =
+            store::load_chapter_blocks(&path, &meta, chapter, false, &s.image_registry)
+                .map_err(|_| stale())?;
+        let hash = digest(serde_json::to_vec(&(&rows, &translated)).map_err(db_error)?);
+        Ok(Chapter {
+            hash,
+            rows,
+            translated,
+        })
+    }
+}
 struct AdminService<'a> {
     state: &'a AppState,
     db: &'a Connection,
@@ -440,6 +446,9 @@ impl AdminService<'_> {
         ) {
             return self.task_action(action, v);
         }
+        if matches!(action,"proof_index"|"proof_plan"|"proof_begin"|"proof_finish") {
+            return self.proof_action(action,v);
+        }
         if action == "apply" {
             return self.apply(v);
         }
@@ -603,6 +612,7 @@ impl AdminService<'_> {
 
 fn init_schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT,scope_book TEXT NOT NULL DEFAULT '',scope_edition TEXT NOT NULL DEFAULT '',scope_chapter TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS proof_rows(scope TEXT,paragraph TEXT,claim TEXT,started INTEGER,data TEXT NOT NULL,PRIMARY KEY(scope,paragraph));
  CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, hash TEXT, expires INTEGER, data TEXT);
  CREATE TABLE IF NOT EXISTS command_plans(id TEXT PRIMARY KEY,expires INTEGER NOT NULL,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS audit(at INTEGER,id TEXT,actor TEXT,action TEXT,version INTEGER,hash TEXT);
@@ -711,9 +721,10 @@ pub(crate) async fn handle(
         if !enabled(&s) {
             return Err(denied());
         }
-        if matches!(action.as_str(), "begin_model" | "finish_model" | "command_scope" | "command_finalize") {
+        if matches!(action.as_str(), "proof_begin" | "proof_finish" | "begin_model" | "finish_model" | "command_scope" | "command_finalize") {
             return Err(denied());
         }
+        if action=="proof_run"{return proof::run(s,headers,v).await;}
         if action == "run" {
             return tasks::run(s, headers, v).await;
         }

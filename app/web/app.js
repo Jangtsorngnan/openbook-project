@@ -795,10 +795,14 @@ window.onhashchange=()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.
 applyEinkMode();
 window.addEventListener('DOMContentLoaded',()=>route(),{once:true});
 
-$('#reviewButton').onclick=async()=>{
+$('#reviewButton').onclick=()=>openReviewDesk();
+async function openReviewDesk(current){
+  if(!serverState.review_available||publicRead||shelfOffline||current&&!admin)return;
+  const route=location.hash;
   $('#advancedSearch').open=false;
   try{
-    const {openReview}=await import('/web/review.js?v=1');
-    openReview({admin,books:serverState.books.filter(b=>b.public&&!b.local),ai:serverState.ai_available});
+    const {openReview}=await import('/web/review.js?v=2');
+    if(location.hash!==route||!serverState.review_available||current&&!admin)return;
+    openReview({current,admin,books:serverState.books.filter(b=>b.public&&!b.local),ai:serverState.ai_available});
   }catch{ message('审核工作台暂不可用') }
 };

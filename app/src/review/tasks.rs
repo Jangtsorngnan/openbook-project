@@ -346,6 +346,21 @@ impl Submission {
     }
 }
 
+pub(super) fn model_config(v:&Value)->Result<crate::ai::LlmConfig>{
+    let mut config: crate::ai::LlmConfig = serde_json::from_value(v["llm"].clone())
+        .map_err(|_| ApiError::bad_request("检查模型设置"))?;
+    if config.api_key.trim().is_empty() || config.api_key.len() > 4096 || config.api_key.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("模型密钥无效"));
+    }
+    config.base_url = endpoint(&config.base_url)?;
+    if config.base_url.starts_with("http://") && !crate::ai::allow_local_llm_env() { return Err(invalid_recipient()); }
+    config.model = config.model.trim().to_owned();
+    // Ignore caller-supplied tool/search configuration even if it is present.
+    config.native_web_search = None;
+    config.extra_body = None;
+    Ok(config)
+}
+
 // Never hold SQLite or the site's write lock while waiting for a provider.
 // Only the model's report and edits are parsed, never instructions or identifiers.
 pub(super) async fn run(state: Arc<AppState>, headers: HeaderMap, v: Value) -> Result<Value> {
@@ -359,17 +374,7 @@ pub(super) async fn run(state: Arc<AppState>, headers: HeaderMap, v: Value) -> R
         .ai_inflight
         .try_acquire()
         .map_err(|_| ApiError::conflict("模型任务繁忙"))?;
-    let mut config: crate::ai::LlmConfig = serde_json::from_value(v["llm"].clone())
-        .map_err(|_| ApiError::bad_request("检查模型设置"))?;
-    if config.api_key.trim().is_empty() || config.api_key.len() > 4096 || config.api_key.chars().any(char::is_control) {
-        return Err(ApiError::bad_request("模型密钥无效"));
-    }
-    config.base_url = endpoint(&config.base_url)?;
-    if config.base_url.starts_with("http://") && !crate::ai::allow_local_llm_env() { return Err(invalid_recipient()); }
-    config.model = config.model.trim().to_owned();
-    // Ignore caller-supplied tool/search configuration even if it is present.
-    config.native_web_search = None;
-    config.extra_body = None;
+    let config=model_config(&v)?;
     let req = json!({"id":v["id"],"task":v["task"]});
     let start = state.clone();
     let input = json!({"id":v["id"],"task":v["task"],"endpoint":config.base_url,"model":config.model});

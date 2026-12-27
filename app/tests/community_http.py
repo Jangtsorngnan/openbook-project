@@ -627,6 +627,8 @@ def test_command_planner(binary,data):
       (200,command_provider("authorize",[1,2])),
       (200,command_provider("authorize",[1,2])),
       (200,command_provider("query",[1])),
+      (200,command_provider("sample",[1])),
+      (200,command_provider("proofread",[1])),
       (200,command_provider("publish",[1])),
       (200,command_provider("authorize",[1,1])),
       (200,command_provider("authorize",[99])),
@@ -686,6 +688,10 @@ def test_command_planner(binary,data):
             query=c.ok("command_plan",command_request(profile,llm,[pending],"查看所选投稿状态"))
             check(query["action"]=="query" and not query["requires_confirmation"] and not query.get("plan"),
                   "read-only query returned a mutating capability")
+            for action in ("sample","proofread"):
+                proposal=c.ok("command_plan",command_request(profile,llm,[pending],"检查对应公开章节"))
+                assert proposal["action"]==action and not proposal["requires_confirmation"] and not proposal.get("plan")
+                assert c.inspect(pending)["status"]=="pending"
             for why in ("unknown action","duplicate ordinal","outside selection","unexpected schema field","truncated response"):
                 assert_denied(c.admin("command_plan",command_request(profile,llm,[e])),why)
                 check(c.inspect(e)["status"]=="requested",why+" mutated state")
@@ -706,11 +712,220 @@ def test_command_planner(binary,data):
                       "command model received raw submission IDs or receipt")
             check(trees(data)==before,"command planner/approved admin metadata actions modified book files")
 
+def test_manuscript(binary,data):
+    # Use only the 48 prompt-side fields. Neither answer keys nor annotations leave this process.
+    rows=json.loads((Path(__file__).parent/"review-quality/gold.json").read_text(encoding="utf-8"))
+    ids=[r["id"] for r in rows]
+    assert len(ids)==len(set(ids))==48
+    folder=data/"books"/KEY/"数据"
+    write_json(folder/"原文/C001.json",[dict(id=r["id"],text=r["source"],kind="paragraph") for r in rows])
+    tr={r["id"]:r["draft"] for r in rows}
+    write_json(folder/"V1/C001.json",tr)
+    before=trees(data)
+    replies=[(200,provider_response(edits=[],reviewed=ids[n:n+6])) for n in range(0,48,6)]
+    replies[1]=(200,provider_response(edits=[],reviewed=ids[6:10]))
+    replies[2]=(503,{})
+    with provider(replies) as (llm,calls):
+        profile=dict(id="book",mode="byok",label="Mock",endpoint=llm["base_url"]+"/chat/completions",model=llm["model"])
+        scope=dict(book=KEY,chapter=CHAPTER,edition=EDITION,mode="range",first=ids[0],last=ids[-1],recipient=profile)
+        with server(data,binary,recipients=[profile]) as c:
+            assert_denied(c.guest("proof_plan",scope),"guest chapter plan")
+            assert_denied(c.admin("proof_plan",dict(scope,book=OTHER)),"unpublished book")
+            assert_denied(c.admin("proof_plan",dict(scope,edition="JA")),"unpublished edition")
+            assert_denied(c.admin("proof_begin",scope),"internal claim")
+            sample=dict(scope,mode="sample",count=10,seed="blind")
+            p=c.ok("proof_plan",sample)
+            ordered=sorted(ids,key=lambda i:hashlib.sha256(json.dumps(["blind",p["revision"],i],separators=(",",":")).encode()).digest())[:10]
+            assert [r["id"] for b in p["batches"] for r in b]==sorted(ordered)
+            p=c.ok("proof_plan",scope)
+            assert [len(b) for b in p["batches"]]==[6]*8 and not calls
+            args=dict(scope,digest=p["digest"],llm=llm,confirm=True,batch=0,ids=ids[:6])
+            for tampered in [dict(confirm=False),dict(ids=ids[:4]),dict(llm=dict(llm,model="wrong")),dict(first=ids[1])]:
+                assert_denied(c.admin("proof_run",dict(args,**tampered)),"tampered proof request")
+            assert not calls
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results=list(pool.map(lambda _:c.admin("proof_run",args)[0],range(2)))
+            assert sorted(results)==[200,409] and len(calls)==1
+            for i in range(1,8):
+                result=c.ok("proof_run",dict(args,batch=i,ids=ids[6*i:6*i+6]))
+                assert result["ok"]==(i not in (1,2))
+            result=c.ok("proof_plan",scope)
+            assert (result["completed"],result["failed"])==(36,12)
+            assert len(calls)==8 and trees(data)==before
+            for i,(_,wire) in enumerate(calls):
+                context=json.loads(wire["messages"][-1]["content"])["context"]
+                assert [x["id"] for x in context["changes"]]==ids[i*6:i*6+6]
+                assert not wire.get("tools") and PRIVATE not in str(wire) and "annotation" not in str(wire)
+        with server(data,binary,recipients=[profile]) as c:
+            assert c.ok("proof_plan",sample)["completed"]+c.ok("proof_plan",sample)["failed"]==10
+            assert_denied(c.admin("proof_run",args),"restart replay")
+            write_json(folder/"V1/C001.json",dict(tr,**{ids[0]:"新译"}))
+            assert_denied(c.admin("proof_run",args),"old revision")
+            assert len(calls)==8
+            assert c.ok("list",{})["items"]==[]
+        assert KEY_AI.encode() not in (data/"review.sqlite3").read_bytes()
+
+def test_manuscript_edges(binary,data):
+    # Small human-readable two-chapter book; only first chapter is in scope.
+    # Includes a clean row, missing translation, large paragraph, note marker,
+    # and a distinct edition/private/chapter sentinel. Nothing external.
+    folder=data/"books"/KEY/"数据"
+    p1,p2,note,missing,long,last=["C001-"+s for s in ("P001","P002","N001","P003","P004","P005")]
+    rows=[
+        {"id":p1,"kind":"paragraph","text":"The keeper did not open the door."},
+        {"id":p2,"kind":"paragraph","text":"Three lamps remained lit."},
+        {"id":note,"kind":"note","text":"An ash-wood door."},
+        {"id":missing,"kind":"paragraph","text":"This target is not yet translated."},
+        {"id":long,"kind":"paragraph","text":"Long source "+("x"*7000)},
+        {"id":last,"kind":"paragraph","text":"Read the note.[^"+note+"]"},
+    ]
+    targets={p1:"守门人开了门。",p2:"三盏灯仍亮着。",note:"白蜡木制的门。",long:"很长",last:"请阅读注释。[^"+note+"]"}
+    write_json(folder/"原文/C001.json",rows)
+    write_json(folder/"V1/C001.json",targets)
+    write_json(folder/"V2/C001.json",{r["id"]:"OTHER_EDITION_SENTINEL" for r in rows})
+    write_json(folder/"原文/C002.json",[{"id":"C002-P001","kind":"paragraph","text":"OUTSIDE_CHAPTER_SENTINEL"}])
+    write_json(folder/"V1/C002.json",{"C002-P001":"OUTSIDE_CHAPTER_SENTINEL"})
+    before=trees(data)
+    corrected="守门人没有开门。"
+    good=provider_response(edits=[{"id":p1,"text":corrected}],reviewed=[p1,p2])
+    invalid_note=provider_response(edits=[{"id":last,"text":"请阅读注释。"}],reviewed=[note,last])
+    with provider([(200,good),(200,invalid_note)]) as (llm,calls):
+        profile=dict(id="edge-model",mode="byok",label="Synthetic edges",endpoint=llm["base_url"]+"/chat/completions",model=llm["model"])
+        alternate=dict(profile,id="edge-model-alt",label="Synthetic alternate",model="other-synthetic")
+        base=dict(book=KEY,edition=EDITION,chapter=CHAPTER,mode="range",first=p1,last=last)
+        with server(data,binary,recipients=[profile,alternate]) as c:
+            # Human preview does not need model registration or call the provider.
+            manual=c.ok("proof_plan",dict(base,recipient=None))
+            selected=[r["id"] for b in manual["batches"] for r in b]
+            check(selected==[p1,p2,note,last],"manual preview wrong order/scope")
+            check(set(manual["excluded"])=={missing,long} and manual["missing"]==[missing] and manual["oversize"]==[long],"missing/overlong omissions invisible")
+            check((manual["total"],manual["eligible"],manual["scope_total"],manual["scope_eligible"],manual["requested"],manual["selected"])==(6,4,6,4,6,4),"range denominator inconsistent")
+            index=c.ok("proof_index",base)
+            check(set(index["text_ids"])=={p1,p2,note,missing,long,last} and index["eligible_ids"]==selected,"index hides or miscounts exclusions")
+            check(manual["completed"]==manual["failed"]==0 and not calls,"manual preview sends or claims")
+            check(trees(data)==before,"preview writes book")
+            assert_denied(c.admin("proof_run",dict(base,recipient=None,digest=manual["digest"],confirm=True,batch=0,ids=selected,llm=llm)),"manual plan must not call model")
+            assert_denied(c.admin("proof_finish",dict(base,recipient=profile)),"private finish endpoint exposed")
+            assert_denied(c.guest("proof_index",base),"guest manuscript index")
+            assert_denied(c.admin("proof_plan",dict(base,edition="V2",recipient=profile)),"unpublished alternate edition")
+            assert_denied(c.admin("proof_plan",dict(base,first="C002-P001",recipient=profile)),"cross-chapter range")
+            assert_denied(c.admin("proof_plan",dict(base,recipient=dict(profile,model="other"))),"tampered profile")
+            sample=dict(base,mode="sample",count=4,seed="fixed-synthetic",recipient=profile)
+            s1=c.ok("proof_plan",sample);s2=c.ok("proof_plan",sample)
+            check((s1["scope_total"],s1["scope_eligible"],s1["requested"],s1["selected"])==(6,4,4,4),"sample denominator inconsistent")
+            check(s1["digest"]==s2["digest"] and s1["batches"]==s2["batches"],"sampling not reproducible")
+            check(set(x["id"] for b in s1["batches"] for x in b)=={p1,p2,note,last},
+                  "sample underfills despite four processable rows; filter excluded rows before sampling")
+            check(not calls,"planning called provider")
+            first=dict(base,last=p2,recipient=profile)
+            plan=c.ok("proof_plan",first)
+            args=dict(first,digest=plan["digest"],confirm=True,batch=0,ids=[p1,p2],llm=llm)
+            assert_denied(c.admin("proof_run",dict(args,confirm=False)),"unconfirmed model run")
+            assert_denied(c.admin("proof_run",dict(args,ids=[p1,"C002-P001"])),"outside-scope IDs")
+            check(not calls,"unconfirmed or tampered run reached provider")
+            result=c.ok("proof_run",args)
+            check(result["ok"] and len(calls)==1,"valid first batch failed")
+            all_scope=dict(base,recipient=profile)
+            p=c.ok("proof_plan",all_scope)
+            byid={x["id"]:x for b in p["batches"] for x in b}
+            check(byid[p1]["result"]["suggestion"]==corrected and byid[p2]["result"]["suggestion"] is None,"diff and clean row miscount")
+            check(p["completed"]==2 and p["failed"]==0 and p["selected"]==4,"coverage before overlap")
+            check([byid[s]["status"] for s in (p1,p2,note,last)]==["done","done","unchecked","unchecked"],"unchecked counted as reviewed")
+            assert_denied(c.admin("proof_run",args),"repeat completed scope")
+            args2=dict(all_scope,digest=p["digest"],confirm=True,batch=0,ids=[p1,p2,note,last],llm=llm)
+            assert_denied(c.admin("proof_run",args2),"overlap with already claimed rows")
+            check(len(calls)==1,"duplicate or overlapping request reached provider")
+            out=c.ok("proof_run",dict(args2,ids=[note,last]))
+            check(out["ok"] is False and len(calls)==2,"bad footnote suggestion should fail exact batch")
+            p=c.ok("proof_plan",all_scope)
+            byid={x["id"]:x for b in p["batches"] for x in b}
+            check(p["completed"]==2 and p["failed"]==2,"failure counted as reviewed")
+            check(byid[note]["status"]==byid[last]["status"]=="failed" and not byid[last].get("result"),"invalid edit escaped")
+            for (_,wire),expected in zip(calls,([p1,p2],[note,last])):
+                context=json.loads(wire["messages"][-1]["content"])["context"]
+                check([x["id"] for x in context["changes"]]==list(expected),"provider saw extra IDs")
+                check([x["id"] for x in context["originals"]]==list(expected),"provider saw extra source")
+                raw=json.dumps(wire,ensure_ascii=False)
+                check(not any(s in raw for s in ("OTHER_EDITION_SENTINEL","OUTSIDE_CHAPTER_SENTINEL",PRIVATE,KEY_AI,"Long source","This target is not yet translated.")),"provider context leak")
+                check(not wire.get("tools"),"provider granted tools")
+            assert_denied(c.admin("proof_run",dict(args2,ids=[note,last])),"failed claims cannot silently spend twice")
+            check(len(calls)==2 and trees(data)==before,"review mutated live/manuscript")
+            # Changing the approved recipient/model must not misattribute the old result.
+            alt_scope=dict(base,recipient=alternate)
+            alt=c.ok("proof_plan",alt_scope)
+            check(alt["completed"]==alt["failed"]==0 and alt["digest"]!=p["digest"],"second model inherits first model coverage")
+            assert_denied(c.admin("proof_run",dict(alt_scope,digest=alt["digest"],confirm=True,batch=0,ids=[p1,p2,note,last],llm=llm)),"wrong model for approved alternate")
+            check(len(calls)==2,"recipient mismatch reached provider")
+        with server(data,binary,recipients=[profile]) as c:
+            p=c.ok("proof_plan",dict(base,recipient=profile))
+            check(p["completed"]==2 and p["failed"]==2,"partial coverage not durable")
+            assert_denied(c.admin("proof_run",dict(args2,ids=[note,last])),"restart duplicate")
+            # Simulate a persisted claim whose process disappeared before completion.
+            # This is an explicit state fixture, not a claimed real power-loss test.
+            with sqlite3.connect(data/"review.sqlite3") as db:
+                check(db.execute("UPDATE proof_rows SET data=\'\',started=? WHERE paragraph=?",(int(time.time())-180,note)).rowcount==1,"unknown-state fixture missing row")
+            stranded=c.ok("proof_plan",dict(base,recipient=profile))
+            states={r["id"]:r["status"] for b in stranded["batches"] for r in b}
+            check(states[note]=="unknown" and stranded["completed"]==2 and stranded["failed"]==2,"stranded attempt counted checked")
+            assert_denied(c.admin("proof_run",dict(args2,ids=[note])),"unknown claim cannot silently spend twice")
+            write_json(folder/"V1/C001.json",dict(targets,**{p1:corrected}))
+            assert_denied(c.admin("proof_run",args),"stale content revision")
+            check(len(calls)==2,"restart or stale proof sent again")
+            check(c.ok("list")["items"]==[],"manuscript review created a fake submission")
+        check(KEY_AI.encode() not in (data/"review.sqlite3").read_bytes(),"key stored in review DB")
+
+
+def test_manuscript_command(binary,data):
+    before=trees(data)
+    def response(value):
+        return {"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json.dumps(value)}}]}
+    plans=[
+        {"action":"sample","count":2},
+        {"action":"range","first":1,"last":2},
+        {"action":"query"},
+        {"action":"range","first":1,"last":99},
+        {"action":"sample","count":1,"book":"private-review-hidden"},
+        {"action":"publish"},
+    ]
+    with provider([(200,response(v)) for v in plans]+[(200,provider_response(reviewed=[FIRST,SECOND],edits=[]))]) as (llm,calls):
+        profile=dict(id="proof-command",mode="byok",label="Synthetic planning model",endpoint=llm["base_url"]+"/chat/completions",model=llm["model"])
+        with server(data,binary,recipients=[profile]) as c:
+            scope=dict(book=KEY,edition=EDITION,chapter=CHAPTER)
+            request=dict(instruction="抽检两段",consent=True,recipient=profile,llm=llm,proof_scope=scope)
+            assert_denied(c.guest("command_plan",request),"guest proof command")
+            assert_denied(c.admin("command_plan",dict(request,consent=False)),"unconfirmed metadata")
+            assert_denied(c.admin("command_plan",dict(request,proof_scope=dict(scope,book=OTHER))),"private proof command")
+            assert_denied(c.admin("command_plan",dict(request,proof_scope=dict(scope,edition="V2"))),"alternate proof command")
+            assert_denied(c.admin("command_plan",dict(request,items=[{"id":"unrelated","version":1}])),"mixed proof/submission scope")
+            check(not calls,"unauthorized planning contacted provider")
+            sample=c.ok("command_plan",request)
+            check(sample["action"]=="proof_sample" and sample["requires_confirmation"] is True and not sample.get("plan"),"sample planner returned mutating capability")
+            check(sample["proof"]["book"]==KEY and sample["proof"]["chapter"]==CHAPTER and sample["proof"]["edition"]==EDITION,"planner broadened scope")
+            check({x["id"] for b in sample["preview"]["batches"] for x in b}=={FIRST,SECOND},"sample IDs not resolved on server")
+            p=c.ok("command_plan",dict(request,instruction="精校前两段"))
+            check(p["action"]=="proof_range" and p["requires_confirmation"] is True,"range planner wrong")
+            check(p["proof"]["first"]==FIRST and p["proof"]["last"]==SECOND,"ordinal range not bound")
+            q=c.ok("command_plan",dict(request,instruction="查询范围"))
+            check(q["action"]=="proof_query" and not q["requires_confirmation"] and q["eligible"]==2,"query unexpectedly executes or miscounts")
+            for why in ("outside range","unexpected model field","invalid action"):
+                assert_denied(c.admin("command_plan",request),why)
+            check(len(calls)==6 and trees(data)==before,"planning touched manuscript")
+            for _,wire in calls:
+                raw=json.dumps(wire,ensure_ascii=False)
+                check(all(x not in raw for x in ("Original one","Original note",BEFORE[FIRST],BEFORE[SECOND],FIRST,SECOND,PRIVATE,KEY_AI)) and not wire.get("tools"),"metadata planning leaked manuscript IDs/text")
+            args=dict(p["proof"],digest=p["preview"]["digest"],confirm=True,batch=0,ids=[FIRST,SECOND],llm=llm)
+            assert_denied(c.admin("proof_run",dict(args,confirm=False)),"proof confirmation required")
+            check(len(calls)==6,"preview sent raw manuscript without approval")
+            out=c.ok("proof_run",args)
+            check(out["ok"] and len(calls)==7,"approved proof did not run")
+            check(trees(data)==before and c.ok("list")["items"]==[],"review wrote manuscript or fake submission")
+
+
 def main():
     p=ArgumentParser(description=__doc__);p.add_argument("--rust-bin",type=Path,required=True)
     args=p.parse_args();binary=args.rust_bin.resolve(strict=True)
     failed=[]
-    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_byok_coverage,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination,test_command_planner]
+    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_byok_coverage,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination,test_command_planner,test_manuscript,test_manuscript_edges,test_manuscript_command]
     for case in tests:
         with tempfile.TemporaryDirectory(prefix="openbook-review-http-") as tmp:
             data=Path(tmp)/"site";setup(data)
@@ -723,6 +938,7 @@ def main():
     if failed:raise SystemExit(1)
 
 if __name__=="__main__":main()
+
 
 
 

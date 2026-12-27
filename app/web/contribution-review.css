@@ -18,3 +18,11 @@
 #reviewDesk label,#reviewDesk select,#reviewDesk textarea,#reviewDesk details,#reviewDesk .ok{display:block;margin:12px 0}
 #reviewDesk input[type=checkbox]{accent-color:var(--green);margin-right:8px}
 #reviewDesk [role=status]:not(:empty){position:sticky;top:61px;background:var(--paper);padding:8px 0;color:var(--green)}
+#reviewDesk .review-row select{flex:1 1 110px;min-width:0}
+#reviewDesk .proof-report,#reviewDesk .proof-edit{padding:8px 12px;background:color-mix(in srgb,var(--green) 8%,transparent);border-left:3px solid var(--green)}
+#reviewDesk .proof-edit{font-weight:600}
+#reviewDesk .proof-parameter{flex:1;min-width:0;margin:0;color:var(--muted);font-size:13px}
+#reviewDesk .proof-parameter input,#reviewDesk .proof-parameter select{display:block;margin:5px 0}
+
+#reviewDesk [hidden]{display:none!important}
+#reviewDesk .proof-parameter{padding-top:6px;flex-basis:120px}
