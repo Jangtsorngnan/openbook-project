@@ -146,14 +146,16 @@
   #panel:has(.ws-figure.focus) .reference-copy{visibility:hidden}
   .fig-missing{ font-family:var(--ui); font-size:11.5px; color:var(--muted); border:1px dashed var(--line-strong); border-radius:8px; padding:16px; }
 
-  ::highlight(sent-exact){
+  ::highlight(sent-exact),::highlight(pure-exact){
     background-color:rgba(53,102,81,.085);
     text-decoration:underline solid rgba(38,100,74,.75) 1px;
   }
-  ::highlight(sent-approx){
+  ::highlight(sent-approx),::highlight(pure-approx){
     background-color:rgba(169,120,54,.06);
     text-decoration:underline wavy rgba(147,98,45,.65) 1px;
   }
+  .read-cell[data-pure-locate="approx"]{background-color:rgba(169,120,54,.06);border-bottom:1px dashed rgba(147,98,45,.65)}
+  .read-cell[data-pure-locate="exact"]{background-color:rgba(53,102,81,.085)}
   .fnref{ font-family:var(--ui); font-size:.62em; vertical-align:super; line-height:0; color:var(--accent); background:var(--accent-soft); border-radius:3px; padding:1px 3px; margin:0 2px; letter-spacing:0; -webkit-user-select:none; user-select:none; cursor:pointer; }
   .blk-note{ font-family:var(--serif); font-size:calc(var(--fs) * 0.82); line-height:1.7; color:#8d8574; background:#faf7ef; border-left:2px solid #e5dcc9; border-radius:4px; padding:5px 10px; margin:-2px 0 .9em 1.2em; text-indent:0; text-align:left; white-space:pre-wrap; word-break:break-word; outline:none; }
   .blk-note:focus{ background:#fffaf0; box-shadow:0 0 0 1px var(--accent-line); }
@@ -722,7 +724,17 @@ body.extra-ref-left:not(.drawer) #toc{display:none}
   #auxSplit{position:relative;order:0;height:12px;flex:0 0 12px;z-index:5;border-bottom:1px solid var(--line)}
   #referencePane{order:1}
   #aiDrawer{order:2}
-  #refSetting{display:none!important}
+  body:not([data-view=desk]) #refSetting{display:none!important}
+  /* Full reference paragraphs on phones. Focus changes must not resize them. */
+  body[data-view=desk] #ws-list{overscroll-behavior:contain;overflow-anchor:none}
+  body[data-view=desk] #panel .ws-row{border:0;border-radius:7px;padding:14px 15px;margin:5px 1px;opacity:1;box-shadow:none}
+  body[data-view=desk] #panel .ws-row .ws-src{white-space:pre-wrap;overflow:visible;text-overflow:clip;font:var(--ws-fs)/1.7 Georgia,var(--serif);margin-bottom:7px}
+  body[data-view=desk] #panel .ws-row .ws-cur{white-space:pre-wrap;overflow:visible;text-overflow:clip;font-size:var(--ws-fs);padding:3px 6px;margin:0 -6px}
+  body[data-view=desk] #panel .ws-row .ws-top{min-height:14px}
+  body[data-view=desk] #panel .ws-row .ws-id{display:inline}
+  body[data-view=desk] #panel .ws-row .ws-vers{display:none}
+  body[data-view=desk] #panel .ws-row .ws-notes{display:block}
+  body[data-view=desk] [data-mobile-sentence-approx]{outline:1px dashed var(--accent);outline-offset:2px}
   html.eink-mode.eink-paginated body.aux-open:not([data-view=desk]) #shell{height:calc(var(--shell-viewport-height) - var(--top-h) - 44px)}
 }
 /* Anchor shelf tools to the search bar, outside the grid layout. */
