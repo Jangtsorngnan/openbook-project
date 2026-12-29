@@ -28,7 +28,7 @@ def check(page, base):
     if not page.is_visible("#sourcesDialog"):
         open_sources()
     page.click("#importWork summary")
-    def check_zip(needle, raw=False):
+    def check_zip(needle, raw=False, heading=False):
         expect(page.locator("#workPreview")).to_contain_text(needle)
         with page.expect_download() as download:
             page.click("#zipWork")
@@ -36,17 +36,26 @@ def check(page, base):
             assert z.testzip() is None
             assert json.loads(z.read("数据/项目.json"))["processing_status"] == ("raw" if raw else "parsed")
             rows=json.loads(z.read("数据/原文/C001.json"))
-            assert needle in rows[0]["text"] and rows[0]["id"]=="C001-B0001"
+            assert rows[0]["id"]=="C001-B0001"
+            if heading:
+                assert rows[0]["kind"]=="heading" and rows[0]["level"]==1
+            assert needle in rows[1 if heading else 0]["text"]
     for name,text,needle in SAMPLES:
         page.set_input_files("#workFile",{"name":name,"mimeType":"application/octet-stream",
             "buffer":text.encode("shift_jis" if name.endswith(".html") else "utf8")})
         check_zip(needle,name=="memo.txt")
-    for lang,content,needle in [("zh","<p>山水</p>","山水"),("ja","<dl><dd>月<ruby>夜<rt>よ</rt></ruby></dd></dl>","月夜")]:
+    def wiki(lang,content):
         page.route("https://"+lang+".wikisource.org/**",lambda r:r.fulfill(
             headers={"Access-Control-Allow-Origin":"*"},json={"parse":{"title":"Test","revid":42,"text":content}}))
         page.fill("#workForm input","https://"+lang+".wikisource.org/wiki/Test")
         page.click("#workForm button")
-        check_zip(needle)
+    wiki("zh",'<p><a href="/wiki/Test/1">一</a></p><p><a href="/wiki/Test/2">二</a></p>')
+    expect(page.locator("#workStatus")).to_contain_text("目录页")
+    expect(page.locator("#workPreview")).to_be_hidden()
+    wiki("zh",'<p>Test</p><p>山<a href="/wiki/水">水</a></p>')
+    check_zip("山水",heading=True)
+    wiki("ja","<dl><dd>月<ruby>夜<rt>よ</rt></ruby></dd></dl>")
+    check_zip("月夜")
     page.click("#saveWork")
     page.click("#grid .book-link")
     expect(page.locator("#lang")).to_be_hidden()

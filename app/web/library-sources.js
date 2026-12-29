@@ -319,7 +319,7 @@
     const timer=setTimeout(()=>controller.abort(),16000);
     $('#workForm button').disabled=true;workStatus.textContent='正在读取…';
     try{
-      const {readWork}=await import('./text-sources.js?v=3');
+      const {readWork}=await import('./text-sources.js?v=4');
       const result=await readWork(input,controller.signal);
       if(request!==controller)return;
       work=result;

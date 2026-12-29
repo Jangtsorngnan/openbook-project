@@ -29,16 +29,26 @@ async function wikisource(url,signal){
   const author=doc.querySelector('#headerContainer a[title^="Author:"],#headerContainer a[title^="作者:"],#header_author_text,#navigationHeader a[title^="作者:"],#navigationHeader a[title^="Author:"]')?.textContent.trim()||'';
   const notice=doc.querySelector('.licensetpl_short,.licenseContainer,.licensetpl')?.textContent.trim().replace(/\s+/g,' ').slice(0,500)||'';
   doc.querySelectorAll('script,style,noscript,iframe,form,nav,footer,header,table,.noprint,.mw-editsection,.mw-hidden-catlinks,.licenseContainer,.licensetpl,.license,.ws-noexport,.ws-header,.ws-footer,.reference,.references,.pagenum,.navbox,#headerContainer,#navigationHeader,#navigationFooter,#headertemplate,#footertemplate,#toc,.toc,.catlinks,[hidden]').forEach(n=>n.remove());
-  const blocks=[];
+  const blocks=[],links=new Set();
+  let hasProse=false;
   for(const node of doc.querySelectorAll('h2,h3,h4,h5,h6,p,dd,blockquote,pre,.poem')){
     if(node.matches('blockquote,.poem,dd')&&node.querySelector('p,pre,dd'))continue;
     const text=node.textContent.trim().replace(/[ \t]*\n[ \t]*/g,'\n');
     if(!text)continue;
-    const heading=/^H\d$/.test(node.tagName)||(!blocks.length&&text===parse.title);
+    const section=/^H\d$/.test(node.tagName);
+    const heading=section||(!blocks.length&&text===parse.title);
+    if(!heading&&!hasProse){
+      // A contents page may consist entirely of chapter links in <p> or <dd>.
+      // Keep ordinary prose, even if a few words in it are linked.
+      const refs=[...node.querySelectorAll('a[href]')];
+      if(!refs.length||refs.map(a=>a.textContent).join('').replace(/\s/g,'')!==text.replace(/\s/g,''))hasProse=true;
+      else for(const a of refs)links.add(a.getAttribute('href'));
+    }
     blocks.push({text,
       kind:heading?'heading':node.closest('blockquote,.poem')?'quote':'paragraph',
-      ...(heading?{level:Number(node.tagName[1])-1}:{})});
+      ...(section?{level:Number(node.tagName[1])-1}:{})});
   }
+  if(!hasProse&&links.size>1)throw Error('这是目录页，请打开具体篇章再导入');
   if(!blocks.some(b=>b.kind!=='heading'))throw Error('没有识别到正文，请打开具体篇章再导入');
   const source_url=origin+'/wiki/'+encodeURIComponent(parse.title.replaceAll(' ','_')).replaceAll('%2F','/');
   return {blocks,project:{title:parse.title,author,source_language:lang,source_url,public_source:'维基文库',
