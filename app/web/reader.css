@@ -146,13 +146,19 @@
   #panel:has(.ws-figure.focus) .reference-copy{visibility:hidden}
   .fig-missing{ font-family:var(--ui); font-size:11.5px; color:var(--muted); border:1px dashed var(--line-strong); border-radius:8px; padding:16px; }
 
+  ::highlight(sent-selected){background-color:var(--sel)}
   ::highlight(sent-exact),::highlight(pure-exact){
     background-color:rgba(53,102,81,.085);
     text-decoration:underline solid rgba(38,100,74,.75) 1px;
   }
   ::highlight(sent-approx),::highlight(pure-approx){
-    background-color:rgba(169,120,54,.06);
     text-decoration:underline wavy rgba(147,98,45,.65) 1px;
+  }
+  ::highlight(sent-hint),::highlight(pure-hint){
+    background-color:rgba(107,124,132,.23);
+  }
+  html.dark-theme ::highlight(sent-hint),html.dark-theme ::highlight(pure-hint){
+    background-color:rgba(200,216,226,.22);
   }
   .read-cell[data-pure-locate="approx"]{background-color:rgba(169,120,54,.06);border-bottom:1px dashed rgba(147,98,45,.65)}
   .read-cell[data-pure-locate="exact"]{background-color:rgba(53,102,81,.085)}
@@ -536,6 +542,14 @@ body[data-view=parallel] #blk-quick,body[data-view=pure] #blk-quick,body[data-vi
   body[data-view=pure] #page,body[data-view=parallel] #page{padding:19px 6% 50px}
   #chapterHead{margin-bottom:18px}
 }
+@media(max-width:900px){
+  #reader :is(.read-cell,.blk,.ws-src,.ws-cur){touch-action:manipulation}
+  body[data-pair=stack] .pair{display:block}
+  body[data-pair=stack] #columns{display:none}
+  body[data-view=parallel][data-pair=stack] #content{background:none}
+  body[data-pair=columns] .pair{gap:18px;align-items:start}
+  body[data-pair=columns] .pair .read-cell{min-width:0;hyphens:auto}
+}
 @media(max-width:780px){
   :root{--top-h:56px}
   #topbar{padding:0}
@@ -548,7 +562,7 @@ body[data-view=parallel] #blk-quick,body[data-view=pure] #blk-quick,body[data-vi
   body[data-view=desk] #btn-save{display:none}
   #tb-center #branch-chip{padding:4px;font-size:12px}
   #columns{display:none}
-  .pair{display:block;border-bottom:1px solid var(--line);padding-bottom:.95em;margin-bottom:.95em}
+  .pair{border-bottom:1px solid var(--line);padding-bottom:.95em;margin-bottom:.95em}
   .pair .side-source{font-size:.94em;color:var(--blue);margin-bottom:7px}
   .pair h2.side-source{font-size:1.05em}
   body[data-view=parallel] #content{background:none}

@@ -33,21 +33,33 @@ async function call(action,data={},token){
   return result;
 }
 
-export function openReview({admin,books,ai,current}){
-  if(document.querySelector('#reviewDesk[open]'))return;
-  const dialog=node('dialog');dialog.id='reviewDesk';
-  const title=node('strong',admin?'审核投稿':'参与校订');
-  dialog.setAttribute('aria-label',title.textContent);
-  const close=node('button','关闭'),body=node('div'),notice=node('div');
+export function openReview({books,serverApi,ai,current,page,view,contribution}){
+  const admin=!!page;
+  const dialog=page||node('dialog');
+  const body=node('div'),notice=node('div');
   notice.setAttribute('role','status');
-  const head=row(title,close);head.classList.add('review-head');
-  dialog.append(head,notice,body);document.body.append(dialog);
-  close.onclick=()=>dialog.close();
-  dialog.onclose=()=>dialog.remove();
-  dialog.showModal();
+  if(page){
+    window.addEventListener('pagehide',()=>page.dispatchEvent(new Event('close')),{once:true});
+  }else{
+    if(document.querySelector('#reviewDesk[open]'))return;
+    dialog.id='reviewDesk';
+    dialog.setAttribute('aria-label','参与');
+    const close=node('button','关闭'),head=row(node('strong','参与'),close);
+    head.classList.add('review-head');
+    dialog.append(head);
+    document.body.append(dialog);
+    close.onclick=()=>dialog.close();
+    dialog.onclose=()=>dialog.remove();
+    dialog.showModal();
+  }
+  const tabs=node('nav',null,'participate');
+  if(!admin)dialog.append(tabs);
+  dialog.append(notice,body);
+  let live=true;
+  dialog.addEventListener('close',()=>{live=false},{once:true});
   let busy=false;
   async function act(fn){
-    if(busy||!dialog.open)return;
+    if(busy||!live)return;
     busy=true;body.inert=true;notice.textContent='处理中…';
     try{await fn();if(notice.textContent==='处理中…')notice.textContent=''}
     catch(e){notice.textContent=e.message}
@@ -56,11 +68,11 @@ export function openReview({admin,books,ai,current}){
   function button(label,fn,primary=false){
     const b=node('button',label,primary?'ok':'');b.onclick=()=>act(fn);return b;
   }
-  function show(...nodes){body.replaceChildren(...nodes);dialog.scrollTop=0}
+  function show(...nodes){body.replaceChildren(...nodes);if(page)window.scrollTo(0,0);else dialog.scrollTop=0}
   const hint=text=>node('p',text,'review-hint');
   const name=s=>books.find(b=>b.id===s.book)?.title||s.book;
   const eligible=s=>s.status==='pending'&&s.recipient&&!s.has_draft&&(s.recipient.mode!=='byok'||ai);
-  let history=false,offset=0;
+  let history=view==='history',offset=0;
   const pageSize=50;
   function issues(){
     const a=node('a','求书 · 认领 · 推荐书库');
@@ -68,11 +80,224 @@ export function openReview({admin,books,ai,current}){
     a.target='_blank';a.rel='noopener noreferrer';a.className='review-hint';
     return a;
   }
-  async function visitor(){
+  const statusNames={open:'待认领',claimed:'已认领',submitted:'待审核',closed:'已结束'};
+  function receiptView(value,title){
+    const key=input('私密回执');key.readOnly=true;key.value=value;
+    show(node('h3',title),hint('保存回执后，可凭它查进度或交稿。'),key,
+      row(button('复制回执',async()=>{key.select();await navigator.clipboard.writeText(key.value);notice.textContent='已复制'}),
+      button('查看进度',()=>progress(value))));
+  }
+  async function requests(){
+    const {items}=await call('requests');
+    show();
+    if(admin)body.append(row(node('h1','求书与认领'),button('刷新',requests)));
+    else{
+      const title=input('书名'),scope=input('目标语言、版本或章节');
+      title.maxLength=80;scope.maxLength=60;
+      body.append(hint('书名和需求将公开，请勿填写个人信息。'),title,scope,button('发布求书',async()=>{
+        const result=await call('request_new',{title:title.value,scope:scope.value});
+        if(result.duplicate){
+          await requests();notice.textContent='已有相同请求 · '+statusNames[result.item.status];return;
+        }
+        receiptView(result.receipt,'已发布求书');
+      },true));
+    }
+    if(!items.length)body.append(hint('暂无求书'));
+    for(const item of items){
+      const {id,version}=item;
+      const info=node('div');info.append(node('strong',item.title),hint(item.scope));
+      const line=row(info,hint(statusNames[item.status]));
+      if(item.status==='open'&&!admin)line.append(button('认领',async()=>{
+        if(!confirm('认领《'+item.title+'》 · '+item.scope+'？'))return;
+        const result=await call('request_claim',{id,version});
+        receiptView(result.receipt,'已认领 · '+item.title);
+      }));
+      if(admin){
+        if(item.proposal)info.append(node('p',item.proposal));
+        if(item.status==='claimed')line.append(button('释放认领',async()=>{
+          if(confirm('恢复为待认领？')){await call('request_release',{id,version});await requests()}
+        }));
+        line.append(button('结束',async()=>{
+          if(confirm('结束这条求书？此操作不会发布书稿。')){await call('request_close',{id,version});await requests()}
+        }));
+      }
+      body.append(line);
+    }
+    if(!admin)body.append(issues());
+  }
+  async function requestProgress(token){
+    const {item,owner}=await call('request_status',{},token);
+    const {id,version}=item;
+    show(row(node('strong',item.title),hint(statusNames[item.status])),node('p',item.scope),button('刷新',()=>requestProgress(token)));
+    if(!owner&&item.status==='claimed'){
+      const link=input('公开仓库或合并请求链接','url');
+      body.append(link,row(button('放弃认领',async()=>{
+        if(confirm('放弃后原回执将失效。')){await call('request_release',{id,version},token);await requests()}
+      }),button('提交审核',async()=>{
+        await call('request_submit',{id,version,proposal:link.value},token);await requestProgress(token);
+      },true)));
+    }
+  }
+  function track(){
     const receipt=input('粘贴私密回执','password');
-    const check=button('查进度',()=>progress(receipt.value.trim()));
-    show(node('h3','已有申请'),row(receipt,check),issues());
-    if(!books.length){body.append(hint('本站暂无开放校订的书目。'));return}
+    show(row(receipt,button('查进度',()=>progress(receipt.value.trim()),true)));
+  }
+  const kinds={source:'书稿链接',book:'书籍包',revision:'我的版本',feedback:'反馈'};
+  const states={...labels,handled:'已处理',revise:'请修改后重投',declined:'未采纳'};
+  function choice(label,options){
+    const sel=node('select');sel.setAttribute('aria-label',label);
+    for(const [key,text] of options)sel.add(new Option(text,key));
+    return sel;
+  }
+  async function send(data){
+    if(new Blob([JSON.stringify(data)]).size>16*1024*1024)throw Error('书稿过大，请改用链接投稿');
+    const {receipt}=await call('intake_submit',data);
+    receiptView(receipt,'已提交 · '+data.title);
+  }
+  function compose(feedback=false){
+    const ctx=contribution;
+    const modes=[['source','提交链接'],['book','上传书籍包']];
+    if(ctx)modes.unshift(['revision','提交我的版本']);
+    const type=choice('投稿方式',modes);
+    if(ctx?.kind!=='revision')type.value='source';
+    const title=input(feedback?'书名或主题':'书名'),link=input('GitHub、Gitee 或 HTTP(S) 地址','url');
+    const note=node('textarea'),rights=input('确认投稿权利','checkbox');
+    note.placeholder=feedback?'哪里需要改进？':'说明（可选）';note.rows=3;
+    const file=input('书籍包','file');file.accept='.zip,.json';
+    const scope=choice('提交范围',[['full','完整译本'],['changes','只交改动'],['some','选择章节']]);
+    const chapters=node('div',null,'chapter-picks');
+    const fields=node('div',null,'intake-fields');
+    const pos=ctx?.position||'';
+    const repo=ctx?.issue?.replace(/\/issues\/new$/,'');
+    if(feedback&&ctx){title.value=ctx.title;title.readOnly=true}
+    const submit=button(feedback?'匿名反馈':'匿名投稿',async()=>{
+      const kind=feedback?'feedback':type.value;
+      const data={kind,title:title.value.trim()};
+      if(!data.title)throw Error('请填写'+title.placeholder);
+      if(!feedback&&!rights.checked)throw Error('请确认有权提交这份书稿');
+      if(!feedback)data.rights=true;
+      if(feedback&&!note.value.trim())throw Error('请填写反馈内容');
+      const text=[feedback&&pos,note.value.trim()].filter(Boolean).join('\n');
+      if(text)data.note=text;
+      if(kind==='source'){
+        if(!link.value.trim())throw Error('请填写书稿链接');
+        data.url=link.value.trim();
+      }else if(kind==='book'){
+        const blob=file.files[0];
+        if(!blob||blob.size>10*1024*1024)throw Error('请选择 10 MB 以内的 JSON 或 ZIP 文件');
+        data.file=await new Promise((resolve,reject)=>{
+          const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('无法读取文件'));r.readAsDataURL(blob);
+        });
+      }else if(kind==='revision'){
+        const selected=scope.value==='some'?new Set([...chapters.querySelectorAll(':checked')].map(i=>i.value)):null;
+        if(selected&&!selected.size)throw Error('请选择要提交的章节');
+        const p=await ctx.build(scope.value,selected);
+        const desc=p.chapters?p.chapters.length+' 章译文':p.changes.length+' 处文字改动（含改前内容）';
+        if(!live||!confirm('提交《'+data.title+'》'+p.target+' · '+desc+'、'+p.images.length+' 处插图改动供本站审核？'))return;
+        data.payload=p;
+      }
+      if(repo&&(feedback||kind==='revision'))data.url=repo;
+      if(live)await send(data);
+    },true);
+    function render(){
+      const rev=type.value==='revision';
+      title.readOnly=rev;title.value=rev?ctx.title:'';
+      fields.replaceChildren();
+      if(rev){
+        fields.append(scope,chapters);
+        if(repo)fields.append(hint('来源 · '+repo));
+        scope.onchange=()=>{
+          chapters.hidden=scope.value!=='some';
+          if(!chapters.hidden&&!chapters.childElementCount)for(const [id,name] of ctx.chapters){
+            const box=input(name,'checkbox');box.value=id;chapters.append(labeled(name,box));
+          }
+        };
+        scope.onchange();
+      }else if(type.value==='source')fields.append(link);
+      else fields.append(file,hint('JSON / ZIP · 最大 10 MB'));
+    }
+    if(feedback){
+      show(title);
+      if(ctx){
+        body.append(hint(pos));
+        if(ctx.quote)note.value='「'+ctx.quote+'」\n';
+        if(ctx.issue){
+          body.append(hint('来源 · '+repo));
+          const a=node('a','去来源仓库提 Issue ↗');a.href=ctx.issue;a.target='_blank';a.rel='noopener noreferrer';
+          a.onclick=()=>{a.href=ctx.issue+'?'+new URLSearchParams({title:ctx.title,body:pos+'\n'+note.value.slice(0,400)})};
+          body.append(a);
+        }
+      }
+      body.append(note,submit);
+    }else{
+      show(type,title,fields,note,labeled('我有权提交这份书稿供审核',rights),submit);
+      type.onchange=render;render();
+      if(books.length){
+        const extra=node('details');extra.append(node('summary','其他方式'),button('申请单章校订',visitor));body.append(extra);
+      }
+    }
+  }
+  async function intakeProgress(token){
+    const item=await call('intake_status',{},token);
+    show(row(node('strong',item.title),hint(states[item.status])),node('p',item.reply),button('刷新',()=>intakeProgress(token)));
+    if(item.status==='pending')body.append(button('撤回投稿',async()=>{
+      if(confirm('撤回后将清除本站收到的内容。')){await call('intake_withdraw',{},token);await intakeProgress(token)}
+    }));
+  }
+  async function inspectIntake(item){
+    const {id}=item;
+    const {data,status,reply}=await call('intake_detail',{id});
+    show(button('‹ 投稿队列',queue),node('h2',item.title),hint(kinds[item.kind]+' · '+states[status]+' · '+time(item.updated)));
+    if(reply)body.append(node('p',reply));
+    if(data.url)body.append(node('p',data.url));
+    if(data.note)body.append(node('p',data.note));
+    if(data.rights)body.append(hint('投稿人已确认有权提交'));
+    if(data.file)body.append(button('下载书籍包 · '+data.ext,()=>{
+      const bytes=Uint8Array.from(atob(data.file),c=>c.charCodeAt(0));
+      const a=node('a');a.download=id+'.'+data.ext;a.href=URL.createObjectURL(new Blob([bytes]));a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+    }));
+    const p=data.payload;
+    if(p){
+      body.append(button('下载版本',()=>saveJSON(p,id+'.json')));
+      if(p.chapters){
+        for(const ch of p.chapters){
+          const d=node('details');d.append(node('summary',ch.code));
+          d.ontoggle=()=>{if(d.open&&d.childElementCount===1)d.append(node('p',Object.values(ch.translations).join('\n\n')))};
+          body.append(d);
+        }
+      }else{
+        const preview=node('div');let i=0;
+        const more=button('更多改动',next);
+        function next(){
+          for(const c of p.changes.slice(i,i+30))preview.append(hint(c.chapter+' · '+c.id),node('p',c.previous,'proof-report'),node('p',c.text,'proof-edit'));
+          i+=30;more.hidden=i>=p.changes.length;
+        }
+        next();body.append(preview,more);
+      }
+      if(p.images?.length)body.append(hint('插图改动 '+p.images.length+' 处，下载后核对'));
+    }
+    if(status!=='pending')return;
+    const answer=node('textarea');answer.placeholder='回复投稿人，可附处理链接';
+    const decision=choice('处理结果',[['handled','已处理'],['revise','请修改后重投'],['declined','未采纳']]);
+    body.append(answer,row(decision,button('完成处理',async()=>{
+      if(!answer.value.trim())throw Error('请填写回复');
+      if(!confirm('确认回复并结案？本站将移除投稿正文和附件，请先保存需要的文件。此操作不会发布书稿。'))return;
+      await call('intake_decide',{id,status:decision.value,reply:answer.value,confirm:true});await queue();
+    },true)));
+  }
+  const initial=contribution?.kind==='feedback'?2:contribution?1:0;
+  const pages=[['求书与认领',requests],['投稿',()=>compose()],['反馈',()=>compose(true)],['查进度',track]];
+  if(!admin){
+    for(const [title,fn] of pages){
+      const tab=button(title,()=>{for(const el of tabs.children)el.classList.toggle('active',el===tab);return fn()});
+      tabs.append(tab);
+    }
+    tabs.children[initial].classList.add('active');
+  }
+  async function visitor(){
+    show();
+    if(!books.length){body.append(hint('本站暂无开放校订的书目。'),issues());return}
     const book=node('select'), chapter=node('select'), note=node('textarea');
     book.setAttribute('aria-label','站内书目');chapter.setAttribute('aria-label','章节');
     for(const b of books)book.add(new Option(b.title+' · '+b.edition,b.id));
@@ -91,16 +316,15 @@ export function openReview({admin,books,ai,current}){
       if(pendingRequest?.signature!==signature)pendingRequest={signature,key:Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('')};
       const result=await call('apply',{...payload,request_key:pendingRequest.key});
       pendingRequest=null;
-      const key=input('私密回执');key.readOnly=true;key.value=result.receipt;
-      show(node('h3','已申请，请保存私密回执'),hint('凭此回执查进度、交稿或撤回。关闭后不再显示，请勿公开。'),key,
-        row(button('复制回执',async()=>{key.select();await navigator.clipboard.writeText(key.value);notice.textContent='已复制'}),
-          button('查看进度',()=>progress(key.value))));
+      receiptView(result.receipt,'已申请，请保存私密回执');
     },true);
-    body.append(node('h3','提交单章文字校订'),hint('先申请范围。获准后用工作台「导出修改」的 JSON 交稿，最多 50 段。'),book,chapter,note,submit);
+    body.append(node('h3','提交单章文字校订'),hint('先申请范围。获准后用工作台「导出修改」的 JSON 交稿，最多 50 段。'),book,chapter,note,submit,issues());
     await chapters();
   }
   async function progress(token){
     if(!token)throw Error('请输入私密回执');
+    if(token.startsWith('in_'))return intakeProgress(token);
+    if(token.startsWith('req_'))return requestProgress(token);
     const s=await call('status',{},token);
     show(row(button('返回',visitor),node('strong',labels[s.status]),button('刷新',()=>progress(token))),
       node('h3',name(s)),hint(describe(s)));
@@ -202,7 +426,7 @@ export function openReview({admin,books,ai,current}){
         head.insertBefore(stop,close);
         show(node('h3','预审进度'),output);
         for(const item of items){
-          if(stopped||!dialog.open)break;
+          if(stopped||!live)break;
           notice.textContent='正在校对 '+(done+failed+1)+' / '+items.length;
           try{
             await call('run',{task:grant.task,id:item.id,llm});
@@ -222,7 +446,7 @@ export function openReview({admin,books,ai,current}){
   function commandDesk(items){
     const panel=node('details'),summary=node('summary','AI 管理'),controls=node('div');
     panel.id='reviewCommand';
-    panel.append(summary,hint('自然语言或外部 Agent 提出有限管理计划，人工确认后执行。不会自动修改书稿或发布。'),controls);
+    panel.append(summary,controls);
     const profileSelect=node('select');
     profileSelect.setAttribute('aria-label','管理模型接收方');
     profileSelect.add(new Option('请选择接收方',''));
@@ -290,7 +514,7 @@ export function openReview({admin,books,ai,current}){
       externalConsent.checked=false;key.value='';updateGrant();
       const grant=await call('manager_grant',{items:rows.map(({id,version})=>({id,version})),instruction:command,
         recipient,minutes:+minutes.value,allowed_actions,confirm:true});
-      if(!dialog.open){grant.token='';return;}
+      if(!live){grant.token='';return;}
       if(typeof grant.task!=='string'||typeof grant.token!=='string'||!grant.task||!grant.token||
         recipientKey(grant.recipient||{})!==recipientKey(recipient)||!Array.isArray(grant.allowed_actions)||
         grant.allowed_actions.length!==allowed_actions.length||new Set(grant.allowed_actions).size!==allowed_actions.length||allowed_actions.some(a=>!grant.allowed_actions.includes(a)))
@@ -321,7 +545,39 @@ export function openReview({admin,books,ai,current}){
       labeled('同意让此接收方领取所选稿件的管理元数据与指令。凭证可撤销；已被接收的数据无法追回。',externalConsent),grantButton);
     receiver.onchange=minutes.oninput=()=>{externalConsent.checked=false;updateGrant()};
     external.ontoggle=()=>{if(!external.open){externalConsent.checked=false;updateGrant()}};
-    controls.append(scope,instruction,hint('只输入管理指令，不要粘贴私稿或私人信息。'),byok,external);
+    const direct=button('继续',async()=>{
+      const text=instruction.value.trim();
+      if(/抽检|精校|审校|校对/.test(text)){
+        const matches=books.filter(b=>text.includes(b.title));
+        const choice=matches.length===1?matches[0]:null;
+        const chapter=text.match(/\bC\d{3}\w*/i)?.[0]?.toUpperCase();
+        const url=new URL('admin.html?view=proof',location.href);
+        if(choice)url.searchParams.set('book',choice.id);
+        if(choice&&chapter)url.searchParams.set('chapter',chapter);
+        sessionStorage.setItem('obl.proof.command',text);
+        location.assign(url);return;
+      }
+      if(/求书|认领/.test(text)){
+        const {items:requests}=await call('requests');
+        const matched=requests.filter(r=>/待认领|无人认领|没人认领/.test(text)?r.status==='open':/已认领/.test(text)?r.status==='claimed':true);
+        result.replaceChildren(node('strong','求书 · '+matched.length),...matched.map(r=>row(node('span',r.title+' · '+r.scope),hint(statusNames[r.status]))));
+        return;
+      }
+      if(/投稿|待审|队列/.test(text)){location.assign('?view=queue');return;}
+      notice.textContent='可以查求书、认领和待审投稿，或输入书名与抽检要求。';
+    });
+    const result=node('div');result.setAttribute('aria-live','polite');
+    const shortcuts=row(direct,button('求书与认领',()=>location.assign('?view=requests')),button('抽检书稿',()=>{if(instruction.value.trim())sessionStorage.setItem('obl.proof.command',instruction.value.trim());location.assign('?view=proof')}));
+    instruction.placeholder='查待审投稿、查看求书，或输入书名和抽检要求…';
+    controls.append(instruction,shortcuts,result,scope,byok,external);
+    const connection=node('details');
+    connection.append(node('summary','模型与外部接入'));
+    controls.append(connection);
+    if(!picked.length){
+      scope.hidden=true;external.hidden=true;
+      byok.hidden=true;
+      controls.append(hint('暂无待处理投稿，可直接审校书稿。'));
+    }
     profileSelect.onchange=()=>{key.value='';consent.checked=false;};
     instruction.oninput=invalidate;
     dialog.addEventListener('close',()=>{key.value='';invalidate()},{once:true});
@@ -341,6 +597,11 @@ export function openReview({admin,books,ai,current}){
           if(p.mode!=='external'||!p.id||!p.label)continue;
           externalProfiles.set(p.id,p);receiver.add(new Option(recipientName(p),p.id));
         }
+        connection.append(hint('内置模型 · '+([...profiles.values()].map(p=>p.label).join('、')||'未配置')),
+          hint('外部工具 · '+([...externalProfiles.values()].map(p=>p.label).join('、')||'未配置')),
+          hint('选定投稿或书稿后填写模型密钥。外部工具凭限时授权领取任务，只能提出计划。'));
+        if(profiles.size===1)profileSelect.selectedIndex=1;
+        if(externalProfiles.size===1)receiver.selectedIndex=1;
         loaded=true;
         stateHint.textContent=profiles.size?'仅可使用已登记模型；请选择本页稿件，最多 20 份。密钥不保存。':'暂无已登记的管理模型，仍可使用人工审核。';
         externalHint.textContent=externalProfiles.size?'仅可领取选中的 1–20 份稿件元数据，允许动作由管理员限定。':'暂无已登记的外部管理接收方。';
@@ -514,7 +775,10 @@ export function openReview({admin,books,ai,current}){
       // Use the same current-plan and explicit manuscript-consent path as manual preview.
       await proofPreview(args,revision,key,result.preview.digest);
     });
-    natural.append(node('summary','自然语言规划（可选）'),hint('只输入审校指令，不要粘贴私稿或私人信息。仅发送选定章节的管理元数据和所填指令；生成范围后，还需确认正文接收方。'),
+    const draft=sessionStorage.getItem('obl.proof.command');
+    if(draft&&profiles.length){instruction.value=draft;natural.open=true;provider.selectedIndex=1;}
+    sessionStorage.removeItem('obl.proof.command');
+    natural.append(node('summary','AI 审校'),hint('只输入审校指令，不要粘贴私稿或私人信息。仅发送选定章节的管理元数据和所填指令；生成范围后，还需确认正文接收方。'),
       instruction,key,labeled('同意向所选模型发送审校管理元数据及指令',consent),aiPlan);
     natural.ontoggle=()=>{if(!natural.open){consent.checked=false;key.value=''}};
     const invalidate=()=>{consent.checked=false;key.value='';};
@@ -526,7 +790,7 @@ export function openReview({admin,books,ai,current}){
     if(initial.edition&&initial.edition!==edition)throw Error('当前阅读版次不是本站发布版，请从投稿队列选择');
     if(initial.count!=null)count.value=initial.count;
     if(initial.first&&initial.last){first.value=initial.first;last.value=initial.last}
-    form.append(row(button('‹ 投稿队列',()=>{key.value='';return queue()}),node('strong','公开书稿审校')),
+    form.append(node('h1','书稿审校'),
       hint('只读本站正式发布版。可人工核对，抽检不等于全章精校。'),book,chapter,scopeInfo,mode,sample,range,
       hint('同一种子可复现抽检；精校含首末文字段，每次最多 120 段。'),provider,
       ...(profileError?[hint(profileError)]:[]),manual,natural);
@@ -603,7 +867,7 @@ export function openReview({admin,books,ai,current}){
             notice.textContent='本批结果未确认，请刷新核对。不会自动重试。';return;
           }
           finally{llm.api_key=''}
-          if(!dialog.open){key.value='';return;}
+          if(!live){key.value='';return;}
           await proofPreview(args,revision,key);
           if(!result.ok){key.value='';notice.textContent='本批审校未完成（模型调用或响应校验未通过），不是段落风险判定。不会自动重试，请人工核对。'}
         },true);
@@ -645,11 +909,14 @@ export function openReview({admin,books,ai,current}){
     show(panel);
   }
   async function queue(){
+    if(view==='proof'){location.assign('/web/admin.html?view=queue');return;}
     let result=await call('list',{history,offset,limit:pageSize});
     if(!result.items.length&&offset){offset=0;result=await call('list',{history,offset,limit:pageSize});}
     const {items,next_offset}=result;
-    const toggle=button(history?'当前投稿':'历史记录',async()=>{history=!history;offset=0;await queue();});
-    show(row(node('strong',history?'投稿历史':'投稿队列'),toggle,button('刷新',queue)));
+    const inbox=offset?[]:(await call('intake_list',{history})).items;
+    const manage=view==='agent'&&!history;
+    const title=history?'投稿历史':manage?'AI 总控':'投稿队列';
+    show(row(node('h1',title),button('刷新',queue)));
     if(history===false){
       const {tasks}=await call('tasks');
       if(tasks.length){
@@ -675,9 +942,11 @@ export function openReview({admin,books,ai,current}){
         }
         body.append(active);
       }
-      if(books.length)body.append(button('书稿审校',()=>manuscript()));
-      body.append(issues());
-      if(items.length)body.append(commandDesk(items));
+      if(manage){
+        const command=commandDesk(items);
+        body.append(command);
+        command.open=true;
+      }
     }
     const checks=[],entries=[];
     for(const s of items){
@@ -691,7 +960,14 @@ export function openReview({admin,books,ai,current}){
       }else entries.push(row(b,status));
     }
     if(checks.length)body.append(batch(checks));
-    if(!items.length)body.append(hint(history?'没有历史投稿。':'暂无待处理稿件。'));
+    if(inbox.length&&manage){
+      const a=node('a','投稿与反馈 · '+inbox.length+' 待处理 →');a.href='?view=queue';body.append(a);
+    }else for(const item of inbox){
+      const b=button(item.title,()=>inspectIntake(item));b.className='review-open';
+      b.append(hint(kinds[item.kind]+' · '+time(item.updated)));
+      body.append(row(b,node('span',states[item.status])));
+    }
+    if(!items.length&&!manage&&!inbox.length)body.append(hint(history?'没有历史投稿。':'暂无待处理稿件。'));
     body.append(...entries);
     if(offset||Number.isInteger(next_offset)){
       const previous=button('上一页',async()=>{offset=Math.max(0,offset-pageSize);await queue()});
@@ -764,5 +1040,5 @@ export function openReview({admin,books,ai,current}){
     for(const e of s.events)log.append(hint([time(e.at),e.actor,e.action,e.hash].join(' · ')));
     body.append(log);
   }
-  act(admin?(current?()=>manuscript(current):queue):visitor);
+  act(!admin?pages[initial][1]:view==='requests'?requests:view==='proof'?()=>manuscript(current):queue);
 }

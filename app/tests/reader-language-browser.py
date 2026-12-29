@@ -283,8 +283,11 @@ def exercise(binary,automation,root):
             page.locator('#settings-submit').click()
             expect(page.locator('#content')).to_contain_text('中文第二版')
             choose_view(page,'desk')
-            expect(page.locator('#content')).not_to_contain_text('个人日语校订')
+            # Pure reading changes neither the workbench base nor its saved draft.
+            expect(page.locator('#content')).to_contain_text('个人日语校订')
+            expect(page.locator('#branch-chip')).to_have_attribute('title','本书版本（现本 我的日语稿，底本 V3）')
             choose_view(page,'pure')
+            expect(page.locator('#content')).to_contain_text('中文第二版')
             page.locator('#branch-chip').click()
             page.locator('#set-language').select_option('ja')
             page.locator('#settings-submit').click()

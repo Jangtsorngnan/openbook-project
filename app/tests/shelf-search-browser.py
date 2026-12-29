@@ -232,6 +232,8 @@ def exercise_favorites(browser, origin):
         expect(shelf).to_be_visible()
         shelf.click()
         card = page.locator("#grid .card")
+        expect(card).to_have_count(0)
+        page.locator('#privateFolders [data-folder=stars]').click()
         expect(card).to_have_count(1)
         expect(card).to_contain_text("副本暂不可用")
         expect(card.get_by_role("button", name="已下载")).to_have_count(0)

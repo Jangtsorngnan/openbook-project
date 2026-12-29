@@ -475,14 +475,32 @@ html:not(.ai-enabled) :is(#aiToggleShelf,#aiToggleReader,#blk-ask-ai,#selection-
 #aiDrawer .ai-messages{padding:8px 12px}
 #aiDrawer .ai-empty-state{padding:4px 0;margin:auto 0}
 #aiDrawer .ai-empty-title{font-size:13px}
-#aiDrawer .ai-composer{padding:7px 10px}
-#aiDrawer textarea#aiPrompt{min-height:42px}
-#aiDrawer .ai-context-strip{max-height:70px;overflow:auto;padding:5px 9px}
+#aiDrawer .ai-composer{padding:6px 9px;flex-direction:row;align-items:flex-end;gap:6px}
+#aiDrawer textarea#aiPrompt{flex:1;min-width:0;min-height:34px;padding:6px 9px;field-sizing:content;max-height:110px}
+#aiDrawer .ai-composer-foot{flex:none}
+#aiDrawer #aiModelCaption{display:none}
+#aiDrawer .ai-context-strip{max-height:32px;overflow:hidden;padding:4px 10px}
+#aiDrawer .ai-context-strip.expanded{max-height:42%;overflow:auto}
+.ai-quote-preview{min-width:0;flex:1}
+.ai-quote-preview summary{cursor:pointer;font-size:12px;line-height:22px}
+.ai-quote-preview .ai-ctx-quote{white-space:pre-wrap;overflow-wrap:anywhere}
+.ai-ctx-row{align-items:flex-start}
+.ai-ctx-row button{flex:none}
+body.ai-left:not(.drawer) #toc{display:none}
+#aiWidth{display:none}
+@media(min-width:901px){
+  .ai-head-title{cursor:grab;user-select:none}
+  .ai-head-title:active{cursor:grabbing}
+  body.ai-left #aiWidth{display:grid;position:absolute;inset:0 0 0 auto;width:8px;z-index:2;cursor:col-resize;touch-action:none;place-items:center}
+  #aiWidth::after{content:"";height:28px;width:2px;background:var(--muted);opacity:.65}
+}
+body.ai-left #aiDrawer{flex:0 0 clamp(265px,var(--ai-width,24vw),min(32vw,460px));border-right:1px solid var(--line)}
+@media(max-width:900px){#aiDock{display:none}}
 html.dark-theme:not(.eink-mode) #referencePane{background:var(--paper)}
 
 @media(max-width:900px){
   #aiDrawer{z-index:0}
-  #panel.short-tools #aiDrawer .ai-context-strip{max-height:30px;padding:3px 7px}
+  #panel.short-tools #aiDrawer .ai-context-strip:not(.expanded){max-height:30px;padding:3px 7px}
   #panel.short-tools #aiDrawer .ai-composer{flex-direction:row;align-items:flex-end;gap:6px;padding:4px 7px}
   #panel.short-tools #aiDrawer textarea#aiPrompt{flex:1 1 0;width:0;min-width:0;min-height:34px;max-height:46px;padding:4px 6px}
   #panel.short-tools #aiDrawer .ai-composer-foot{flex:none;min-width:0;max-width:34%;flex-direction:column;align-items:flex-end;gap:1px}

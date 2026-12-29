@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>管理后台 · 开放书库</title>
+<link rel="icon" href="/web/icon.svg">
+<link rel="stylesheet" href="/web/style.css?v=26">
+<link rel="stylesheet" href="/web/contribution-review.css?v=5">
+<script type="module" src="/web/admin.js?v=5"></script>
+</head>
+<body class="admin-page">
+<header><div class="bar">
+<a class="logo" href="/"><img src="/web/icon.svg" alt="" width="28">开放书库</a>
+<a href="/">返回书架</a>
+<button id="logout" hidden>退出管理</button>
+</div></header>
+<div id="adminStatus" role="status">正在验证登录…</div>
+<div class="admin-grid" hidden>
+<nav aria-label="管理后台">
+<strong>管理后台</strong>
+<a href="/web/admin.html" data-view="agent">AI 总控</a>
+<a href="?view=requests" data-view="requests">求书与认领</a>
+<a href="?view=queue" data-view="queue">投稿队列</a>
+<a href="?view=proof" data-view="proof">书稿审校</a>
+
+<a href="?view=history" data-view="history">历史记录</a>
+</nav>
+<main id="reviewDesk"></main>
+</div>
+</body>
+</html>

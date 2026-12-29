@@ -6,7 +6,7 @@ test('shelf prefers title and author, including matches beyond twelve tags',()=>
   const src=web('app.js'),ctx={privateTags:()=>[]};
   vm.runInNewContext(src.slice(src.indexOf('const normalizeTerm'),src.indexOf('function privateTags'))+
     src.slice(src.indexOf('const relatedTerms'),src.indexOf('let searchTimer'))+
-    src.slice(src.indexOf('function bookRank'),src.indexOf('function drawShelf')),ctx);
+    src.slice(src.indexOf('function bookRank'),src.indexOf('function syncLanguageFilter')),ctx);
   const book={title:'山',author:'甲',public_tags:[...Array(14).fill('地理'),'旅行']};
   assert.ok(ctx.shelfMatcher('甲 旅行','all')(book));
   assert.ok(ctx.shelfMatcher('想看艺术，学画','all')({title:'艺术与插画'}));

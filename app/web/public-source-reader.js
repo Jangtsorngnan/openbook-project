@@ -282,6 +282,12 @@ async function sourceRegistry(local,deadline){
       results=cache?cache.entries.map(s=>({...s,stale:true,cacheAt:cache.at})):[];
     }
   }
+  return collectSources([fallback,mirror],results,local,deadline);
+}
+export async function siteSources(local){
+  return collectSources(await officialSources(),(await cachedRegistry())?.entries||[],local,Date.now()+1500);
+}
+async function collectSources([fallback,mirror],results,local,deadline){
   const found=results.find(s=>s.id===fallback.id);
   if(found){
     // Even when a stale optional index is used, the builtin is always usable.
@@ -372,7 +378,7 @@ async function saveFromSource(local,source,book,id,summary,destination){
     bytes.set(path,data);
   }
   return local.saveBook({id,summary:{...summary,start:m.chapters[0],edition:m.edition,editions:[],
-    library_source:source.name,source_revision:book.locator.sha256},files:bytes,destination,chapters:m.chapters});
+    sourceCatalog:source.url,library_source:source.name,source_revision:book.locator.sha256},files:bytes,destination,chapters:m.chapters});
 }
 
 export async function saveCatalogBookToFolder(local,source,book){
@@ -390,14 +396,14 @@ export async function saveCatalogBookToFolder(local,source,book){
   valid(id===book.id,'书籍标识与来源不匹配');
   return saveFromSource(local,transport,entry,id,book,destination);
 }
-export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chosen=new URLSearchParams(location.search).get('source'),onSourceChange,probeDeadline,deferPicker=false}={}){
-  const builtins=deferPicker?await officialSources():[];
+export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chosen=new URLSearchParams(location.search).get('source'),onSourceChange,probeDeadline,deferPicker=false,useRegistry=false}={}){
+  const builtins=deferPicker&&!useRegistry?await officialSources():[];
   const sources=onlyLocal?[]:builtins.some(s=>s.id===chosen)?builtins:await sourceRegistry(local,probeDeadline);
   // Probing a saved source in the background cannot touch the live source UI.
   const select=deferPicker?document.createElement('select'):document.querySelector('#publicSourcePicker');
   if(!onlyLocal)select.replaceChildren();let source;
   const groups=new Map(), fallback=await defaultSource();
-  const labels={official:'官方',community:'社区',custom:'自定义'};
+  const labels={official:'官方',community:'社区',custom:'非官方'};
   for(const s of sources){
     try{
       valid(validSource(s));
@@ -405,7 +411,7 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chos
       const groupName=labels[s.kind]+(category?' · '+category:'');
       let group=groups.get(groupName);
       if(!group){group=document.createElement('optgroup');group.label=groupName;groups.set(groupName,group);select.append(group);}
-      const o=document.createElement('option');o.value=s.id;o.textContent='订阅：'+s.name+(s.stale?'（缓存）':'');
+      const o=document.createElement('option');o.value=s.id;o.textContent='订阅：'+s.name+(s.kind==='custom'?'（非官方）':'')+(s.stale?'（缓存）':'');
       const cacheLabel=s.stale?' · 登记缓存 '+(s.cacheAt===null?'时间未知':new Date(s.cacheAt).toLocaleDateString()):'';
       o.title=(typeof s.description==='string'?s.description.slice(0,160):'')+cacheLabel;
       group.append(o);
@@ -459,7 +465,9 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chos
   return {error,source,sources,publicBooks:summaries,activate,async preview(id){
     const stored=onlyLocal&&local&&await local.loadBook(id).catch(()=>null);
     if(stored){
-      const path=stored.summary.coverPath||stored.summary.cover_path||stored.m.files?.find(f=>previewType(f.path))?.path,type=previewType(path);
+      const path=stored.summary.coverPath||stored.summary.cover_path||stored.m.files?.find(f=>previewType(f.path))?.path;
+      const legacy=/^数据\/资源\/原文\/(?:图片|images)\/cover\.(png|jpe?g|webp)$/.exec(path);
+      const type=previewType(path)||(legacy&&raster[legacy[1]]);
       valid(type);return new Blob([await local.readBytes(id,path)],{type});
     }
     const b=details.get(id)?.b,type=previewType(b?.cover);
@@ -486,6 +494,6 @@ export async function openPublicShelf(local,{onlyLocal=false,liveOnly=false,chos
     }
     const book=await slot.book,ed=u.searchParams.get('edition');const edition=book.info.editions.includes(ed)?ed:book.info.edition;
     if(section==='chapter')return book.chapter(decodeURIComponent(c),edition);
-    return {...book.info,edition};
+    return {...book.info,edition,sourceCatalog:stored?stored.summary.sourceCatalog:source.url};
   }};
 }

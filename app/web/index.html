@@ -1,19 +1,19 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=26"><link rel="stylesheet" href="/web/reader.css?v=41"><link rel="stylesheet" href="/web/ai.css?v=7"><script defer src="/web/reader.js?v=55"></script>
-<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=62"></script><script defer src="/web/library-sources.js?v=24"></script><script defer src="/web/ai.js?v=12"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=30"><link rel="stylesheet" href="/web/reader.css?v=44"><link rel="stylesheet" href="/web/ai.css?v=9"><script defer src="/web/reader.js?v=62"></script>
+<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=75"></script><script defer src="/web/library-sources.js?v=27"></script><script defer src="/web/ai.js?v=14"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
 <nav id="shelves" aria-label="书架" hidden><button data-shelf="catalog" hidden>公共</button><button data-shelf="local">私人</button></nav>
-<div class="bar-actions"><button type="button" id="aiToggleShelf" hidden class="ai-trigger-btn" aria-controls="aiDrawer" aria-expanded="false">AI 伴读</button><a class="issue-link" href="https://github.com/Jangtsorngnan/openbook-project/issues" target="_blank" rel="noopener noreferrer" aria-label="GitHub Issues" title="反馈问题 · GitHub Issues"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6" stroke-linecap="round"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg><span>Issue</span></a><button id="account" hidden>登录</button></div>
+<div class="bar-actions"><button type="button" id="aiToggleShelf" hidden class="ai-trigger-btn" aria-controls="aiDrawer" aria-expanded="false">AI 伴读</button><a class="issue-link" href="https://github.com/Jangtsorngnan/openbook-project/issues" target="_blank" rel="noopener noreferrer" aria-label="GitHub Issues" title="反馈问题 · GitHub Issues"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6" stroke-linecap="round"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg><span>Issue</span></a><button type="button" id="reviewButton" aria-haspopup="dialog" hidden>参与</button><button id="account" hidden>登录</button></div>
 </div></header>
 <main id="shelf">
 <div class="titlebar"><h1><span id="shelfName">书架</span><span id="amount"></span></h1>
 <div class="shelf-search"><label class="search"><svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="search" type="search" aria-label="搜索书名、作者、标签或来源" autocomplete="off" placeholder="搜书"></label><button type="button" id="clearFilters" aria-label="清除筛选" title="清除筛选" hidden>×</button><details id="advancedSearch"><summary><svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M4 7h16M4 12h12M4 17h8"/></svg><span>更多</span></summary><div class="search-options">
 <label>视图 <select id="shelfView" aria-label="显示方式"><option value="cover">封面</option><option value="list">列表</option></select></label>
 <label>范围 <select id="searchField" aria-label="搜索范围"><option value="all">全部</option><option value="title">书名</option><option value="author">作者</option><option value="tags">标签</option><option value="source">来源</option><option value="content" hidden disabled>内容</option></select></label><label>语言 <select id="searchLanguage" aria-label="可读语言"><option value="">不限</option></select></label><label class="search-semantic" hidden><input id="semanticSearch" type="checkbox" role="switch">语义搜索</label>
-<button type="button" id="reviewButton" aria-haspopup="dialog" hidden>参与校订</button>
+
 <select hidden id="publicSourcePicker" aria-label="公共书库来源"></select><small id="sourceAvailability" class="source-hint" role="status" hidden>订阅源暂不可用，当前显示本站书库。</small><button type="button" id="sourcesButton" aria-haspopup="dialog" hidden>导入与订阅</button>
 <div id="sourceBrowse" hidden>
   <div class="source-toolbar">
@@ -23,6 +23,19 @@
 
 </div>
 </div></details></div></div>
+<nav id="privateFolders" hidden aria-label="私人分类">
+  <button type="button" data-folder="local">本地</button>
+  <button type="button" data-folder="stars">收藏夹</button>
+  <select id="folderFilter" aria-label="文件夹及自动分组"></select>
+  <button type="button" id="editFolder">新建文件夹</button>
+  <button type="button" id="expandGroups" hidden>全部展开</button>
+</nav>
+<dialog id="folderDialog"><form method="dialog" id="folderForm">
+  <div class="dlgTitle"><b id="folderTitle">新建文件夹</b><button type="button" aria-label="关闭">×</button></div>
+  <select id="folderChoice" aria-label="移入文件夹"></select>
+  <input id="folderName" maxlength="80" placeholder="文件夹名，可用 / 分层" aria-label="文件夹名">
+  <div class="options"><button type="button" id="deleteFolder">删除分类</button><button type="submit">完成</button></div>
+</form></dialog>
 <section id="publicCatalog" hidden aria-label="公共书库目录">
   <p id="sourcesStatus" role="status"></p>
   <ul id="catalogBooks" class="books"></ul>
@@ -31,8 +44,18 @@
         <button type="button" id="nextCatalogPage">下一页</button>
       </div>
 </section>
-<span hidden data-offline-module="/web/public-source-reader.js?v=16"></span><span hidden data-offline-module="/web/browser-library.js?v=8"></span><span hidden data-offline-module="/web/sha256.js?v=1"></span><div id="grid" class="books"></div><p id="empty" role="status" hidden>暂无图书</p>
+<span hidden data-offline-module="/web/text-formats.js?v=1"></span><span hidden data-offline-module="/web/text-sources.js?v=3"></span><span hidden data-offline-module="/web/public-source-reader.js?v=21"></span><span hidden data-offline-module="/web/browser-library.js?v=12"></span><span hidden data-offline-module="/web/sha256.js?v=1"></span><div id="grid" class="books"></div><p id="empty" role="status" hidden>暂无图书</p>
 </main>
+<dialog id="workTask" aria-labelledby="taskTitle">
+  <form method="dialog" novalidate>
+    <div class="dlgTitle"><b id="taskTitle">仅有原文</b><button aria-label="关闭">×</button></div>
+    <strong id="taskBook"></strong>
+    <p id="taskFolder"></p>
+    <label>译为<input id="taskLanguage" maxlength="28" placeholder="填写目标语言"></label>
+    <p id="taskAction"></p>
+    <div class="options"><button id="taskCopy" class="btn-save" type="button">复制 Agent 指令</button><button id="taskWrite" type="button">自己翻译</button></div>
+  </form>
+</dialog>
 <dialog id="sourcesDialog" aria-labelledby="sourcesTitle">
   <div class="dlgTitle"><b id="sourcesTitle">导入与订阅</b><button type="button" id="closeSources" aria-label="关闭">×</button></div>
   <div class="sources-body">
@@ -48,11 +71,17 @@
       </div>
       <p class="source-hint" id="directoryUnavailable" hidden>此浏览器无法关联文件夹。请用本机阅读器打开书库。</p>
     </section>
+    <details id="importWork" hidden><summary>从文库导入</summary>
+      <form id="workForm"><input name="url" type="url" required maxlength="1500" placeholder="维基文库或 GitHub 文件链接" aria-label="文库链接"><button type="submit">读取</button></form>
+      <div class="work-local"><label class="source-button">选择文件<input class="source-file" id="workFile" type="file" accept=".txt,.html,.htm,.xhtml,.xml,.json,.zip"></label><small>TXT · HTML · TEI · JSON · ZIP</small></div>
+      <p class="source-hint" id="workStatus" role="status"></p>
+      <div id="workPreview" hidden><strong></strong><p></p><small></small><div class="options"><button type="button" id="saveWork">存到本地书库</button><button type="button" id="zipWork">下载书籍包</button></div></div>
+    </details>
     <section id="privateSourceOptions" aria-labelledby="privateSourcesTitle">
       <h3 id="privateSourcesTitle">已订阅</h3>
       <select id="privateSourcePicker" aria-labelledby="privateSourcesTitle"></select>
       <details id="sourceOptions">
-        <summary>管理来源</summary>
+        <summary>管理来源</summary><small class="source-hint">自行添加的订阅为非官方来源，仅在本机保存。</small>
         <p class="source-hint" id="sourceAddress"></p>
         <form id="addSource">
           <label>名称<input name="name" maxlength="40" required></label>
@@ -75,6 +104,7 @@
 
 <span id="tb-bookname" hidden></span>
   <div id="tb-center">
+    <button type="button" id="sourceTask" class="branch-chip" aria-haspopup="dialog" hidden>仅原文 ⌄</button>
     <div class="mode-switch" id="lang" role="group" aria-label="正文显示版本">
       <button type="button" id="mode-en" class="c-src" title="正文显示参照">参照</button>
       <button type="button" id="mode-zh" class="c-cur on" title="正文显示译文">译文</button>
@@ -97,6 +127,8 @@
     <button type="button" id="restoreParagraph" hidden>恢复本段底本</button>
     <button id="exportWord" data-offline-module="/web/word.js?v=2">导出 Word</button>
     <button id="exportDraft">导出修改</button>
+    <button id="shareVersion" hidden>提交我的版本</button>
+    <button id="bookFeedback" hidden>反馈本书</button>
     <button id="publishEdit" hidden>更新站内译文</button>
   </div>
   <span id="focus-state" class="focus-state"></span>
@@ -135,10 +167,12 @@
     <div id="panel-resizer" title="拖动调整参照区宽度（双击恢复）"></div>
 
 <aside id="aiDrawer" class="ai-drawer" aria-label="AI 伴读与深度研究" hidden>
+  <div id="aiWidth" role="separator" aria-label="调整伴读宽度" aria-orientation="vertical" tabindex="0"></div>
   <header class="ai-head">
-    <div class="ai-head-title">
+    <div class="ai-head-title" draggable="true" title="拖到左侧或右侧">
       <h2>AI 伴读</h2>
     </div>
+    <button type="button" id="aiDock" class="ai-icon-btn" title="切换左右位置" aria-label="切换伴读位置">↔</button>
     <details id="aiTools" class="ai-tools"><summary aria-label="更多 AI 功能" title="更多 AI 功能">···</summary><div class="ai-tools-menu"><nav class="ai-tabs" role="tablist" aria-label="AI 功能切换">
     <button type="button" role="tab" class="ai-tab active" data-ai-tab="chat" aria-selected="true">伴读对话</button>
     <button type="button" role="tab" class="ai-tab" data-ai-tab="research" aria-selected="false">深度研究</button>
@@ -155,10 +189,6 @@
     </div></div>
 </details><button type="button" id="aiClose" class="ai-icon-btn" aria-label="收起 AI 伴读" title="收起（Esc）">×</button>
   </header>
-  <div id="aiConfigWarn" class="ai-banner warn" role="status" hidden>
-    <span id="aiConfigNotice">尚未配置 API Key</span>
-    <button type="button" id="aiJumpSettings" class="ai-inline-link">去设置</button>
-  </div>
 
   <!-- Tab 1: Companion Chat -->
   <section id="aiTabChat" class="ai-panel" role="tabpanel">
@@ -170,7 +200,7 @@
       </div>
     </div>
     <form id="aiChatForm" class="ai-composer">
-      <textarea id="aiPrompt" rows="2" placeholder="输入问题…"></textarea>
+      <textarea id="aiPrompt" rows="1" placeholder="输入问题…" aria-label="输入问题"></textarea>
       <div class="ai-composer-foot">
         <span id="aiModelCaption" class="ai-caption"></span>
         <button type="submit" id="aiSendBtn" class="ai-submit-btn">发送</button>
@@ -246,9 +276,18 @@
   <!-- Tab 3: BYOK API Settings -->
   <section id="aiTabSettings" class="ai-panel" role="tabpanel" hidden>
     <form id="aiSettingsForm" class="ai-settings-form">
+      <div id="aiConfigWarn" class="ai-banner warn" role="status" hidden><span id="aiConfigNotice"></span></div>
+      <label class="ai-field"><span>引用模式</span>
+        <select id="aiQuoteMode">
+          <option value="sentence">查词 · 参照整段＋译文对应句＋选区</option>
+          <option value="both">双语整段＋选区</option>
+          <option value="selection">仅选区</option>
+          <option value="custom">自定义</option>
+        </select>
+      </label>
       <p class="ai-privacy-note">服务端需先启用 AI。API Key 仅保留在当前页面内存中，刷新即清除。问答、选段、检索书籍及附件内容可能发送给你配置的外部模型或搜索服务；附件亦会上传至本部署服务解析。</p>
       <fieldset class="ai-context-settings">
-        <legend>自动附带的阅读上下文</legend>
+        <legend>自定义引用</legend>
         <label><input id="aiContextSelection" type="checkbox" checked> 选中文字</label>
         <label><input id="aiContextParagraph" type="checkbox" checked> 所在整段</label>
         <label><input id="aiContextReference" type="checkbox" checked> 对应参照段</label>
@@ -403,6 +442,7 @@
 <div class="dlgTitle"><b>全局阅读设置</b><button aria-label="关闭">×</button></div>
 <div class="preferences-body">
 <div class="setting">布局<div class="layouts options" aria-label="阅读模式" role="group"><button type="button" data-view="pure">纯读</button><button type="button" data-view="parallel">对照</button><button type="button" data-view="desk">工作台</button></div></div>
+<div id="pair-layout" class="setting" hidden>对照排布<div class="options" role="group" aria-label="对照排布"><button type="button" data-pair="stack">上下</button><button type="button" data-pair="columns">左右</button></div></div>
 <div id="read-display-settings">
 <div class="setting">字号<div class="options"><button type="button" id="smaller" aria-label="减小字号">A−</button><output id="fontSize"></output><button type="button" id="larger" aria-label="增大字号">A+</button></div></div>
 <div class="setting">行距<div class="options"><button type="button" data-space="tight">紧凑</button><button type="button" data-space="normal">标准</button><button type="button" data-space="loose">宽松</button></div></div>
@@ -489,9 +529,11 @@
 <small id="find-count" role="status"></small>
 <div id="find-results"></div>
 </dialog>
-<dialog id="login"><form id="loginForm"><div class="dlgTitle"><b>登录</b><button type="button" data-close aria-label="关闭">×</button></div><input type="hidden" autocomplete="username" value="admin">
-<input id="password" required type="password" autocomplete="current-password" placeholder="管理员密码" maxlength="200"><p class="error"></p><button class="ok">登录</button></form></dialog>
+<dialog id="login"><form id="loginForm" method="post" action="/api/login" autocomplete="on"><div class="dlgTitle"><b>登录</b><button type="button" data-close aria-label="关闭">×</button></div><input type="text" name="username" autocomplete="username" value="admin" readonly hidden>
+<input id="password" name="password" aria-label="管理员密码" required type="password" autocomplete="current-password" placeholder="管理员密码" maxlength="200">
+<label class="remember-device"><input id="rememberDevice" name="remember" type="checkbox">记住此设备 30 天</label>
+<p class="error" role="alert"></p><button type="submit" class="ok">登录</button></form></dialog>
 <div role="status" id="notice" hidden></div>
-<link rel="stylesheet" href="/web/contribution-review.css?v=2">
+<link rel="stylesheet" href="/web/contribution-review.css?v=5">
 <script defer src="/web/contribution-review.js?v=3"></script>
 </body></html>

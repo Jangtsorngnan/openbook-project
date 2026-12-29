@@ -146,7 +146,9 @@ class OfflineBrowser(unittest.TestCase):
                 remove.click()
                 # Refresh the real snapshot list after removal. Preserve
                 # the favorite and prior reading position independently.
-                expect(target).to_contain_text("副本暂不可用")
+                expect(target).to_have_count(0)
+                page.locator('#privateFolders [data-folder=stars]').click()
+                expect(target).to_contain_text("未下载")
                 expect(remove).to_have_count(0)
                 expect(target.get_by_role("button", name="离线测试书 · 取消收藏", exact=True)).to_be_visible()
                 self.assertEqual(page.evaluate("()=>OpenBookOffline.send('list')"), [])

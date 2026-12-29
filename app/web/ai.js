@@ -83,7 +83,7 @@
       extra_body_text: '',
       search_provider: 'tavily',
       search_api_key: '',
-      context_selection: true, context_paragraph: true, context_reference: true
+      quote_mode:'both', context_selection: true, context_paragraph: true, context_reference: true
     };
   }
 
@@ -93,6 +93,8 @@
       if (!raw) return defaultConfig();
       const parsed = JSON.parse(raw);
       const safe = Object.assign(defaultConfig(), parsed && typeof parsed === 'object' ? parsed : {});
+      if(parsed?.quote_mode==='sentence'&&!parsed.quote_mode_chosen)safe.quote_mode='both';
+      if(!parsed?.quote_mode&&['selection','paragraph','reference'].some(k=>safe['context_'+k]===false))safe.quote_mode='custom';
       safe.api_key = ''; safe.search_api_key = ''; safe.extra_body_text = '';
       if (!safeBaseUrl(safe.base_url)) safe.base_url = defaultConfig().base_url;
       saveConfig(safe);
@@ -377,6 +379,7 @@
   function openDrawer(tab) {
     if(!enabled||!document.body.classList.contains('reading')) return;
     drawerOpen = true;
+    setPreference('obl.ai.open',true);
     captureSelection();
     drawer.hidden = false;
     if (tab) switchTab(tab);
@@ -386,7 +389,8 @@
     syncConfigIndicators();
   }
 
-  function closeDrawer() {
+  function closeDrawer(remember=true) {
+    if(remember)setPreference('obl.ai.open',false);
     drawerOpen = false;
     pinnedQuote = null;
     drawer.hidden = true;
@@ -432,9 +436,10 @@
   function syncConfigIndicators() {
     const ok = hasValidLlm(config);
     const unavailable = unavailableReason();
-    $('#aiConfigWarn').hidden = !unavailable&&(ok||activeTab==='settings');
+    $('#aiConfigWarn').hidden = !unavailable&&ok;
     $('#aiConfigNotice').textContent = unavailable||'尚未配置 API Key';
-    $('#aiJumpSettings').hidden = !!unavailable;
+    $('#aiPrompt').placeholder=unavailable?'此处只读 · 见 AI 设置':'输入问题…';
+    $('#aiPrompt').disabled=!!unavailable;
     $('#aiSendBtn').disabled = chatBusy||!!unavailable;
     $('#drRunBtn').disabled = researchBusy||!!unavailable;
     $('#aiTestBtn').disabled = !!unavailable||testingConnection;
@@ -464,6 +469,22 @@
   }
   function contextPayload(ctx){
     if(!ctx)return null;
+    if(config.quote_mode!=='custom'){
+      const blocks=[];
+      for(const b of ctx.blocks||[]){
+        const {chapter_id,block_id}=b;
+        const ref=b.onReference?b.paragraph:b.reference;
+        const edition=b.onReference?(b.language==='original'?'source':b.edition):b.reference_edition;
+        const translation=b.onReference?b.reference:b.paragraph;
+        const word=config.quote_mode==='sentence'&&ctx.selected_text&&ctx.blocks.length===1&&b.sentence;
+        if(config.quote_mode!=='selection'){
+          if(ref)blocks.push({chapter_id,block_id,edition,language:edition==='source'?'original':'translation',paragraph:ref});
+          if(translation)blocks.push({chapter_id,block_id,edition:ctx.edition,language:'translation',
+            paragraph:word?(b.onReference?'【译文对应句，近似定位】':'【译文所在句】')+word:translation});
+        }
+      }
+      return {edition:ctx.edition,blocks,...(ctx.selected_text?{selection:ctx.selected_text,selection_language:ctx.selection_language}:{})};
+    }
     const blocks=(ctx.blocks||[]).map(b=>({
       chapter_id:b.chapter_id,block_id:b.block_id,edition:b.edition,language:b.language,
       ...(config.context_paragraph&&b.paragraph?{paragraph:b.paragraph}:{}),
@@ -478,20 +499,27 @@
     const strip = $('#aiContextStrip');
     const ctx=captureSelection();
     const payload=contextPayload(ctx);
-    const fields=[];
-    if(payload?.selection)fields.push('选段');
-    if(payload?.blocks.some(b=>b.paragraph))fields.push('所在整段');
-    if(payload?.blocks.some(b=>b.reference))fields.push('对应参照段');
     const excerpt=payload?.selection||'';
-    const stamp=JSON.stringify([ctx?.book_id,ctx?.chapter_id,ctx?.block_id,ctx?.edition,!!pinnedQuote,fields,excerpt]);
+    const mode=config.quote_mode;
+    const stamp=JSON.stringify([ctx?.book_id,ctx?.chapter_id,ctx?.block_id,!!pinnedQuote,mode,payload]);
     if(stamp===contextStamp)return;
     contextStamp=stamp;
     strip.replaceChildren();
-    if(!ctx?.book_id){strip.hidden=true;return;}
+    strip.hidden=!ctx?.book_id||(!excerpt&&!payload.blocks.some(b=>b.paragraph||b.reference));
+    if(strip.hidden)return;
     const row=el('div',null,'ai-ctx-row');
-    const title='《'+(ctx.book_title||ctx.book_id)+'》'+(ctx.chapter_id?' · '+ctx.chapter_id:'')
-      +(ctx.block_id?' · '+ctx.block_id:'');
-    row.append(el('span',title,'ai-ctx-meta'));
+    const preview=el('details',null,'ai-quote-preview');
+    preview.append(el('summary',(ctx.block_id||ctx.chapter_id)+(excerpt?' · '+excerpt:''),'ai-ctx-meta'));
+    const parts=[];
+    for(const b of payload.blocks){
+      if(b.paragraph)parts.push((mode==='custom'||b.paragraph.startsWith('【')?'':b.edition===ctx.edition?'译文 · ':'参照 · ')+b.paragraph);
+      if(b.reference)parts.push(b.reference);
+    }
+    if(excerpt)parts.push('选区 · '+excerpt);
+    preview.append(el('div',parts.join('\n\n'),'ai-ctx-quote'));
+    row.append(preview);
+    preview.ontoggle=()=>strip.classList.toggle('expanded',preview.open);
+    strip.classList.remove('expanded');
     if(pinnedQuote){
       const clearPin=el('button','移除引用','ai-text-btn');
       clearPin.type='button';
@@ -503,9 +531,6 @@
       row.append(clearPin);
     }
     strip.append(row);
-    strip.append(el('div',fields.length?'附带 '+fields.join(' · '):'不自动附带正文','ai-ctx-meta'));
-    if(excerpt)strip.append(el('div','「'+(excerpt.length>140?excerpt.slice(0,140)+'…':excerpt)+'」','ai-ctx-quote'));
-    strip.hidden=false;
   }
 
   function renderAttachmentChips() {
@@ -710,6 +735,9 @@
       notify('附带的阅读上下文过长，请缩短选段或取消部分上下文设置。');
       return;
     }
+    const quote=config.quote_mode!=='custom'&&context?.selection?
+      '选区（仅作引用）：'+JSON.stringify(context.selection)+'\n\n':'';
+    if(Array.from(quote+text).length>8000){notify('选区或问题过长，请缩短后重试');return;}
     if (!window.confirm('确认将问题、聊天历史和当前附带的阅读上下文发给你配置的外部 AI/API？AI 还可能按需查阅书库原文、译文、附件及已配置的搜索服务。')) return;
     chatHistory.push({ role: 'user', content: text });
     input.value = '';
@@ -720,6 +748,13 @@
       .slice(-16)
       .map(m => ({ role: m.role, content: m.content }));
 
+    // The server puts structured blocks before the user's question. Keep the
+    // selected words last, after the reference and translation, for presets.
+    if(quote){
+      apiMessages.at(-1).content=quote+text;
+      delete context.selection;
+      delete context.selection_language;
+    }
     chatBusy = true;
     const request = chatRequest = new AbortController();
     const sendBtn = $('#aiSendBtn');
@@ -1045,6 +1080,8 @@
     $('#aiExtraBodyWrap').hidden = (config.native_web_search || 'none') !== 'custom';
     $('#aiSearchProvider').value = config.search_provider || 'tavily';
     $('#aiSearchKey').value = config.search_api_key || '';
+    $('#aiQuoteMode').value=config.quote_mode;
+    $('.ai-context-settings').hidden=config.quote_mode!=='custom';
     for(const key of ['selection','paragraph','reference']){
       $('#aiContext'+key[0].toUpperCase()+key.slice(1)).checked=config['context_'+key]!==false;
     }
@@ -1052,6 +1089,7 @@
 
   function readSettingsForm() {
     return {
+      quote_mode:$('#aiQuoteMode').value,quote_mode_chosen:true,
       preset: $('#aiPreset').value,
       base_url: $('#aiBaseUrl').value.trim(),
       model: $('#aiModel').value.trim(),
@@ -1081,7 +1119,11 @@
     closeDrawer();
     readerBtn?.focus({ preventScroll:true });
   });
-  $('#aiJumpSettings').addEventListener('click', () => switchTab('settings'));
+  $('#aiQuoteMode').onchange=e=>{
+    config.quote_mode=e.target.value;config.quote_mode_chosen=true;
+    $('.ai-context-settings').hidden=config.quote_mode!=='custom';
+    saveConfig(config);syncContextStrip();
+  };
 
   for (const tabBtn of drawer.querySelectorAll('.ai-tab')) {
     tabBtn.addEventListener('click', () => {switchTab(tabBtn.dataset.aiTab);$('#aiTools').open=false;});
@@ -1297,6 +1339,7 @@
   window.OpenBookAI = {
     open: openDrawer,
     close: closeDrawer,
+    restore(){if(!drawerOpen&&enabled&&preference('obl.ai.open'))openDrawer('chat');},
     toggle: toggleDrawer,
     refreshContext: syncContextStrip,
     captureSelection,

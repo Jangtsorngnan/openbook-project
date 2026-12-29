@@ -26,3 +26,48 @@
 
 #reviewDesk [hidden]{display:none!important}
 #reviewDesk .proof-parameter{padding-top:6px;flex-basis:120px}
+
+#reviewButton{color:var(--green);font-size:13px}
+.admin-page .bar{gap:20px}
+.admin-page .logo{margin-right:auto}
+.admin-page .bar>a:not(.logo),.admin-page #logout{font-size:13px;color:var(--green)}
+.admin-grid,#adminStatus{max-width:1210px;margin:0 auto;padding:56px 42px}
+.admin-grid{display:grid;grid-template-columns:184px minmax(0,1fr);gap:clamp(32px,6vw,92px)}
+.admin-grid nav{display:grid;gap:5px;align-content:start;position:sticky;top:32px;align-self:start}
+.admin-grid nav strong{font:600 20px var(--serif);margin:3px 12px 20px}
+.admin-grid nav a{padding:10px 14px;border-radius:7px}
+.admin-grid nav a:hover,.admin-grid [aria-current]{color:var(--green);background:#e8eee8}
+.admin-grid [aria-current]{font-weight:600}
+.admin-page #reviewDesk{width:100%;max-height:none;min-width:0;padding:0 0 48px}
+.admin-page #reviewDesk h1{font:600 29px/1.4 var(--serif);margin:0 0 12px}
+.admin-page #reviewDesk [role=status]:not(:empty){top:0;z-index:2}
+.admin-page #reviewDesk .review-row:first-child{padding-top:0}
+.admin-page #reviewDesk .review-hint:only-child{padding:32px 0}
+.admin-page #reviewDesk select{min-width:0}
+.admin-page #reviewCommand>summary{display:none}
+.admin-page #reviewDesk summary{cursor:pointer;color:var(--green)}
+@media(max-width:760px){
+  .admin-page .bar{padding:0 14px;height:58px;gap:10px}
+  .admin-grid{display:block;padding:0 16px}
+  .admin-grid nav{position:static;display:flex;gap:0;justify-content:space-between;margin:18px 0 28px}
+  .admin-grid nav strong{display:none}
+  .admin-grid nav a{font-size:13px;padding:8px 5px}
+  .admin-page #reviewDesk h1{font-size:23px}
+  #reviewButton{padding:5px;font-size:12px}
+  #shelfBar:has(#reviewButton:not([hidden])) .issue-link{display:none}
+}
+@media(max-width:390px){#shelfBar:has(#reviewButton:not([hidden])) .logo svg{display:none}}
+#reviewDesk .participate{display:flex;gap:5px;margin:16px 0}
+#reviewDesk .participate button{border:0;color:var(--muted)}
+#reviewDesk .participate button.active{background:#e6eee8;color:var(--green);font-weight:600}
+#reviewDesk .review-row>div{min-width:0;flex:1}
+#reviewDesk #reviewCommand textarea{font:17px/1.7 var(--serif);padding:16px;min-height:110px;resize:vertical}
+#reviewCommand .review-row button:first-child{background:var(--green);color:var(--paper)}
+#reviewCommand .review-row{justify-content:flex-start}
+#reviewDesk .participate{flex-wrap:wrap;gap:2px}
+#reviewDesk .participate button{padding:8px}
+#reviewDesk .intake-fields{margin-top:10px}
+#reviewDesk .chapter-picks{max-height:28vh;overflow:auto}
+#reviewDesk .chapter-picks label{margin:6px 0}
+#reviewDesk textarea{min-height:80px}
+#reviewDesk a{color:var(--green)}

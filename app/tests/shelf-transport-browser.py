@@ -223,6 +223,8 @@ def check_favorite_download(browser):
         f.server_log.clear();f.direct_log.clear()
         card.get_by_role("button",name=SHARED+" · 收藏",exact=True).click()
         private.click()
+        expect(card).to_have_count(0)
+        page.locator('#privateFolders [data-folder=stars]').click()
         expect(card).to_contain_text("仅收藏 · 未下载")
         expect(card.get_by_role("button",name=SHARED+" · 获取",exact=True)).to_be_visible()
         assert not any("manifest.json" in path or "/原文/" in path for path in f.server_log+f.direct_log)

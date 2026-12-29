@@ -37,6 +37,10 @@ function validatedChapterOrder(declared,actual){
   for(const id of declared){if(typeof id!=='string'||!expected.has(id)||seen.has(id))return null;seen.add(id);}
   return declared.slice();
 }
+const coverLocations=[
+  ['数据/资源',['svg','jpg','png','webp','jpeg'].map(ext=>'封面.'+ext)],
+  ...['图片','images'].map(sub=>['数据/资源/原文/'+sub,['jpg','jpeg','png','webp'].map(ext=>'cover.'+ext)])
+];
 async function prepare(id,summary,input,declaredChapters){
   fail(safeId(id));const {files,total}=normalizedFiles(input);
   let chapters=[];const explicitOrders=new Map(),editionPaths=new Map();let project={};
@@ -65,24 +69,45 @@ async function prepare(id,summary,input,declaredChapters){
   const editions=[...editionPaths.keys()].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   const edition=(editions.includes(project.edition)?project.edition:editions.includes(summary?.edition)?summary.edition:editions[0])||'V1';
   if(!editions.length)editions.push(edition);
-  const coverPath=[...files.keys()].find(p=>/^数据\/资源\/封面\.(svg|png|jpe?g|webp)$/i.test(p));
+  const coverPath=coverLocations.flatMap(([dir,names])=>names.map(name=>dir+'/'+name)).find(path=>files.has(path));
   const languageMap=plain(project.edition_languages)?Object.fromEntries(Object.entries(project.edition_languages).filter(([k,v])=>editions.includes(k)&&typeof v==='string'&&v.length<=64)):{};
   const translation_languages=[...new Set([...editionPaths].filter(([,n])=>n).map(([e])=>languageMap[e]||project.target_language).filter(v=>typeof v==='string'&&v.length<=64))];
   const manifest={schema:1,id,edition,chapters,bytes:total,files:await Promise.all([...files].map(async([path,data])=>({path,bytes:data.byteLength,sha256:await sha(data)})))};
   const title=String(project.title||summary?.title||'未命名书籍').slice(0,480),author=String(project.author||summary?.author||'').slice(0,480);
-  const record={id,summary:{...summary,id,title,author,start:chapters.includes(project.start)?project.start:chapters[0],edition,editions,source_language:project.source_language||summary?.source_language||null,translation_languages,edition_languages:languageMap,description:project.description||summary?.description||'',local:true,cover:!!coverPath,coverPath},manifest};
+  const record={id,summary:{...summary,id,title,author,source_only:![...editionPaths.values()].some(Boolean),processing_status:project.processing_status,start:chapters.includes(project.start)?project.start:chapters[0],edition,editions,source_language:project.source_language||summary?.source_language||null,translation_languages,edition_languages:languageMap,description:project.description||summary?.description||'',local:true,cover:!!coverPath,coverPath},manifest};
   return {record,files};
 }
 // Standard portable ZIP: no encryption, ZIP64, spanning, symlink, unsafe paths,
 // duplicate files or uncontrolled expansion. Central-directory sizes are bounded.
 function crc32(bytes){let c=0xffffffff;for(const b of bytes){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;}
+// Small, uncompressed UTF-8 ZIP for the same validated files the reader imports.
+export async function portableBook({id,summary,files}){
+  const prepared=await prepare(id,summary,files);
+  const chunks=[],directory=[];
+  let offset=0,dirSize=0;
+  const header=(size,fields)=>{
+    const bytes=new Uint8Array(size),v=new DataView(bytes.buffer);
+    for(const [at,value,wide] of fields)v[wide?'setUint32':'setUint16'](at,value,true);
+    return bytes;
+  };
+  for(const [path,data] of [...prepared.files,['manifest.json',enc.encode(JSON.stringify(prepared.record.manifest))]]){
+    const name=enc.encode(path),crc=crc32(data),n=data.length;
+    const file=header(30,[[0,0x04034b50,1],[4,20],[6,2048],[12,33],[14,crc,1],[18,n,1],[22,n,1],[26,name.length]]);
+    const entry=header(46,[[0,0x02014b50,1],[4,20],[6,20],[8,2048],[14,33],[16,crc,1],[20,n,1],[24,n,1],[28,name.length],[42,offset,1]]);
+    chunks.push(file,name,data);directory.push(entry,name);
+    offset+=30+name.length+n;dirSize+=46+name.length;
+  }
+  const count=directory.length/2;
+  fail(offset+dirSize+22<=maxFile,'书包超过导入大小上限');
+  return new Blob([...chunks,...directory,header(22,[[0,0x06054b50,1],[8,count],[10,count],[12,dirSize,1],[16,offset,1]])],{type:'application/zip'});
+}
 async function inflateBounded(data,n){
   const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
   const out=new Uint8Array(n);let pos=0;
   try{while(true){const {value,done}=await stream.read();if(done)break;fail(pos+value.length<=n,'ZIP 解压长度不符');out.set(value,pos);pos+=value.length;}fail(pos===n);return out;}
   finally{await stream.cancel().catch(()=>{});}
 }
-async function unzip(file){
+export async function unzip(file){
   fail(file.size<=maxFile,'ZIP 文件超过大小上限');const bytes=new Uint8Array(await file.arrayBuffer()),v=new DataView(bytes.buffer);
   const u16=i=>v.getUint16(i,true),u32=i=>v.getUint32(i,true);
   let e=bytes.length-22;for(;e>=Math.max(0,bytes.length-65557);e--)if(u32(e)===0x06054b50&&e+22+u16(e+20)===bytes.length)break;
@@ -235,12 +260,12 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     }
     return names.sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   }
-  async function indexBook(root,data,key,relativeName){
+  async function indexBook(root,data,key,relativeName,libraryName){
     const original=await getChild(data,'原文');if(!original)return null;
     let chapters=await chapterNames(original);if(!chapters.length)return null;
     const project=await fileJSON(data,'项目.json')||{};
     fail(plain(project));
-    const managed=/^openbook-[A-Za-z0-9_.-]{1,48}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(root.name);
+    const managed=/^openbook-[A-Za-z0-9_.-]{1,48}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(root.name)||/ \[ob-[a-f0-9]{8}\]$/.test(root.name);
     const stored=await fileJSON(root,'manifest.json');
     if(managed&&!stored)return null;
     // A linked library is indexed by filenames, not by reading every chapter.
@@ -258,13 +283,18 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     const edition=[project.edition,stored?.edition,...editions].find(e=>editions.includes(e))||'V1';
     const translated=editions.slice();
     if(!editions.length)editions.push(edition);
-    const coverDir=await getChild(data,'资源');
     let coverPath;
-    if(coverDir){
-      for(const ext of ['svg','png','jpg','jpeg','webp']){
-        const name='封面.'+ext;
-        if(await getFile(coverDir,name)){coverPath='数据/资源/'+name;break;}
+    for(const [dir,names] of coverLocations){
+      let folder=data;
+      for(const part of dir.split('/').slice(1)){
+        folder=await getChild(folder,part);
+        if(!folder)break;
       }
+      if(!folder)continue;
+      for(const name of names){
+        if(await getFile(folder,name)){coverPath=dir+'/'+name;break;}
+      }
+      if(coverPath)break;
     }
     const languages=plain(project.edition_languages)?project.edition_languages:{};
     const edition_languages=Object.fromEntries(editions.filter(e=>typeof languages[e]==='string').map(e=>[e,languages[e]]));
@@ -272,6 +302,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     const summary={id,title:String(project.title||root.name).slice(0,480),author:String(project.author||'').slice(0,480),
       start:chapters.includes(project.start)?project.start:chapters[0],edition,editions,source_language:project.source_language||null,
       translation_languages,edition_languages,description:project.description||'',public_tags:Array.isArray(project.public_tags)?project.public_tags:[],
+      source_only:!translated.length,processing_status:project.processing_status,library_path:[libraryName,relativeName].filter(Boolean).join('/'),
       local:true,storage:'folder',cover:!!coverPath,coverPath};
     if(typeof stored?.library_source==='string')summary.library_source=stored.library_source;
     if(typeof stored?.source_revision==='string')summary.source_revision=stored.source_revision;
@@ -282,7 +313,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     async function index(root,relativeName){
       try{
         const data=await getChild(root,'数据');if(!data)return;
-        const record=await indexBook(root,data,key,relativeName);
+        const record=await indexBook(root,data,key,relativeName,selected.name);
         if(!record)return;
         const previous=records.get(record.id);
         if(!previous||record.order>previous.order||(record.order===previous.order&&root.name>previous.root.name))records.set(record.id,record);
@@ -348,7 +379,9 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     fail(await permission(selected)==='granted','文件夹写入权限已失效，请在私人书架重新授权，或取消关联后使用浏览器存储');
     // A random, fresh child avoids any collision with a user-owned book folder.
     // The manifest is published last; an incomplete directory is not imported.
-    const folderName='openbook-'+result.record.id.slice(0,48)+'-'+crypto.randomUUID();
+    const {id,summary}=result.record,nonce=crypto.randomUUID();
+    const label=Array.from(summary.title.replace(/[^\p{L}\p{M}\p{N} _·《》「」-]+/gu,' ').trim()).slice(0,40).join('').trim();
+    const folderName=id.startsWith('text-')&&label?label+' [ob-'+nonce.slice(0,8)+']':'openbook-'+id.slice(0,48)+'-'+nonce;
     fail(!await getChild(selected,folderName)&&!await getFile(selected,folderName),'新目录名称意外冲突，请重试');
     await checkDestination();const root=await selected.getDirectoryHandle(folderName,{create:true});
     async function writeFile(path,bytes){

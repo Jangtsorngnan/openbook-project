@@ -3,12 +3,12 @@
   const catalogSourcePref='obl.catalogSource', privateSourcePref='obl.privateSource';
   privatePicker.onchange=()=>{rememberPref(privateSourcePref,privatePicker.value);syncPrivateSource();};
   const status=$('#sourcesStatus'), results=$('#catalogBooks');
-  const labels={official:'官方',community:'社区',custom:'自定义'};
+  const labels={official:'官方',community:'社区',custom:'非官方'};
   function appendSourceOption(select,source){
     const name=labels[source.kind]+(source.category?' · '+source.category:'');
     let group=Array.from(select.children).find(child=>child.tagName==='OPTGROUP'&&child.label===name);
     if(!group){group=el('optgroup');group.label=name;select.append(group)}
-    const option=el('option',source.name);
+    const option=el('option',source.name+(source.kind==='custom'?'（非官方）':''));
     option.value=source.id;option.title=source.description||'';group.append(option);
   }
   let sources=[], copies=[], page=0, generation=0, searchTimer;
@@ -233,6 +233,7 @@
     privatePicker.value=sources.find(s=>s.id===preferred)?.id||sources[0]?.id||'';
     syncPrivateSource();
     $('#downloadedBooks').replaceChildren();
+    if(shelf==='catalog')return;
     for(const book of (await local.books()).filter(b=>b.storage!=='folder')){
       const row=el('li');row.append(el('span',book.title),button('移除副本',async()=>{await local.removeBook(book.id);await route();await browserSources()},book.title+' · 移除副本'));$('#downloadedBooks').append(row);
     }
@@ -292,11 +293,76 @@
   $('#directoryAuthorize').onclick=()=>updateDirectory(async local=>{await local.requestDirectoryAccess();return local.syncDirectory();},{returnToShelf:true});
   $('#directorySync').onclick=()=>updateDirectory(local=>local.syncDirectory());
   $('#directoryForget').onclick=()=>updateDirectory(local=>local.forgetDirectory());
+  let work=null,request=null;
+  const workStatus=$('#workStatus'),workPreview=$('#workPreview');
+  function resetWork(){
+    request?.abort();request=null;work=null;workPreview.hidden=true;workStatus.textContent='';
+    $('#workForm button').disabled=false;
+  }
+  dialog.addEventListener('close',()=>{resetWork();$('#workForm').reset()});
+  $('#workForm').oninput=resetWork;
+  $('#workForm').onsubmit=event=>{
+    event.preventDefault();previewWork(new FormData(event.currentTarget).get('url').trim());
+  };
+  $('#workFile').onchange=e=>{
+    const file=e.target.files[0];if(!file)return;
+    e.target.value='';$('#workForm').reset();previewWork(file);
+  };
+  async function previewWork(input){
+    resetWork();
+    const controller=request=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),16000);
+    $('#workForm button').disabled=true;workStatus.textContent='正在读取…';
+    try{
+      const {readWork}=await import('./text-sources.js?v=3');
+      const result=await readWork(input,controller.signal);
+      if(request!==controller)return;
+      work=result;
+      workPreview.querySelector('strong').textContent=[work.summary.title,work.summary.author].filter(Boolean).join(' · ');
+      workPreview.querySelector('p').textContent=work.preview;
+      workPreview.querySelector('small').textContent=[work.summary.public_source,work.summary.processing_status==='raw'?'未清洗':'程序初洗',work.summary.public_source==='维基文库'?'仅本页正文':''].filter(Boolean).join(' · ');
+      workPreview.hidden=false;workStatus.textContent='';
+    }catch(e){if(request===controller)workStatus.textContent=controller.signal.aborted?'读取超时，请稍后重试':e instanceof SyntaxError?'文件格式有误':e instanceof TypeError?'读取失败，请检查链接或文件':e.message}
+    finally{clearTimeout(timer);if(request===controller)$('#workForm button').disabled=false;}
+  }
+  $('#zipWork').onclick=async()=>{
+    const item=work;if(!item)return;
+    try{
+      const {portableBook}=await import('./browser-library.js?v=12');
+      const zip=await portableBook(item);
+      if(work!==item)return;
+      const a=el('a');a.href=URL.createObjectURL(zip);a.download=item.summary.title+'.zip';a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    }catch(e){workStatus.textContent=e.message}
+  };
+  $('#saveWork').onclick=async()=>{
+    const item=work;if(!item)return;
+    const btn=$('#saveWork');btn.disabled=true;
+    try{
+      const local=await browserApi();
+      if(!local||(await local.directoryStatus()).permission!=='granted')throw Error('请先授权本地书库，或直接下载书籍包');
+      if(work!==item)return;
+      const destination=local.captureDestination();
+      if((await local.books()).some(b=>b.id===item.id))throw Error('本地书库已有此版本');
+      if(work!==item)return;
+      await local.saveBook({...item,destination});
+      localReader=null;dialog.close();selectShelf('local');folders.local();await route();
+      message('已存到本地书库');
+    }catch(e){workStatus.textContent=e.message}
+    finally{btn.disabled=false}
+  };
   $('#importLocalBooks').onchange=e=>browserImport(e.target);
   $('#importLocalFiles').onchange=e=>browserImport(e.target);
   $('#sourcesButton').onclick=()=>{
     $('#copiesStatus').textContent='';
-    dialog.showModal();$('#browserImport').hidden=false;$('#clearCatalog').hidden=browserMode;refreshDirectoryUI().catch(()=>{});
+    const personal=shelf==='local';
+    $('#sourcesTitle').textContent=personal?'导入与订阅':'添加订阅';
+    $('#browserImport').hidden=$('#sourceCopies').hidden=!personal;
+    $('#sourceOptions').open=!personal;
+    $('#clearCatalog').hidden=browserMode;
+    $('#importWork').hidden=!personal;
+    dialog.showModal();
+    if(personal)refreshDirectoryUI().catch(()=>{});
     if(browserMode)browserSources().catch(e=>$('#copiesStatus').textContent=e.message);
     else mutate('正在读取…',async()=>{await loadSources();drawCopies()});
   };
@@ -358,7 +424,7 @@
     const form=event.currentTarget;
     const input=Object.fromEntries(new FormData(form));
     if(browserMode){(async()=>{
-      try{const local=await browserApi();const added=await local.addSubscription(input.name,input.url);rememberPref(privateSourcePref,added.id);form.reset();remoteReader=null;await route();await browserSources(added.id);$('#copiesStatus').textContent='已添加订阅'}catch(e){$('#copiesStatus').textContent=e.message}
+      try{const local=await browserApi();const added=await local.addSubscription(input.name,input.url);rememberPref(privateSourcePref,added.id);form.reset();remoteReader=null;await route();await browserSources(added.id);$('#copiesStatus').textContent='已添加非官方订阅'}catch(e){$('#copiesStatus').textContent=e.message}
     })();return}
     mutate('正在添加来源…',async()=>{
       const result=await api('libraries','POST',input);

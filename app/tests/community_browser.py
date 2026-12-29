@@ -31,13 +31,16 @@ def desk(page,origin,errors):
     state=page.request.get(origin+"/api/books")
     assert state.ok and state.json().get("review_available") is True, "real /api/books lacks review_available"
     try:
-        # The real entry point is in the shelf's More menu.
-        details=page.locator("#advancedSearch")
-        expect(details.locator(":scope > summary")).to_be_visible(timeout=10000)
-        if not details.evaluate("el=>el.open"):
-            details.locator(":scope > summary").click()
-        expect(page.locator("#reviewButton")).to_be_visible(timeout=10000)
-        page.locator("#reviewButton").click()
+        if state.json().get("admin"):
+            page.get_by_role("button",name="管理后台").click()
+            page.wait_for_url("**/web/admin.html")
+            expect(page.locator("#shelf")).to_have_count(0)
+            page.get_by_role("link",name="投稿队列").click()
+        else:
+            page.get_by_role("button",name="参与",exact=True).click()
+            page.get_by_role("button",name="投稿",exact=True).click()
+            page.get_by_text("其他方式",exact=True).click()
+            page.get_by_role("button",name="申请单章校订").click()
         dlg=page.locator("#reviewDesk")
         expect(dlg).to_be_visible(timeout=10000)
         return dlg
@@ -158,7 +161,7 @@ def e2e(binary, chromium, width):
                 # Archive toggle only shows closed records; active candidate stays active.
                 a.get_by_role("button",name="‹ 投稿队列").click()
                 command=a.locator("#reviewCommand")
-                command.locator(":scope > summary").click()
+                admin.get_by_role("link",name="AI 总控").click()
                 command.get_by_label("管理模型接收方").select_option(profile["id"])
                 command.get_by_text("选择稿件 · 0",exact=True).click()
                 command.get_by_role("checkbox",name="选择稿件 "+other["id"],exact=True).check()
@@ -179,13 +182,13 @@ def e2e(binary, chromium, width):
                 a.get_by_role("button",name="返回队列").click()
                 expect(a.locator(".review-open")).to_have_count(1)
                 expect(a.locator(".review-open").filter(has_text=sub["id"][:8])).to_be_visible()
-                a.get_by_role("button",name="历史记录").click()
+                admin.get_by_role("link",name="历史记录").click()
                 expect(a.locator(".review-open")).to_have_count(1)
                 expect(a.locator(".review-open").filter(has_text=other["id"][:8])).to_be_visible()
-                a.get_by_role("button",name="当前投稿").click()
+                admin.get_by_role("link",name="投稿队列").click()
                 expect(a.locator(".review-open").filter(has_text=sub["id"][:8])).to_be_visible()
                 # Manual preview in the same desk must not call a model.
-                a.get_by_role("button",name="书稿审校").click()
+                admin.get_by_role("link",name="书稿审校").click()
                 a.get_by_label("审校接收方").select_option("")
                 a.get_by_label("抽检种子").fill("fixed-synthetic")
                 a.get_by_label("抽检段数").fill("2")
@@ -272,8 +275,7 @@ def manager_e2e(binary,chromium,width):
             admin.goto(origin)
             a=desk(admin,origin,errors)
             command=a.locator("#reviewCommand")
-            expect(command.locator(":scope > summary")).to_be_visible()
-            command.locator(":scope > summary").click()
+            admin.get_by_role("link",name="AI 总控").click()
             command.get_by_text("选择稿件 · 0",exact=True).click()
             command.get_by_role("checkbox",name="选择稿件 "+sub["id"],exact=True).check()
             command.get_by_label("管理命令").fill("审查所列投稿，建议授权")
@@ -325,12 +327,122 @@ def manager_e2e(binary,chromium,width):
             browser.close()
     print("PASS external manager workflow (AI off) at",width,flush=True)
 
+def intake_e2e(binary,chromium,width):
+    with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
+        data=Path(tmp)/"site"
+        setup(data)
+        before=trees(data)
+        with server(data,binary) as c:
+            b=pw.chromium.launch(executable_path=chromium)
+            errors=[]
+            p=b.new_page(viewport={"width":width,"height":850},service_workers="block")
+            p.set_default_timeout(6000)
+            p.on("dialog",lambda d:d.accept())
+            p.on("pageerror",lambda e:errors.append(str(e)))
+            url=f'http://127.0.0.1:{c.port}'
+            probes=[]
+            def reject_remote(route):
+                address=route.request.url
+                if address.startswith(url+"/") and "/api/public-" not in address:
+                    return route.continue_()
+                probes.append(urlsplit(address).path)
+                route.abort()
+            p.route("**/*",reject_remote)
+            p.goto(url)
+            picker=p.locator("#publicSourcePicker")
+            expect(picker).to_have_value("local-shared")
+            expect(picker.locator("option").first).to_have_text("本站书库")
+            expect(p.locator("#grid .book-link")).to_have_count(1)
+            assert not probes,probes
+            github=picker.locator("option").nth(1).get_attribute("value")
+            p.goto(url+"/?source="+github)
+            expect(p.locator("#sourceAvailability")).to_contain_text("订阅源暂不可用")
+            expect(p.locator("#grid .book-link")).to_have_count(1)
+            expect(picker).to_have_value(github)
+            assert probes
+            p.goto(url)
+            def click(t):p.get_by_role("button",name=t,exact=True).click()
+            click('参与')
+            click('投稿')
+            g=p.locator('#reviewDesk')
+            g.get_by_placeholder("书名",exact=True).fill('测试新书')
+            g.get_by_placeholder('GitHub、Gitee 或 HTTP(S) 地址').fill('https://gitee.com/test/books')
+            g.get_by_role('checkbox').check()
+            click('匿名投稿')
+            token=g.get_by_label('私密回执',exact=True).input_value()
+            click('查看进度')
+            expect(g).to_contain_text('待审核')
+            items=c.ok('intake_list')['items']
+            assert len(items)==1
+            item=items[0]
+            assert c.guest('intake_detail',{'id':item['id']})[0]==403
+            a=b.new_page(service_workers='block')
+            a.set_default_timeout(4000)
+            a.on("dialog",lambda d:d.accept())
+            a.context.add_cookies([{'name':c.cookie.split('=')[0],'value':c.cookie.split('=',1)[1],'url':url}])
+            a.goto(url+'/web/admin.html?view=queue')
+            a.locator('.review-open').first.click()
+            expect(a.locator('#reviewDesk')).to_contain_text('https://gitee.com/test/books')
+            a.get_by_placeholder('回复投稿人，可附处理链接').fill('已收到')
+            a.get_by_role('button',name='完成处理').click()
+            expect(a.locator('#reviewDesk')).to_contain_text('暂无待处理')
+            g.get_by_role('button',name='刷新').click()
+            expect(g).to_contain_text('已收到')
+
+            click('关闭')
+            p.goto(url+'/?mode=desk#/read/cross-runtime/C001')
+            p.locator('#more').click()
+            click('提交我的版本')
+            g.get_by_role('checkbox').check()
+            click('匿名投稿')
+
+            expect(g.get_by_label('私密回执',exact=True)).to_be_visible(timeout=3000)
+            id=c.ok('intake_list')['items'][0]['id']
+            d=c.ok('intake_detail',{'id':id})['data']['payload']
+            assert len(d['chapters'])==2 and d['chapters'][0]['translations'][FIRST]==BEFORE[FIRST]
+            assert "Original one" not in json.dumps(d)
+            click('关闭')
+            p.locator('#more').click()
+            click('提交我的版本')
+            g.get_by_label("提交范围").select_option("some")
+            g.locator(".chapter-picks input").first.check()
+            g.get_by_label("确认投稿权利").check()
+            click("匿名投稿")
+            expect(g.get_by_label('私密回执',exact=True)).to_be_visible()
+            detail=lambda i:c.ok("intake_detail",{"id":i["id"]})["data"]["payload"]
+            assert any(len(detail(i)['chapters'])==1 for i in c.ok('intake_list')['items'])
+            click('关闭')
+            p.evaluate("d=>localStorage.setItem('obl.edits.1.'+JSON.stringify(d[0]),JSON.stringify(d[1]))",
+                [[KEY,EDITION],[{"chapter":CHAPTER,"id":FIRST,"text":NEW,"previous":BEFORE[FIRST]}]])
+            p.reload()
+            p.locator('#more').click()
+            click('提交我的版本')
+            g.get_by_label("提交范围").select_option("changes")
+            g.get_by_label("确认投稿权利").check()
+            click("匿名投稿")
+            expect(g.get_by_label('私密回执',exact=True)).to_be_visible()
+            assert any(detail(i).get("changes",[{}])[0].get("text")==NEW for i in c.ok('intake_list')['items'])
+            click('关闭')
+            p.locator('#more').click()
+            click('反馈本书')
+            g.locator("textarea").fill('测试书的反馈')
+            click('匿名反馈')
+            expect(g.get_by_label('私密回执',exact=True)).to_be_visible()
+            click('查看进度')
+            click('撤回投稿')
+            expect(g).to_contain_text('已撤回')
+            assert trees(data)==before and not errors,errors
+            assert g.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+            b.close()
+    print("PASS contribution inbox at",width,flush=True)
+
 if __name__=="__main__":
     parser=ArgumentParser(description=__doc__)
     parser.add_argument("--rust-bin",type=Path,required=True)
     parser.add_argument("--chromium",default="/usr/bin/chromium")
     args=parser.parse_args()
     for width in (390,1440):
+        intake_e2e(args.rust_bin.resolve(strict=True),args.chromium,width)
         e2e(args.rust_bin.resolve(strict=True),args.chromium,width)
         manager_e2e(args.rust_bin.resolve(strict=True),args.chromium,width)
 

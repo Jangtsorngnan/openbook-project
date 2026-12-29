@@ -238,6 +238,8 @@ def exercise(binary, automation, root):
                     page.screenshot(path=dest/f'web-tools-{width}.png')
                 page.locator('#aiTools summary').click()
                 page.locator('[data-ai-tab=settings]').click()
+                expect(page.locator('#aiQuoteMode')).to_have_value('both')
+                page.locator('#aiQuoteMode').select_option('custom')
                 page.locator('#aiApiKey').fill('synthetic-not-a-real-secret')
                 page.locator('#aiSaveBtn').click()
                 assert 'synthetic-not-a-real-secret' not in page.evaluate('JSON.stringify(localStorage)')

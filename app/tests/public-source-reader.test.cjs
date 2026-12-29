@@ -336,7 +336,7 @@ test('automatic live catalog probes are bounded to eight seconds, ordinary files
 
 
 const privateCode=shaCode+'\n'+fs.readFileSync(path.join(__dirname,'../web/browser-library.js'),'utf8')
-  .replace('export async function openBrowserLibrary','async function openBrowserLibrary')
+  .replaceAll('export async function ','async function ')
   .replace("import {sha256 as sha} from './sha256.js?v=1';",'const sha=sha256;');
 const privateFixture=(script,values={})=>vm.runInNewContext(privateCode+';'+script,{TextEncoder,TextDecoder,Map,Set,Uint8Array,ArrayBuffer,crypto:webcrypto,...values});
 const plainJSON=value=>JSON.parse(JSON.stringify(value));
@@ -376,4 +376,15 @@ test('public acquisition passes the validated manifest order into private storag
   const reader=await f.open(0,local),id=(await reader.request('books')).books[0].id;
   await reader.save(id);
   assert.deepEqual(plainJSON(saved.chapters),['C020','C001']);
+});
+
+test('single-page book ZIP preserves source metadata and UTF-8 text through import',async()=>{
+  const enc=new TextEncoder(),input=new Map([
+    ['数据/项目.json',enc.encode(JSON.stringify({title:'山水',source_revision:123}))],
+    ['数据/原文/C001.json',enc.encode(JSON.stringify([{id:'C001-B0001',kind:'paragraph',text:'山水'}]))]
+  ]);
+  const file=await privateFixture('portableBook({id:"demo",summary:{},files:input})',{input,Blob,DataView});
+  const files=await privateFixture('unzip(file)',{file,DataView});
+  assert.ok(files.has('manifest.json'));
+  for(const [name,content] of input)assert.deepEqual(files.get(name),content);
 });

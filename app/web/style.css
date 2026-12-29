@@ -21,6 +21,7 @@ h1{font-size:36px;line-height:1.35;margin-top:7px}
 .card:has(:is(a,.actionable,.catalog-actions button:first-child):hover) .cover{transform:translateY(-4px)}
 .cover:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#0003,transparent 3%,#fff1 4%,#0002 4.7%,transparent 6%),repeating-linear-gradient(97deg,#fff0 0 2px,#fff1 3px);opacity:.68;pointer-events:none}
 .cloth0{--cloth:#31574e}.cloth1{--cloth:#944f3c}.cloth2{--cloth:#344d67}.cloth3{--cloth:#917040}
+.cloth4{--cloth:#63485d}.cloth5{--cloth:#416771}.cloth6{--cloth:#666943}.cloth7{--cloth:#733c40}
 .cover strong{position:relative;font:600 clamp(18px,1.94vw,28px)/1.5 var(--serif);letter-spacing:.05em;display:block;text-wrap:balance;overflow-wrap:anywhere}
 .cover small{position:absolute;left:12%;bottom:7%;font:12px var(--serif);letter-spacing:.06em}
 .cover svg{position:absolute;width:100%;height:58%;top:29%;left:0;opacity:.78;z-index:-1}
@@ -30,6 +31,8 @@ h1{font-size:36px;line-height:1.35;margin-top:7px}
 #empty{text-align:center;color:var(--muted);padding:12vh 0}
 dialog{border:none;border-radius:16px;padding:24px;width:min(390px,92vw);color:var(--ink);background:var(--paper);box-shadow:0 10px 50px #0a2d1e29}
 dialog::backdrop{background:#1c302747;backdrop-filter:blur(3px)}
+#login .remember-device{display:flex;align-items:center;gap:7px;margin:14px 0;color:var(--muted);font-size:14px;cursor:pointer}
+#rememberDevice{width:16px;height:16px;margin:0;accent-color:var(--green)}
 .dlgTitle{font:20px var(--serif);margin-bottom:16px}.dlgTitle button{font:23px system-ui;color:var(--muted)}
 dialog input:not([type=checkbox]):not([type=radio]),textarea{background:#fffefb;width:100%;border-radius:7px;border:1px solid #ccd7cf;padding:12px;outline-color:var(--green);font-size:16px}.ok{width:100%;padding:10px}.ok:hover:not(:disabled){background:#294f41}
 .error{color:#963e32;margin:10px 0}textarea{font:17px/1.65 var(--serif);resize:vertical}
@@ -253,3 +256,41 @@ html.eink-mode #notice{
   #shelf{padding:28px 15px}
   .books{gap:30px 16px}
 }
+
+#privateFolders{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-16px 0 28px;font-size:14px}
+#privateFolders :is(select,button){font:inherit;color:var(--muted);background:none;border:0;border-radius:7px;max-width:100%;padding:7px 10px}
+#privateFolders select{border:1px solid var(--line);max-width:min(52vw,20em)}
+#privateFolders button:is([aria-pressed=true],:hover){color:var(--green);background:var(--accent-soft,#eaf0ea)}
+#privateFolders [aria-pressed=true]{font-weight:600}
+#grid:has(.book-group){display:block}
+.book-group{border-top:1px solid var(--line)}
+.book-group>summary{cursor:pointer;color:var(--green);padding:17px 2px}
+.book-group>.books{padding:8px 0 30px}
+.file-book{max-width:9em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px;color:var(--muted);padding:5px 2px}
+#folderDialog{width:min(90vw,380px);padding:24px;border-radius:16px}
+#folderForm,#workForm,#workPreview{display:grid;gap:12px}
+#folderForm :is(select,input),#workForm input{min-width:0;width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font:inherit}
+#folderForm .dlgTitle{overflow-wrap:anywhere}
+#folderForm .options{justify-content:flex-end}
+#folderForm #deleteFolder{margin-right:auto}
+#importWork{border-top:1px solid var(--line);padding:14px 0}
+#importWork summary{color:var(--green);cursor:pointer}
+#workForm{grid-template-columns:minmax(0,1fr) auto;margin-top:12px}
+#workPreview{margin-top:14px;overflow-wrap:anywhere}
+#workPreview p{color:var(--muted);font-size:14px;white-space:pre-line;margin:0}
+#workPreview button{justify-self:start}
+@media(max-width:740px){#privateFolders{margin:-6px 0 20px;gap:4px}#privateFolders :is(select,button){font-size:13px;padding:7px}}
+
+
+.work-local{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:10px}
+.work-local small,#workPreview small,#taskFolder,#taskAction{color:var(--muted);font-size:13px}
+#workTask form{display:grid;gap:14px;overflow-wrap:anywhere}
+#workTask .dlgTitle{margin:0}
+#workTask p{line-height:1.65;margin:0}
+#workTask label{display:flex;align-items:center;gap:14px;font-size:14px}
+#taskLanguage{flex:1;min-width:0;font:inherit;background:none;color:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:7px}
+#workTask .options{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#taskCopy{background:var(--green);color:var(--paper);padding:9px 14px;font-size:14px;border-radius:8px}
+#taskWrite{padding:8px;font-size:14px}
+#tb-center #sourceTask{white-space:nowrap;color:var(--green);font-size:13px;padding:5px 8px}
+@media(max-width:420px){#workForm{gap:6px}#workForm input{font-size:13px}#tb-center #sourceTask{padding:4px}}

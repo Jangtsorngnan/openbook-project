@@ -48,6 +48,13 @@ test('legacy layout migrates while version settings do not leak between equally 
 test('equal counts and clause partition guesses never produce a false exact marker',()=>{
   const scope=vm.createContext({});
   vm.runInContext(extract('  const sentenceMap =','  function fragSerializedLength')+'\nglobalThis.map=sentenceMap;',scope);
+  const zh='因此，我希望读者能从这本书中学到方法，独立探索后面的内容。';
+  const en='My hope, therefore, is that students can learn from this book and explore the following chapters on their own.';
+  const {hint}=scope.map(zh,en,0,8,false);
+  assert.ok(en.slice(hint.start,hint.end).startsWith('My hope'));
+  assert.ok(hint.end<en.indexOf('explore'));
+  assert.ok(scope.map(en,zh,3,7,true).hint.start===0);
+  assert.ok(!scope.map(zh,en,0,zh.length,false).hint);
   const approx=(source,target,near)=>assert.ok(scope.map(source,target,0,near,true).spans.every(s=>s.mode==='approx'));
   approx('甲，乙。丙。','甲。乙，丙。',1);
   approx('甲，乙。丙。','甲。乙。丙。',2);

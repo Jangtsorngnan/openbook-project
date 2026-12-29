@@ -223,8 +223,79 @@ def exercise(binary,automation,root):
         expect(first.locator('.reading-note')).to_have_text('English linked note')
         page.close()
         exercise_mobile_pure(browser,origin,bookid)
+        exercise_focus_and_save(browser,origin,bookid)
     browser.close()
     print('PASS concrete reference: original, same-language and English editions; cold copy, linked and cross-chapter notes, retries, paired AI and private draft isolation')
+
+
+def exercise_focus_and_save(browser,origin,bookid):
+    for width in (390,1440):
+        page=browser.new_page(viewport={'width':width,'height':844},has_touch=width==390,service_workers='block')
+        page.set_default_timeout(4000)
+        page.route('**/api/public-sources',lambda r:r.fulfill(json=[],headers={'X-OpenBook-Registry':'configured'}))
+        page.goto(origin+'/?mode=desk#/read/'+bookid+'/C003')
+        block=page.locator('.blk[data-id=C003-P001]')
+        expect(block).to_be_visible()
+        for fraction in (.45,.98):
+            page.locator('#reader-wrap').evaluate('(e,f)=>e.scrollTop=(e.scrollHeight-e.clientHeight)*f',fraction)
+            page.wait_for_timeout(180)
+            page.locator('.blk.focus').click()
+            page.keyboard.type('draft')
+            page.keyboard.press('Shift+ArrowLeft')
+            page.wait_for_timeout(120)
+            snapshot="()=>[document.querySelector('#reader-wrap').scrollTop,document.querySelector('.blk.focus').dataset.id,getSelection().toString()]"
+            before=page.evaluate(snapshot)
+            assert before[0]>0 and before[2]=='t',before
+            page.locator('#btn-save' if width>900 else '#lock').click()
+            page.wait_for_timeout(140)
+            assert page.evaluate(snapshot)==before,(before,page.evaluate(snapshot))
+            if width<900:page.locator('#lock').click()
+        if width<900:
+            page.locator('#lock').click()
+            page.evaluate('getSelection().removeAllRanges()')
+            for selector in ('.ws-row.focus .ws-src','.blk.focus'):
+                text=page.locator(selector)
+                text.evaluate("e=>e.scrollIntoView({block:'start'})")
+                page.wait_for_timeout(200)
+                text.tap(position={'x':64,'y':20})
+                assert page.evaluate("!CSS.highlights.has('sent-selected')")
+                text.tap(position={'x':64,'y':20})
+                page.wait_for_function("()=>CSS.highlights.has('sent-selected')&&(CSS.highlights.has('sent-exact')||CSS.highlights.has('sent-approx'))")
+                assert page.evaluate("document.querySelector('.blk.focus').dataset.id===document.querySelector('.ws-row.focus').dataset.id")
+            choose_view(page,'parallel')
+            page.locator('#size').click()
+            page.locator('#pair-layout [data-pair=columns]').click()
+            page.locator('#preferences button[aria-label=关闭]').click()
+            page.reload()
+            row=page.locator('.pair').first
+            expect(row).to_be_visible()
+            assert row.evaluate("e=>e.children[1].getBoundingClientRect().left>e.children[0].getBoundingClientRect().right && e.scrollWidth<=e.clientWidth+1")
+            source=row.locator('.side-source')
+            source.evaluate("e=>e.scrollIntoView({block:'start'})")
+            # A drag followed by a tap must never count as two taps.
+            touch=page.context.new_cdp_session(page)
+            def finger(kind,y=None):
+                points=[] if y is None else [{'x':72,'y':y}]
+                touch.send('Input.dispatchTouchEvent',{'type':kind,'touchPoints':points})
+            finger('touchStart',400)
+            for y in (370,335,300,280):
+                finger('touchMove',y)
+            finger('touchEnd')
+            page.wait_for_timeout(160)
+            assert page.locator('#reader-wrap').evaluate('el=>el.scrollTop>0')
+            page.touchscreen.tap(72,280)
+            assert page.evaluate("!CSS.highlights.has('sent-selected')")
+            page.wait_for_timeout(410)
+            source.evaluate("e=>e.scrollIntoView({block:'start'})")
+            page.wait_for_timeout(120)
+            source.tap(position={'x':25,'y':16})
+            assert page.evaluate("!CSS.highlights.has('sent-selected')")
+            source.tap(position={'x':25,'y':16})
+            page.wait_for_function("()=>CSS.highlights.has('sent-selected')")
+            source.dblclick(position={'x':25,'y':16})
+            page.wait_for_function("()=>getSelection().toString().trim()&&getSelection().anchorNode.parentElement.closest('.side-source')&&(CSS.highlights.has('sent-exact')||CSS.highlights.has('sent-approx'))")
+        page.close()
+    print('PASS save and lock retain scroll/selection, two-way double taps, persistent columns and source selection')
 
 
 def exercise_mobile_pure(browser,origin,bookid):
