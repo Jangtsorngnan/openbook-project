@@ -341,8 +341,10 @@ def exercise_mobile_pure(browser,origin,bookid):
     capture_then_switch(page,'#mode-en')
     expect(cell).to_contain_text('Number 117')
     page.wait_for_function(r"""()=>{const h=CSS.highlights.get('pure-approx');return !!h&&[...h].some(r=>r.toString().includes('Number 117'))}""")
+    # The viewport follows the phrase hint. The broader sentence underline
+    # can end several lines later depending on the platform's font metrics.
     mapped=page.evaluate(r"""()=>{
-        const h=CSS.highlights.get('pure-approx'),r=[...h].find(r=>r.toString().includes('Number 117'));
+        const h=CSS.highlights.get('pure-hint'),r=[...h].find(r=>r.toString().includes('Number 117'));
         return [...r.getClientRects()].at(-1).top-document.querySelector('#reader-wrap').getBoundingClientRect().top;
     }""")
     assert abs(mapped-original)<55,(mapped,original)
