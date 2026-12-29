@@ -20,6 +20,18 @@ def write(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def cover_for(book):
+    resources = book / "数据" / "资源"
+    paths = [resources / ("封面." + ext) for ext in ("svg", "jpg", "png", "webp", "jpeg")]
+    paths.extend(resources / "原文" / sub / ("cover." + ext)
+                 for sub in ("图片", "images") for ext in ("jpg", "jpeg", "png", "webp"))
+    for path in paths:
+        if path.is_file():
+            if path.resolve() != path:
+                raise ValueError("封面须使用书内实际文件")
+            return asset_for(book, {"id": "封面", "asset": path.relative_to(book).as_posix()})
+
+
 def export(book, edition, out, *, materialize=False):
     book, out = book.resolve(), out.absolute()
     data = book / "数据"
@@ -109,17 +121,19 @@ def export(book, edition, out, *, materialize=False):
             write(dst / "参考" / "版本继承" / f"{edition}.json", {"base": "source", "pending": {}})
         meta.update(public_book_metadata(info, edition))
         write(dst / "项目.json", meta)
-        for ext in ("svg", "jpg", "png", "webp", "jpeg"):
-            cover = data / "资源" / ("封面." + ext)
-            if cover.is_file():
-                images.add(asset_for(book, {"id": "封面", "asset": cover.relative_to(book).as_posix()}))
-                break
+        cover = cover_for(book)
+        if cover:
+            dest = dst / "资源" / ("封面" + cover.suffix.lower())
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(cover, dest)
         for img in images:
+            if img == cover and img.stem == "封面":
+                continue
             dest = dst.parent / img.relative_to(book)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(img, dest)
         dst.parent.rename(out)
-    print(f"{meta['title']} · 原文 {len(chapters)} 章 · {edition} {translated} 章 · 图片 {len(images)} 张 · 标签 {len(tags)} 个")
+    print(f"{meta['title']} · 原文 {len(chapters)} 章 · {edition} {translated} 章 · 图片 {len(images | ({cover} if cover else set()))} 张 · 标签 {len(tags)} 个")
 
 
 if __name__ == "__main__":
