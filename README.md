@@ -1,51 +1,55 @@
 <p align="center"><img src="app/web/icon.svg" width="88" height="88" alt=""></p>
 <h1 align="center">OpenBook Project</h1>
-<p align="center">打开一本书，读译文，随时对照原文。不满意译文？我们一起来改。</p>
+<p align="center">读译文，随时对照原文。不满意这句翻译？自己改，或让你的 Agent 帮忙。</p>
 <p align="center">
   <a href="https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16"><strong>下载程序</strong></a>
   · <a href="https://github.com/Jangtsorngnan/openbook-public-library">公版书库</a>
+  · <a href="#一句话接入-agent">接入 Agent</a>
   · <a href="Skill/SKILL.md">Skill</a>
   · <a href="https://github.com/Jangtsorngnan/openbook-project/archive/refs/heads/main.zip">源码</a>
 </p>
 
-源于我的外文阅读经验。我设计了翻译 Skill，借助 AI Agent 与 ChatGPT 实现：打开即可读，随时对照原文、校订译文。
-
 <p align="center"><img src="docs/screenshots/bookshelf.png" width="80%" alt="真实公版书架，封面、书名、作者与原译语言"></p>
 <details>
 <summary>更多展示</summary>
+<p align="center"><img src="docs/screenshots/workbench.png" width="80%" alt="《克苏鲁的呼唤》划选译文，右侧标出对应原文的大致范围"></p>
+<p align="center">划选「无知的宁静小岛」，在右侧找到对应的英文句子。</p>
 <p align="center"><img src="docs/screenshots/public-390.png" width="29%" alt="手机网页公共书架"><img src="docs/screenshots/private-390.png" width="29%" alt="手机网页私人书架"><img src="docs/screenshots/list-390.png" width="29%" alt="手机网页列表视图"></p>
 <p align="center">公共书架找书 · 私人书架续读 · 列表浏览</p>
-<p align="center"><img src="docs/screenshots/workbench.png" width="80%" alt="划选译文词句，右侧近似定位对应原文"></p>
-<p align="center">选中文字，定位原文。</p>
 <p align="center"><img src="docs/screenshots/mobile-reading.png" width="32%" alt="手机网页端纯读模式"><img src="docs/screenshots/word-cover.png" width="32%" alt="真实公版书《克苏鲁的呼唤》的 Word 扉页"></p>
 <p align="center">手机阅读 · Word 成书</p>
 </details>
 
-## 开始使用
+## 开始阅读
 
-1. **下载程序**：从 [已发布预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) 下载对应平台安装包；Windows 解压后双击「启动.bat」。[开发构建](https://github.com/Jangtsorngnan/openbook-project/actions/workflows/build-reader.yml) · [安装说明](app/RELEASE.md)
-2. **找书（可选）**：程序内置示例书。打开「公共」找书，获取到私人书架即可离线读；需要自己的书源时，在「私人」导入或添加订阅。搜索旁的「更多」可切换封面与列表。[部署与书库选择](app/README.md)
+Windows 用户下载解压后，双击「启动.bat」。[其他平台](app/RELEASE.md)
+
+- **找书**　在「公共」打开一本书。点星号收藏书目，点「获取」保存到本地。
+- **读自己的书**　在「私人」选择本地书库。Web 开发版还可[从六个文库导入中、日、德文原文](docs/LIBRARIES.md#已支持的书源)。
+- **一起改译文**　在工作台校订，想分享时再提交。支持[社区协作](docs/COMMUNITY.md)的站点还可以求书、认领和投稿。
 
 ## 一句话接入 Agent
 
-把下面的话复制给能访问你设备或 OpenBook 服务的 Agent，即可按项目文档接入，无需配置内置 AI。
+复制给自己的 Agent，即可请它帮你安装和接入。
 
 ```text
-请接入 OpenBook：https://github.com/Jangtsorngnan/openbook-project
-先阅读 AGENTS.md，按指引使用 Skill 和我的书库；需要时安装并验证阅读器。协助我阅读、翻译和校订，将通过校验的书稿保存为 OpenBook 支持的格式。使用你自己的模型，不自动上传我的书稿。
+请接入 OpenBook（https://github.com/Jangtsorngnan/openbook-project），先读 AGENTS.md，帮我安装并打开阅读器，连接我指定的本地书库。需要翻译时按项目 Skill 处理，未经我同意不要上传书稿。
 ```
 
-[Skill](Skill/SKILL.md) · [阅读与 Agent 接入说明](app/README.md#外部-agent-接入)
+已有原文？在 Web 开发版打开书，点「仅原文」选好目标语言，再点「复制 Agent 指令」。指令会带上书库相对路径，译完刷新书架就能对照读。
 
-## 书库如何运作
+<details>
+<summary>版本与项目文档</summary>
 
-读书、翻译和校订都可以留在自己的设备上，想分享时再通过 Git 贡献书稿。公共书架默认读本站公开书库，不可用则自动回退 GitHub 或已配置的 Gitee；也可主动选择订阅来源。私人书架属于自己的设备，两边都不可用时公共为空，已获取的书仍可离线阅读。
+[已发布预览 dev.16](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [开发构建](https://github.com/Jangtsorngnan/openbook-project/actions/workflows/build-reader.yml) · [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases)
 
-[公版目录](https://github.com/Jangtsorngnan/openbook-public-library/blob/main/catalog.json) · [贡献指南](CONTRIBUTING.md) · [待办](TODO.md) · [已完成](DONE.md) · [社区规划](docs/COMMUNITY.md)
+文库导入和「仅原文」指令已在本地 Web 开发版 `0.2.1-dev.24` 验证。原生端为 `dev.16`。
 
-当前 Rust 开发版：0.2.1-dev.24（原生端 dev.16） · 已发布预览：dev.16 · [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases)
+[安装](app/RELEASE.md) · [部署与 Agent 接入](app/README.md#外部-agent-接入) · [文库与书架](docs/LIBRARIES.md) · [贡献指南](CONTRIBUTING.md) · [待办](TODO.md) · [已完成](DONE.md)
 
-项目许可：[MITNC-1.0](LICENSE)。
+</details>
+
+<p align="center"><a href="LICENSE">MITNC-1.0</a></p>
 
 <p align="center">
   <a href="https://github.com/Jangtsorngnan"><img src="docs/owner-profile.svg" width="136" alt="Jangtsorngnan"></a>
