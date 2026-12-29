@@ -60,10 +60,10 @@ export function openReview({books,serverApi,ai,current,page,view,contribution}){
   let busy=false;
   async function act(fn){
     if(busy||!live)return;
-    busy=true;body.inert=true;notice.textContent='处理中…';
+    busy=true;body.inert=true;tabs.inert=true;notice.textContent='处理中…';
     try{await fn();if(notice.textContent==='处理中…')notice.textContent=''}
     catch(e){notice.textContent=e.message}
-    finally{busy=false;body.inert=false}
+    finally{busy=false;body.inert=false;tabs.inert=false}
   }
   function button(label,fn,primary=false){
     const b=node('button',label,primary?'ok':'');b.onclick=()=>act(fn);return b;
@@ -88,7 +88,19 @@ export function openReview({books,serverApi,ai,current,page,view,contribution}){
       button('查看进度',()=>progress(value))));
   }
   async function requests(){
-    const {items}=await call('requests');
+    showRequests((await call('requests')).items);
+  }
+  // The initial list is read-only. A slow response must neither block the
+  // other tabs nor replace a form the visitor has already opened.
+  async function browseRequests(){
+    const pending=hint('正在读取…');
+    show(pending);
+    try{
+      const {items}=await call('requests');
+      if(live&&body.contains(pending))showRequests(items);
+    }catch(e){if(live&&body.contains(pending))pending.textContent=e.message}
+  }
+  function showRequests(items){
     show();
     if(admin)body.append(row(node('h1','求书与认领'),button('刷新',requests)));
     else{
@@ -287,10 +299,13 @@ export function openReview({books,serverApi,ai,current,page,view,contribution}){
     },true)));
   }
   const initial=contribution?.kind==='feedback'?2:contribution?1:0;
-  const pages=[['求书与认领',requests],['投稿',()=>compose()],['反馈',()=>compose(true)],['查进度',track]];
+  const pages=[['求书与认领',browseRequests],['投稿',()=>compose()],['反馈',()=>compose(true)],['查进度',track]];
   if(!admin){
     for(const [title,fn] of pages){
-      const tab=button(title,()=>{for(const el of tabs.children)el.classList.toggle('active',el===tab);return fn()});
+      const tab=button(title,()=>{
+        for(const el of tabs.children)el.classList.toggle('active',el===tab);
+        fn();
+      });
       tabs.append(tab);
     }
     tabs.children[initial].classList.add('active');
@@ -1040,5 +1055,6 @@ export function openReview({books,serverApi,ai,current,page,view,contribution}){
     for(const e of s.events)log.append(hint([time(e.at),e.actor,e.action,e.hash].join(' · ')));
     body.append(log);
   }
-  act(!admin?pages[initial][1]:view==='requests'?requests:view==='proof'?()=>manuscript(current):queue);
+  if(admin)act(view==='requests'?requests:view==='proof'?()=>manuscript(current):queue);
+  else pages[initial][1]();
 }

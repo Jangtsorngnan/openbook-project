@@ -69,8 +69,14 @@ def e2e(binary, chromium, width):
                 origin=f"http://127.0.0.1:{c.port}"
                 for page in (guest,admin):
                     isolate_unrelated_sources(page,origin)
+                # Open the submission form before the first request list returns.
+                pending=[]
+                guest.route("**/api/review/requests",lambda route:pending.append(route),times=1)
                 guest.goto(origin)
                 g=desk(guest,origin,errors)
+                assert len(pending)==1
+                with guest.expect_event("requestfinished",predicate=lambda r:r.url.endswith("/api/review/requests")):
+                    pending[0].fulfill(response=pending[0].fetch())
                 g.get_by_label("站内书目").select_option(KEY)
                 g.get_by_label("章节").select_option(CHAPTER)
                 g.get_by_placeholder("说明校订范围及授权依据，请勿填写私人资料").fill(NOTE)

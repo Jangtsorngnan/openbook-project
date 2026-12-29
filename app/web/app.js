@@ -1094,7 +1094,7 @@ async function openReviewDesk(current,contribution){
   const route=location.hash;
   $('#advancedSearch').open=false;
   try{
-    const {openReview}=await import('/web/review.js?v=7');
+    const {openReview}=await import('/web/review.js?v=8');
     if(location.hash!==route||!serverState.review_available||current&&!admin)return;
     openReview({contribution,books:serverState.books.filter(b=>b.public&&!b.local),serverApi});
   }catch{ message('审核工作台暂不可用') }

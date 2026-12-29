@@ -1,4 +1,4 @@
-import {openReview} from './review.js?v=7';
+import {openReview} from './review.js?v=8';
 
 const status=document.querySelector('#adminStatus');
 const grid=document.querySelector('.admin-grid');
