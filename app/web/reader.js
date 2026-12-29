@@ -543,13 +543,24 @@ const Reader=(() => {
       return r&&cell.contains(r.startContainer)?r:null;
     }catch{return null;}
   }
+  // A caret just past a word can land on its trailing space. Resolve taps
+  // to the nearest text without expanding an actual selection.
+  function tappedSentence(text,at){
+    at=Math.max(0,Math.min(text.length-1,at));
+    for(let d=0;d<text.length;d++){
+      const i=at-d>=0&&/\S/.test(text[at-d])?at-d:
+              at+d<text.length&&/\S/.test(text[at+d])?at+d:-1;
+      if(i>=0)return sentenceMap(text,text,i,i+1,true);
+    }
+    return null;
+  }
   function pureDoubleClick(e){
     if(!mobilePure()||!state.sentenceLocate||e.defaultPrevented||e.target.closest('a,button,.fnref,input,[contenteditable="true"]'))return;
     const cell=e.target.closest('.read-cell'),r=cell&&purePoint(cell,e.clientX,e.clientY);
     if(!cell)return;
     const a=(e.pointerType!=='touch'&&pureSelection())||(r&&pureAnchor(cell,r,false,e.clientY));
     if(!a)return;
-    const sentence=sentenceMap(a.text,a.text,a.a,a.b,true);
+    const sentence=a.selected?sentenceMap(a.text,a.text,a.a,a.b,true):tappedSentence(a.text,a.a);
     if(!sentence)return;
     const range=rangeForOffsets(cell,sentence.selfStart,sentence.selfEnd);
     if(!range)return;
@@ -3957,8 +3968,7 @@ const Reader=(() => {
     if(!point)return;
     const text=serializeEl(cell);
     if(!text.trim())return;
-    const at=Math.min(text.length-1,Math.max(0,offsetFromPoint(cell,point.startContainer,point.startOffset)));
-    const span=sentenceMap(text,text,at,at+1,true);
+    const span=tappedSentence(text,offsetFromPoint(cell,point.startContainer,point.startOffset));
     if(!span)return;
     mobileTemporaryRange=rangeForOffsets(cell,span.selfStart,span.selfEnd);
     if(mobileTemporaryRange)updateSentenceHighlights();

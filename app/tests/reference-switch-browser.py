@@ -257,9 +257,19 @@ def exercise_focus_and_save(browser,origin,bookid):
                 text=page.locator(selector)
                 text.evaluate("e=>e.scrollIntoView({block:'start'})")
                 page.wait_for_timeout(200)
-                text.tap(position={'x':64,'y':20})
+                pos={'x':64,'y':20}
+                if selector.endswith('.ws-src'):
+                    # Tap just after a word. The caret resolves to the space
+                    # regardless of how the platform font measures the word.
+                    pos=text.evaluate("""e=>{
+                        const n=e.firstChild,i=n.textContent.indexOf(' '),r=document.createRange();
+                        r.setStart(n,i);r.setEnd(n,i+1);
+                        const box=r.getBoundingClientRect(),p=e.getBoundingClientRect();
+                        return {x:box.left-p.left+box.width*.2,y:box.top-p.top+box.height/2};
+                    }""")
+                text.tap(position=pos)
                 assert page.evaluate("!CSS.highlights.has('sent-selected')")
-                text.tap(position={'x':64,'y':20})
+                text.tap(position=pos)
                 page.wait_for_function("()=>CSS.highlights.has('sent-selected')&&(CSS.highlights.has('sent-exact')||CSS.highlights.has('sent-approx'))")
                 assert page.evaluate("document.querySelector('.blk.focus').dataset.id===document.querySelector('.ws-row.focus').dataset.id")
             choose_view(page,'parallel')
