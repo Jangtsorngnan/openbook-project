@@ -63,7 +63,7 @@ fn safe(path:&Path,root:&Path)->bool{
     }
     true
 }
-fn base64(s:&str)->Option<Vec<u8>>{
+pub(crate) fn base64(s:&str)->Option<Vec<u8>>{
     let b=s.as_bytes(); if b.len()%4!=0{return None;}
     fn val(b:u8)->Option<u8>{Some(match b{b'A'..=b'Z'=>b-b'A',b'a'..=b'z'=>b-b'a'+26,b'0'..=b'9'=>b-b'0'+52,b'+'=>62,b'/'=>63,_=>return None})}
     let mut out=Vec::with_capacity(b.len()/4*3);

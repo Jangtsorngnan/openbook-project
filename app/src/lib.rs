@@ -204,7 +204,9 @@ async fn security_guard(State(state): State<Arc<AppState>>, req: Request, next: 
         }
 
         let path = req.uri().path();
-        let limit = if path == "/api/ai/extract-file" || path == "/api/ai/extract" {
+        let limit = if path == "/api/review/intake_submit" {
+            16 * 1024 * 1024
+        } else if path == "/api/ai/extract-file" || path == "/api/ai/extract" {
             doc_io::MAX_AI_EXTRACT_BYTES
         } else if path.starts_with("/api/ai/") {
             AI_JSON_BODY_LIMIT

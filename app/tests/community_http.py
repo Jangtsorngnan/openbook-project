@@ -1074,11 +1074,38 @@ def test_manager_harness(binary,data):
         check(credential.encode() not in raw,"raw delegated bearer persisted")
 
 
+def test_remember_device(binary,data):
+    def logged_in(c,cookie):
+        return req(c.port,"/api/books",method="GET",cookie=cookie)[1]["admin"]
+    def remember(c):
+        code,_,headers,_=req(c.port,"/api/login",{"password":PASSWORD,"remember":True},
+                             extra={"X-Forwarded-Proto":"https"})
+        check(code==200,"remember login failed")
+        value=headers["set-cookie"]
+        check(all(x in value for x in ("Max-Age=2592000","HttpOnly","SameSite=Strict","Secure")),"cookie attributes")
+        return value.split(";",1)[0]
+    with server(data,binary) as c:
+        short=c.cookie
+        check(not (data/"sessions.json").exists(),"ordinary session persisted")
+        saved=remember(c)
+        raw=(data/"sessions.json").read_text()
+        check(saved.split("=",1)[1] not in raw and PASSWORD not in raw,"credentials written to disk")
+    with server(data,binary) as c:
+        check(logged_in(c,saved) and not logged_in(c,short),"unexpected restart behavior")
+        check(req(c.port,"/api/logout",{},cookie=saved)[0]==200,"logout failed")
+        other=remember(c)
+    with server(data,binary) as c:
+        check(not logged_in(c,saved) and logged_in(c,other),"device revocation failed")
+        account=json.loads((data/"account.json").read_text())
+        write_json(data/"account.json",{**account,"salt":"ff"*16})
+        check(not logged_in(c,other),"password reset did not revoke remembered session")
+
+
 def main():
     p=ArgumentParser(description=__doc__);p.add_argument("--rust-bin",type=Path,required=True)
     args=p.parse_args();binary=args.rust_bin.resolve(strict=True)
     failed=[]
-    tests=[test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_byok_coverage,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination,test_command_planner,test_manuscript,test_manuscript_edges,test_manuscript_command,test_manager_harness]
+    tests=[test_remember_device,test_opt_in,test_guest_scope,test_external,test_return_withdraw,test_version_race,test_byok,test_byok_coverage,test_prepared_recovery,test_recipient_rotation,test_request_retry_and_expiry,test_legacy_migration,test_admin_pagination,test_command_planner,test_manuscript,test_manuscript_edges,test_manuscript_command,test_manager_harness]
     for case in tests:
         with tempfile.TemporaryDirectory(prefix="openbook-review-http-") as tmp:
             data=Path(tmp)/"site";setup(data)

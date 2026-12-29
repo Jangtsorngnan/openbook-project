@@ -1,5 +1,5 @@
 use crate::AppState;
-use crate::auth::{LoginError, SESSION_COOKIE, SESSION_TTL_SECS};
+use crate::auth::{LoginError, REMEMBER_TTL_SECS, SESSION_COOKIE, SESSION_TTL_SECS};
 use crate::catalog::{ExactSearchField, ExactSearchResponse};
 use crate::vector::VectorSearchResponse;
 use crate::chapter::{
@@ -260,8 +260,17 @@ pub fn resolve_book(
         return Err(ApiError::not_found("未找到书籍"));
     };
     let stored = load_site_book_stored(&canon_folder)?;
-    let meta = site_meta_from_stored(&canon_folder, &stored);
+    let mut meta = site_meta_from_stored(&canon_folder, &stored);
     check_permission(admin, action, meta.public)?;
+    if let (Action::Read, Some(requested)) = (action, edition) {
+        if !meta.editions.iter().any(|ed| ed == requested) {
+            return Err(ApiError::not_found("此译本未上架"));
+        }
+        if meta.edition != requested {
+            meta.edition = requested.to_owned();
+            meta.bibliography = crate::store::bibliographic_fields(&stored.extra, requested);
+        }
+    }
     Ok((canon_folder, meta))
 }
 
@@ -384,6 +393,8 @@ pub async fn get_web_asset(
 #[derive(Deserialize)]
 pub struct LoginRequest {
     pub password: String,
+    #[serde(default)]
+    pub remember: bool,
 }
 
 pub async fn post_login(
@@ -395,7 +406,7 @@ pub async fn post_login(
     if body.password.chars().count() > 200 {
         return api_error_response(ApiError::bad_request("密码长度超限"));
     }
-    match state.auth.login(peer.ip(), body.password).await {
+    match state.auth.login_with_preference(peer.ip(), body.password, body.remember).await {
         Ok(token) => {
             let is_https = headers
                 .get("x-forwarded-proto")
@@ -404,7 +415,7 @@ pub async fn post_login(
                 .unwrap_or(false);
             let mut cookie = format!(
                 "{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
-                SESSION_COOKIE, token, SESSION_TTL_SECS
+                SESSION_COOKIE, token, if body.remember { REMEMBER_TTL_SECS } else { SESSION_TTL_SECS }
             );
             if is_https {
                 cookie.push_str("; Secure");
@@ -429,7 +440,9 @@ pub async fn post_login(
 }
 
 pub async fn post_logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    state.auth.logout(cookie_header_str(&headers));
+    if state.auth.logout(cookie_header_str(&headers)).is_err() {
+        return api_error_response(ApiError::internal("无法撤销设备登录，请稍后重试"));
+    }
     let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     let clear = format!(
         "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",

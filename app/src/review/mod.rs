@@ -22,6 +22,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod tasks;
+mod requests;
+mod intake;
 mod command;
 mod proof;
 type Result<T> = std::result::Result<T, ApiError>;
@@ -440,6 +442,10 @@ impl AdminService<'_> {
         Ok(None)
     }
     fn dispatch(&self, action: &str, v: &Value) -> Result<Value> {
+        if action.starts_with("intake_") { return self.intake(action,v); }
+        if matches!(action,"requests"|"request_new"|"request_claim"|"request_release"|"request_close"|"request_submit"|"request_status"){
+            return self.requests(action,v);
+        }
         if matches!(
             action,
             "grant" | "tasks" | "claim" | "propose" | "begin_model" | "finish_model" | "revoke"
@@ -612,7 +618,10 @@ impl AdminService<'_> {
 }
 
 fn init_schema(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT,scope_book TEXT NOT NULL DEFAULT '',scope_edition TEXT NOT NULL DEFAULT '',scope_chapter TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS intake(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,kind TEXT,title TEXT,status TEXT,updated INTEGER,payload TEXT,reply TEXT DEFAULT '',size INTEGER);
+    CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY,title TEXT,scope TEXT,identity TEXT,owner TEXT UNIQUE,claimant TEXT UNIQUE,proposal TEXT,status TEXT,version INTEGER,updated INTEGER);
+ CREATE UNIQUE INDEX IF NOT EXISTS request_scope ON requests(identity) WHERE status!='closed';
+ CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT,scope_book TEXT NOT NULL DEFAULT '',scope_edition TEXT NOT NULL DEFAULT '',scope_chapter TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS proof_rows(scope TEXT,paragraph TEXT,claim TEXT,started INTEGER,data TEXT NOT NULL,PRIMARY KEY(scope,paragraph));
  CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, hash TEXT, expires INTEGER, data TEXT);
  CREATE TABLE IF NOT EXISTS command_plans(id TEXT PRIMARY KEY,expires INTEGER NOT NULL,data TEXT NOT NULL);

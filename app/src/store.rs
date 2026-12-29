@@ -33,7 +33,7 @@ pub const RESERVED_DATA_DIRS: &[&str] = &[
     "交付",
 ];
 pub const PICTURE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
-pub const COVER_EXTS: &[&str] = &["jpg", "png", "webp", "jpeg", "svg"];
+pub const COVER_EXTS: &[&str] = &["svg", "jpg", "png", "webp", "jpeg"];
 
 pub const OFFLINE_MAX_FILE: u64 = 32 * 1024 * 1024;
 pub const OFFLINE_MAX_BOOK: u64 = 160 * 1024 * 1024;
@@ -317,7 +317,7 @@ fn add_discovery(value: &mut Value, tags: &[String], source: &str) {
 
 // Explicit, bounded publication metadata. Legacy top-level ISBN and private
 // project fields are not promoted to a new edition's bibliographic identity.
-fn bibliographic_fields(info: &Map<String, Value>, edition: &str) -> Map<String, Value> {
+pub(crate) fn bibliographic_fields(info: &Map<String, Value>, edition: &str) -> Map<String, Value> {
     fn clean(value: &Value, limit: usize) -> Option<Value> {
         let text = value.as_str()?.trim();
         if text.is_empty() || text.chars().count()>limit || text.chars().any(|c| (c<'\u{20}' && !matches!(c,'\t'|'\n'|'\r')) || c=='\u{7f}') { return None; }
@@ -487,16 +487,34 @@ fn book_languages(
     languages
 }
 
-fn site_languages(folder: &Path, stored: &StoredSiteBook) -> BookLanguages {
+// Only the site operator's explicit list may expose additional translations.
+// Never scan a manuscript tree for public editions.
+fn site_editions(folder: &Path, stored: &StoredSiteBook) -> Vec<String> {
+    let mut editions = vec![stored.edition.clone()];
+    let data = folder.join("数据");
+    if let Some(extra) = stored.extra.get("published_editions").and_then(Value::as_array) {
+        for key in extra.iter().filter_map(Value::as_str) {
+            if !re_chapter_id().is_match(key) || RESERVED_DATA_DIRS.contains(&key)
+                || editions.iter().any(|ed| ed == key) { continue; }
+            let path = data.join(key);
+            if !is_symlink(&path) && path.is_dir() && canonical_inside(&path, folder).is_some() {
+                editions.push(key.to_owned());
+            }
+        }
+    }
+    editions
+}
+
+fn site_languages(folder: &Path, stored: &StoredSiteBook, editions: &[String]) -> BookLanguages {
     // Old site records with no language metadata need no chapter scan.
-    if edition_language(&stored.extra, &stored.edition).is_none() {
+    if editions.iter().all(|ed| edition_language(&stored.extra, ed).is_none()) {
         return BookLanguages { source_language: normalize_language(stored.extra.get("source_language")),
             ..Default::default() };
     }
     let files: Vec<_> = stored.toc.iter().filter(|c| re_chapter_id().is_match(&c.id))
         .map(|c| folder.join("数据/原文").join(format!("{}.json", c.id)))
         .filter(|p| canonical_inside(p, folder).is_some()).collect();
-    book_languages(folder, &stored.extra, std::slice::from_ref(&stored.edition), &files, false)
+    book_languages(folder, &stored.extra, editions, &files, false)
 }
 
 fn add_languages(value: &mut Value, languages: &BookLanguages) {
@@ -510,7 +528,7 @@ pub fn public_summary_value(s: &BookSummary) -> Value {
     let mut value = json!({"id":s.id,"title":s.title,"author":s.author,
         "edition":s.edition,"public":s.public,"start":s.start,"color":s.color,
         "count":s.count,"cover":s.cover});
-    if s.local || s.direct_view {
+    if s.local || s.direct_view || s.editions.len()>1 {
         value["local"] = json!(s.local);
         value["editions"] = json!(s.editions);
     }
@@ -523,7 +541,7 @@ pub fn public_meta_value(m: &BookMeta) -> Value {
     let mut value = json!({"id":m.id,"title":m.title,"author":m.author,
         "edition":m.edition,"public":m.public,"start":m.start,"color":m.color,
         "count":m.count,"toc":m.toc});
-    if m.local || m.direct_view {
+    if m.local || m.direct_view || m.editions.len()>1 {
         value["local"] = json!(m.local);
         value["editions"] = json!(m.editions);
         value["cover"] = json!(m.cover);
@@ -555,8 +573,14 @@ fn direct_id_with_info(folder: &Path, info: &Map<String, Value>) -> String {
 
 pub fn cover_file(folder: &Path) -> Option<PathBuf> {
     let res_dir = folder.join("数据").join("资源");
-    for ext in COVER_EXTS {
-        let candidate = res_dir.join(format!("封面.{}", ext));
+    if !res_dir.is_dir() { return None; }
+    let standard = COVER_EXTS.iter().map(|ext| res_dir.join(format!("封面.{ext}")));
+    let legacy = ["图片", "images"].into_iter()
+        .map(|sub| res_dir.join("原文").join(sub))
+        .filter(|dir| dir.is_dir())
+        .flat_map(|dir| ["jpg","jpeg","png","webp"].into_iter()
+            .map(move |ext| dir.join(format!("cover.{ext}"))));
+    for candidate in standard.chain(legacy) {
         if candidate.is_file() && !is_symlink(&candidate) {
             if canonical_inside(&candidate, &res_dir).is_some() && canonical_inside(&candidate,folder).is_some() {
                 return Some(candidate);
@@ -1189,6 +1213,7 @@ pub fn load_site_book_stored(folder: &Path) -> Result<StoredSiteBook, ApiError> 
 pub fn site_meta_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookMeta {
     let tags = normalize_tags(&stored.tags);
     let cover = cover_file(folder).is_some();
+    let editions = site_editions(folder, stored);
     let (public_tags, public_source)=discovery_fields(&stored.extra);
     BookMeta {
         id: stored.id.clone(),
@@ -1196,7 +1221,8 @@ pub fn site_meta_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookMeta
         author: stored.author.clone(),
         isbn: stored.isbn.clone(),
         edition: stored.edition.clone(),
-        editions: vec![stored.edition.clone()],
+        languages: site_languages(folder, stored, &editions),
+        editions,
         public: stored.public,
         start: stored.start.clone(),
         color: stored.color,
@@ -1207,7 +1233,6 @@ pub fn site_meta_from_stored(folder: &Path, stored: &StoredSiteBook) -> BookMeta
         public_tags,
         public_source,
         direct_view:false,
-        languages: site_languages(folder, stored),
         bibliography: bibliographic_fields(&stored.extra, &stored.edition),
         toc: stored.toc.clone(),
         chapters: stored.toc.clone(),
@@ -1224,13 +1249,15 @@ pub(crate) fn site_search_summary_from_stored(folder: &Path, stored: &StoredSite
 
 fn site_summary_with_projection(folder: &Path, stored: &StoredSiteBook, shelf_fields: bool) -> BookSummary {
     let (public_tags, public_source)=discovery_fields(&stored.extra);
+    let editions = site_editions(folder, stored);
     BookSummary {
         id: stored.id.clone(),
         title: stored.title.clone(),
         author: stored.author.clone(),
         isbn: stored.isbn.clone(),
         edition: stored.edition.clone(),
-        editions: vec![stored.edition.clone()],
+        languages: if shelf_fields { site_languages(folder, stored, &editions) } else { BookLanguages::default() },
+        editions,
         public: stored.public,
         start: stored.start.clone(),
         color: stored.color,
@@ -1241,7 +1268,6 @@ fn site_summary_with_projection(folder: &Path, stored: &StoredSiteBook, shelf_fi
         public_tags,
         public_source,
         direct_view:false,
-        languages: if shelf_fields { site_languages(folder, stored) } else { BookLanguages::default() },
     }
 }
 
@@ -1384,8 +1410,8 @@ pub fn import_site_book(
 
     if let Some(cov) = cover_file(source) {
         fs::create_dir_all(&image_dir).map_err(|e| e.to_string())?;
-        if let Some(name) = cov.file_name() {
-            fs::copy(&cov, image_dir.join(name)).map_err(|e| e.to_string())?;
+        if let Some(ext) = cov.extension().and_then(|s| s.to_str()) {
+            fs::copy(&cov, image_dir.join(format!("封面.{ext}"))).map_err(|e| e.to_string())?;
         }
     }
 

@@ -247,7 +247,7 @@ fn run_job(data:&Path, job:&Job, apply:bool)->Result<Value>{
     let mut meta=read_value(&staged.join("book.json"))?.as_object().ok_or("站内书目格式有误")?.clone();
     // Use the public metadata allowlist; never expose private fields.
     meta.retain(|key,_| matches!(key.as_str(),"id"|"title"|"author"|"edition"|"public"|"start"|"color"|"count"|"toc"|"public_tags"|"public_source"|"source_language"|"edition_languages"|"description"|"source_edition"|"edition_metadata"|"reference_editions"));
-    let cover=openbook_server::store::cover_file(&job.source).and_then(|p|p.strip_prefix(&job.source).ok().map(|r|r.to_string_lossy().replace('\\',"/"))).map(Value::String).unwrap_or(Value::Null);
+    let cover=openbook_server::store::cover_file(&staged).and_then(|p|p.strip_prefix(&staged).ok().map(|r|r.to_string_lossy().replace('\\',"/"))).map(Value::String).unwrap_or(Value::Null);
     let mut report=prepare_report(&staged,job,&meta,cover)?;
     if let Some(work_id)=&job.work_id {
         let mut hashes=BTreeMap::new();

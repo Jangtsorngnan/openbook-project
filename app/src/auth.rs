@@ -1,5 +1,6 @@
 use crate::store::{atomic_write_json, load_json_typed};
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 use scrypt::{Params, scrypt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -12,6 +13,7 @@ use tokio::sync::Semaphore;
 
 pub const SESSION_COOKIE: &str = "obl_session";
 pub const SESSION_TTL_SECS: u64 = 12 * 3600;
+pub const REMEMBER_TTL_SECS: u64 = 30 * 24 * 3600;
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 const RATE_LIMIT_MAX_ATTEMPTS: usize = 8;
 
@@ -21,8 +23,9 @@ pub struct AccountFile {
     pub hash: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionEntry {
+    remembered: bool,
     expires_at: u64,
     salt: String,
 }
@@ -93,14 +96,32 @@ pub enum LoginError {
     Internal(String),
 }
 
+fn session_key(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
 impl AuthManager {
     pub fn new(account_path: PathBuf) -> Self {
+        let now = unix_now();
+        let mut sessions = load_json_typed::<HashMap<String, SessionEntry>>(
+            &account_path.with_file_name("sessions.json"),
+        ).unwrap_or_default();
+        sessions.retain(|_, entry| entry.remembered && entry.expires_at > now);
         Self {
             account_path,
-            sessions: RwLock::new(HashMap::new()),
+            sessions: RwLock::new(sessions),
             attempts: Arc::new(Mutex::new(VecDeque::new())),
             verification: Arc::new(Semaphore::new(1)),
         }
+    }
+
+    // Only persist hashes of tokens explicitly enrolled by the user.
+    fn persist(&self, sessions: &HashMap<String, SessionEntry>) -> std::io::Result<()> {
+        let now = unix_now();
+        let remembered: HashMap<_, _> = sessions.iter()
+            .filter(|(_, s)| s.remembered && s.expires_at > now)
+            .collect();
+        atomic_write_json(&self.account_path.with_file_name("sessions.json"), &remembered)
     }
 
     pub fn account_path(&self) -> &Path {
@@ -113,7 +134,7 @@ impl AuthManager {
         };
         let session = {
             let guard = self.sessions.read().unwrap_or_else(|e| e.into_inner());
-            guard.get(&token).cloned()
+            guard.get(&session_key(&token)).cloned()
         };
         let Some(entry) = session else {
             return false;
@@ -131,7 +152,13 @@ impl AuthManager {
     /// one expensive verification at a time. Keeping the owned permit inside the
     /// blocking task prevents an abandoned HTTP request from freeing capacity
     /// before its scrypt computation and failure accounting finish.
-    pub async fn login(&self, _ip: IpAddr, password: String) -> Result<String, LoginError> {
+    pub async fn login(&self, ip: IpAddr, password: String) -> Result<String, LoginError> {
+        self.login_with_preference(ip, password, false).await
+    }
+
+    pub async fn login_with_preference(
+        &self, _ip: IpAddr, password: String, remember: bool,
+    ) -> Result<String, LoginError> {
         let permit = self.verification.clone().acquire_owned().await
             .map_err(|_| LoginError::Internal("后台校验异常".to_string()))?;
         let account_path = self.account_path.clone();
@@ -169,22 +196,34 @@ impl AuthManager {
         let now = unix_now();
         let token = generate_session_token();
         let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|_, entry| entry.expires_at > now);
-        guard.insert(
-            token.clone(),
-            SessionEntry {
-                expires_at: now + SESSION_TTL_SECS,
-                salt: account.salt,
-            },
-        );
+        guard.retain(|_, entry| entry.expires_at > now && entry.salt == account.salt);
+        let key = session_key(&token);
+        guard.insert(key.clone(), SessionEntry {
+            remembered: remember,
+            expires_at: now + if remember { REMEMBER_TTL_SECS } else { SESSION_TTL_SECS },
+            salt: account.salt,
+        });
+        if remember && self.persist(&guard).is_err() {
+            guard.remove(&key);
+            return Err(LoginError::Internal("无法记住设备，请取消勾选后重试".into()));
+        }
         Ok(token)
     }
 
-    pub fn logout(&self, cookie_header: Option<&str>) {
+    pub fn logout(&self, cookie_header: Option<&str>) -> std::io::Result<()> {
         if let Some(token) = extract_cookie(cookie_header, SESSION_COOKIE) {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
-            guard.remove(&token);
+            let key = session_key(&token);
+            if let Some(entry) = guard.remove(&key) {
+                if entry.remembered {
+                    if let Err(err) = self.persist(&guard) {
+                        guard.insert(key, entry);
+                        return Err(err);
+                    }
+                }
+            }
         }
+        Ok(())
     }
 }
 
@@ -213,7 +252,7 @@ mod parity_tests {
         let token = auth.login(ip, PASSWORD.to_string()).await.unwrap();
         let cookie = format!("{SESSION_COOKIE}={token}");
         assert!(auth.is_admin(Some(&cookie)));
-        auth.logout(Some(&cookie));
+        auth.logout(Some(&cookie)).unwrap();
         assert!(!auth.is_admin(Some(&cookie)));
         let token = auth.login(ip,PASSWORD.to_string()).await.unwrap();
         let cookie = format!("{SESSION_COOKIE}={token}");
