@@ -47,7 +47,9 @@ class Handler(SimpleHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path.startswith("/api/"):
             payload = {
-                "/api/books": {"admin": False, "personal_local": True, "books": BOOKS},
+                # The Rust server advertises library_downloads when it lists
+                # personal copies. A site-only shelf only reads browser copies.
+                "/api/books": {"admin": False, "personal_local": True, "library_downloads": True, "books": BOOKS},
                 "/api/public-sources": [SEARCH_SOURCE],
                 "/api/libraries": {"sources": [], "copies": []},
                 "/api/search/status": {"enabled": True, "ready": False},

@@ -128,12 +128,17 @@
     if(visible)$('#amount').textContent='';
   }
 
+  // The same filter applies to the separate site grid and the active subscription.
+  function syncCatalogLanguages(listed=[]){
+    syncLanguageFilter(library.filter(b=>!b.local&&!b.offlineSaved),listed);
+  }
   async function drawCatalog(){
     if(!visible)return;
     const current=++generation,source=picker.value;
     lastQuery=query();
     if(!source){
       clearResults();
+      syncCatalogLanguages();
       status.textContent='暂无书库，请在「更多」中添加来源';
       return;
     }
@@ -148,7 +153,7 @@
     await sourceModule().then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
     if(current!==generation||!visible)return;
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
-    syncLanguageFilter([],data.languages||[]);
+    syncCatalogLanguages(data.languages);
     results.replaceChildren(...data.books.map(book=>catalogCard(book,source)));
     if(!data.cached)results.append(el('li','请在「更多」中刷新目录'));
     else if(!data.books.length)results.append(el('li','没有符合条件的图书'));

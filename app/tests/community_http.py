@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import http.client
 import http.server
@@ -524,7 +524,7 @@ def test_request_retry_and_expiry(binary,data):
         assert_denied(c.guest("apply",dict(payload,request_key=secrets.token_hex(32))),"per-chapter outstanding request cap")
     # Deliberately set expiry of a synthetic fixture row while service is stopped.
     # This is not an implementation bypass: real HTTP cleanup must run after restart.
-    with sqlite3.connect(data/"review.sqlite3") as db:
+    with closing(sqlite3.connect(data/"review.sqlite3")) as db, db:
         raw=db.execute("SELECT data FROM submissions WHERE id=?",(first["id"],)).fetchone()[0]
         entry=json.loads(raw);entry["expires"]=int(time.time())-2
         db.execute("UPDATE submissions SET data=?,expires=? WHERE id=?",
@@ -536,7 +536,7 @@ def test_request_retry_and_expiry(binary,data):
         check(item["note"]=="" and item["changes"]==[] and item["prior"] is None,"expiry did not clear private draft")
         fresh=apply(c)
         check(fresh["id"]!=first["id"],"expiry failed to free chapter queue capacity")
-    with sqlite3.connect(data/"review.sqlite3") as db:
+    with closing(sqlite3.connect(data/"review.sqlite3")) as db, db:
         indexed=db.execute("SELECT scope_book,scope_edition,scope_chapter,expires,status FROM submissions WHERE id=?",
                            (first["id"],)).fetchone()
         check(indexed==(KEY,EDITION,CHAPTER,0,"closed"),"expiry failed to synchronize indexed state")
@@ -547,7 +547,7 @@ def test_legacy_migration(binary,data):
     old_id="a"*32;live_id="b"*32
     old_token=secrets.token_hex(32);live_token=secrets.token_hex(32)
     now=int(time.time())
-    with sqlite3.connect(data/"review.sqlite3") as db:
+    with closing(sqlite3.connect(data/"review.sqlite3")) as db, db:
         db.execute("CREATE TABLE submissions(id TEXT PRIMARY KEY,receipt TEXT UNIQUE,status TEXT,updated INTEGER,data TEXT)")
         for sid,token,updated in ((old_id,old_token,now-4*86400),(live_id,live_token,now)):
             legacy={"id":sid,"book":KEY,"edition":EDITION,"chapter":CHAPTER,"note":NOTE,
@@ -559,7 +559,7 @@ def test_legacy_migration(binary,data):
     with server(data,binary,ai=False) as c:
         # Even a denied first request must commit migration and expiration.
         assert_denied(c.guest("status",token="invalid"),"invalid request during migration")
-        with sqlite3.connect(data/"review.sqlite3") as db:
+        with closing(sqlite3.connect(data/"review.sqlite3")) as db, db:
             expired_row=db.execute("SELECT status,expires FROM submissions WHERE id=?",(old_id,)).fetchone()
             live_row=db.execute("SELECT scope_book,scope_edition,scope_chapter,expires FROM submissions WHERE id=?",
                                 (live_id,)).fetchone()
@@ -862,7 +862,7 @@ def test_manuscript_edges(binary,data):
             assert_denied(c.admin("proof_run",dict(args2,ids=[note,last])),"restart duplicate")
             # Simulate a persisted claim whose process disappeared before completion.
             # This is an explicit state fixture, not a claimed real power-loss test.
-            with sqlite3.connect(data/"review.sqlite3") as db:
+            with closing(sqlite3.connect(data/"review.sqlite3")) as db, db:
                 check(db.execute("UPDATE proof_rows SET data=\'\',started=? WHERE paragraph=?",(int(time.time())-180,note)).rowcount==1,"unknown-state fixture missing row")
             stranded=c.ok("proof_plan",dict(base,recipient=profile))
             states={r["id"]:r["status"] for b in stranded["batches"] for r in b}
@@ -1045,7 +1045,7 @@ def test_manager_harness(binary,data):
         check(c.inspect(b)["status"]=="requested" and c.inspect(p)["status"]=="pending","previews mutated state")
         check(trees(data)==before,"manager proposal altered book files")
     # Synthetic stale task fixture, not a real-clock or power-loss simulation.
-    with sqlite3.connect(data/"review.sqlite3") as db:
+    with closing(sqlite3.connect(data/"review.sqlite3")) as db, db:
         entry=json.loads(db.execute("SELECT data FROM tasks WHERE id=?",(expired["task"],)).fetchone()[0])
         at=int(time.time())-2
         if "expires" in entry:entry["expires"]=at

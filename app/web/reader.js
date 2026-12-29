@@ -2730,6 +2730,7 @@ const Reader=(() => {
   function scrollPageToBlock(el, focusCaret = false) {
     if (!el) return;
     state.suppressAutoFocusUntil = performance.now() + 1000;
+    smoothFocusUntil=state.suppressAutoFocusUntil;
     const wr = readerWrap.getBoundingClientRect();
     const r = el.getBoundingClientRect();
     const target = readerWrap.scrollTop + (r.top - wr.top) - wr.height * 0.5 + r.height / 2;
@@ -2955,13 +2956,24 @@ const Reader=(() => {
       readerWrap.scrollTop+=el.getBoundingClientRect().top-readerWrap.getBoundingClientRect().top-data.dy;
     }else if(Number.isFinite(data.y))readerWrap.scrollTop=data.y;
   }
-  let wsSyncRaf = 0, readRefTimer = 0;
+  let wsSyncRaf = 0, readRefTimer = 0, smoothFocusUntil = 0;
   function scheduleWorkspaceFollow(){
     if(wsSyncRaf)return;
     wsSyncRaf=requestAnimationFrame(()=>{
       wsSyncRaf=0;
-      if(mobileWorkspace()||performance.now()<state.suppressAutoFocusUntil)syncWorkspaceScroll();
-      else pickCenterBlock();
+      if(!active||asReader())return;
+      // Keep an explicit reference jump through its smooth scroll. During a
+      // layout change only preserve the old paragraph while it remains visible.
+      if(!mobileWorkspace()&&performance.now()<state.suppressAutoFocusUntil){
+        if(smoothFocusUntil===state.suppressAutoFocusUntil)return syncWorkspaceScroll();
+        const travel=readerWrap.scrollHeight-readerWrap.clientHeight;
+        if(travel<=2||readerWrap.scrollTop>2&&readerWrap.scrollTop<travel-2){
+          const pane=readerWrap.getBoundingClientRect();
+          const row=blockEl(state.focusId)?.getBoundingClientRect();
+          if(row&&row.bottom>pane.top&&row.top<pane.bottom)return syncWorkspaceScroll();
+        }
+      }
+      pickCenterBlock();
     });
   }
   // Only two still taps on the same text can focus a sentence. A scroll

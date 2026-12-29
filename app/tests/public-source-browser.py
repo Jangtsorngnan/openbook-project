@@ -83,6 +83,14 @@ def main():
             page.locator('#size').click()
             page.locator('#preferences [data-view=desk]').click()
             if page.locator('#preferences').is_visible():page.locator('#preferences [aria-label=关闭]').click()
+            # Pure reading keeps its own edition. The desk must reopen its
+            # original Chinese draft before we explicitly choose Japanese.
+            expect(page.locator('body')).to_have_attribute('data-view','desk')
+            expect(page.locator('#content [data-id=C001-B1]')).to_have_text('甲书译文')
+            page.locator('#branch-chip').click()
+            page.locator('#set-language').select_option('ja')
+            page.locator('#settings-submit').click()
+            expect(page.locator('#content [data-id=C001-B1]')).to_have_text('別の翻訳')
             page.locator('#refLanguage').select_option('V1')
             expect(page.locator('#ws-list [data-id=C001-B1] .ws-cur')).to_contain_text('甲书译文')
             def select_words(target):
