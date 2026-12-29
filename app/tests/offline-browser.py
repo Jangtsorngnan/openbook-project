@@ -119,6 +119,51 @@ class OfflineBrowser(unittest.TestCase):
                 self.assertTrue(page.locator("#exportWord").is_visible())
                 browser.close()
 
+    def test_site_book_saved_to_directory_without_cached_copy(self):
+        from browser_parity import create_offline_fixture, IMAGE
+        from contract import server
+        binary = Path(os.environ["OPENBOOK_RUST_BIN"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as tmp, sync_playwright() as automation:
+            root = Path(tmp)
+            create_offline_fixture(root)
+            with server(root, root, binary) as port, fault_proxy(port,root) as origin:
+                browser = automation.chromium.launch(executable_path=os.getenv("OPENBOOK_CHROMIUM"), args=["--no-sandbox"])
+                page = browser.new_page()
+                page.set_default_timeout(6500)
+                page.goto(origin)
+                page.locator("#grid .card").first.wait_for()
+                page.evaluate("""async()=>{
+                    const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('Books',{create:true});
+                    await (await browserApi()).setDirectory(dir);
+                    await route();
+                }""")
+                save=page.get_by_role("button", name="离线测试书 · 存到书库")
+                (root/"interrupt").touch()
+                save.click()
+                expect(page.locator("#notice")).to_contain_text("未取到全部章节")
+                self.assertEqual(page.evaluate("async()=>Array.fromAsync((await browserApi()).captureDestination().handle.keys())"),[])
+                (root/"interrupt").unlink()
+                save.click()
+                page.get_by_role("button", name="离线测试书 · 阅读",exact=True).wait_for()
+                self.assertEqual(page.evaluate("()=>OpenBookOffline.send('list')"), [])
+                result=page.evaluate("""async()=>{
+                    const dir=(await browserApi()).captureDestination().handle;
+                    const entries=await Array.fromAsync(dir.values());
+                    const manifest=await (await (await entries[0].getFileHandle('manifest.json')).getFile()).text();
+                    return [entries.length,JSON.parse(manifest)];
+                }""")
+                self.assertEqual(result[0],1)
+                self.assertEqual(result[1]['chapters'],['C001','C002','C003'])
+                paths={item['path'] for item in result[1]['files']}
+                self.assertTrue({'数据/资源/封面.png','数据/资源/'+IMAGE,'数据/原文/C001.json','数据/V1/C002.json'}<=paths)
+                page.context.set_offline(True)
+                page.get_by_role("button",name="离线测试书 · 阅读",exact=True).click()
+                expect(page.locator("#content")).to_contain_text("原始译文")
+                page.reload(wait_until="domcontentloaded")
+                expect(page.locator("#content")).to_contain_text("原始译文")
+                self.assertEqual(page.evaluate("async()=>(await api('book/test')).toc[1].title"),"C002")
+                browser.close()
+
     def test_remove_offline_snapshot_from_private_shelf_retains_favorite(self):
         from browser_parity import create_offline_fixture
         from contract import server

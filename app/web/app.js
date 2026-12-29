@@ -11,6 +11,7 @@ let admin=false, library=[],ticket=0,timer,shelfOffline=false,directView=false,r
 let savedBooks=new Set();
 const offlineRefreshing=new Map();
 const offlinePending=new Set();
+let folderConfigured=false;
 function pref(key){try{return localStorage.getItem(key)}catch{return null}}
 function rememberPref(key,value){try{localStorage.setItem(key,value)}catch{}}
 let einkMode=pref('obl.eink')==='1';
@@ -42,7 +43,9 @@ function toggleEinkPagination(){
 // The origin marker is not a valid paragraph ID, so old deep links remain
 // unambiguous. New links keep the clicked shelf's actual source across chapters.
 const url=(b,c,origin)=>'#/read/'+b+'/'+c+(origin==='public'||origin==='private'?'/~'+origin:'');
-const bookOrigin=b=>b.local||b.offlineSaved?'private':'public';
+// An offline snapshot still answers the site's public chapter URLs. A
+// directory copy is an independent private book even if its ID is identical.
+const bookOrigin=b=>b.local?'private':'public';
 function readRoute(hash){
   const [,kind,id,cid,marker,tail]=hash.split('/');
   const origin=marker==='~public'?'public':marker==='~private'?'private':null;
@@ -99,7 +102,7 @@ const withDeadline=(work,ms,label)=>{let timer;return Promise.race([work,new Pro
   timer=setTimeout(()=>reject(Error(label)),ms);
 })]).finally(()=>clearTimeout(timer))};
 let sharedPrivateStatus='',sharedProbe=null;
-const sourceModule=()=>import('/web/public-source-reader.js?v=21');
+const sourceModule=()=>import('/web/public-source-reader.js?v=22');
 function browserApi(){
   if(!browserLocal){
     const opening=withDeadline(import('/web/browser-library.js?v=12').then(m=>m.openBrowserLibrary()),4000,'本机书库存储暂不可用')
@@ -204,7 +207,7 @@ async function browserCopies(strict=false){
   const copies=((await (strict?browser.books():browser?.books().catch(()=>[])))||[]).map(b=>({...b,local:true}));
   const folder=await browser?.directoryStatus().catch(()=>null);
   const books=await fromThisDevice(copies,browser,folder);
-  return strict?{books,partial:folder?.configured===true&&folder.indexedReadable!==true}:books;
+  return strict?{books,configured:!!folder?.configured,partial:folder?.configured===true&&folder.indexedReadable!==true}:books;
 }
 function validShelf(data){return data&&Array.isArray(data.books)&&data.books.every(b=>b&&typeof b.id==='string'&&typeof b.title==='string');}
 async function lookupSharedSite(){
@@ -267,6 +270,7 @@ async function hydrateSharedSite(current,requestedHash,kind,id,origin){
   const applyPrivate=result=>{
     if(!stillCurrent())return;
     sharedPrivateStatus=result.error?'unavailable':result.partial?'partial':'';
+    if(!result.error)folderConfigured=result.configured;
     library=[...library.filter(b=>!b.local),...result.books.filter(b=>b.local)];
     if(visibleShelf())drawShelf();
   };
@@ -327,7 +331,11 @@ async function getState(privateOnly){
   // snapshots, not a reachable public source, and remain visible in private.
   if(serverUnavailable){
     const offlineCopies=cachedSiteBooks(serverState);
-    if(privateOnly){browserMode=true;return {...serverState,admin:false,direct_view:true,books:[...offlineCopies,...await browserCopies()]};}
+    const link=readRoute(location.hash);
+    if(privateOnly||link.kind==='read'&&offlineCopies.some(b=>b.id===link.id)){
+      browserMode=true;
+      return {...serverState,admin:false,direct_view:true,books:[...offlineCopies,...await browserCopies()]};
+    }
     const liveOnly=!chosenSource;
     if(remoteLiveOnly!==liveOnly||!location.hash.startsWith('#/read/'))remoteReader=null;
     remoteLiveOnly=liveOnly;
@@ -346,6 +354,7 @@ async function getState(privateOnly){
   const localBooks=await browser?.books().catch(()=>[])||[];
   const folder=await browser?.directoryStatus().catch(()=>null);
   const selected=folder?.indexedReadable===true;
+  folderConfigured=!!folder?.configured;
   if(selected)personal=[];
   const siteBooks=serverState.books.filter(b=>!b.local&&(b.public||serverState.admin));
   const serverBooks=[...personal,...siteBooks.filter(b=>!personal.includes(b))];
@@ -797,7 +806,7 @@ function drawShelf(){
       if(book&&!included.has(id)){results.push(book);included.add(id);}
     }
   }
-  const localIds=shelf==='catalog'?new Set(library.filter(b=>b.local).map(b=>b.id)):null;
+  const localBooks=new Map(library.filter(b=>b.local).map(b=>[b.id,b]));
   for(const b of results){
     const card=bookCard(b);
     const hit=contentQuery&&contentHits.get(b.id);
@@ -827,7 +836,7 @@ function drawShelf(){
       btn.title='重新关联原书库，或从可信来源获取';
       btn.onclick=()=>$('#sourcesButton').click();card.append(btn);
     }else if(b.browser&&!b.local){
-      const existing=!!localIds?.has(b.id);
+      const existing=shelf==='catalog'&&localBooks.has(b.id);
       const btn=el('button',existing?'阅读':'获取','offline-book');btn.type='button';btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
       btn.onclick=async()=>{
         if(existing){selectShelf('local');location.hash=url(b.id,pref('obl.chapter.'+b.id)||b.start,'private');return;}
@@ -853,13 +862,29 @@ function drawShelf(){
       // site titles together. Only the latter have a Rust offline manifest.
       const controls=el('div',null,'offline-controls');
       const saved=b.offlineSaved||savedBooks.has(b.id), pending=offlinePending.has(b.id);
-      const btn=el('button',pending?'保存中…':saved?'移除离线副本':'保存离线','offline-book');
-      btn.type='button';btn.disabled=pending||(shelfOffline&&!saved);
+      const toFolder=folderConfigured&&!shelfOffline&&!b.offlineSaved&&!saved;
+      const copy=toFolder&&localBooks.get(b.id)?.storage==='folder'&&localBooks.get(b.id);
+      const btn=el('button',pending?'保存中…':copy?'阅读':toFolder?'存到书库':saved?'移除离线副本':'保存离线','offline-book');
+      if(toFolder&&!copy)btn.title='原文与本站默认译本 · '+b.edition;
+      btn.type='button';btn.disabled=pending||(shelfOffline&&!saved)||sharedPrivateStatus==='loading';
       btn.setAttribute('aria-label',b.title+' · '+btn.textContent);
       btn.onclick=async()=>{
+        if(copy){selectShelf('local');location.hash=url(copy.id,pref('obl.chapter.'+copy.id)||copy.start,'private');return;}
         offlinePending.add(b.id);
         drawShelf();
         try{
+          if(toFolder){
+            const store=await browserApi(),destination=store?.captureDestination();
+            if(!destination?.handle||(await store.directoryStatus()).permission!=='granted')
+              throw Error('请在私人书架重新授权书库文件夹');
+            const item=await OpenBookOffline.send('folder',{id:b.id});
+            if((await store.books()).some(book=>book.id===b.id))throw Error('书库已有这本书');
+            await store.saveBook({...item,destination});
+            localReader=null;
+            await route();
+            message('已存到「'+destination.handle.name+'」');
+            return;
+          }
           const result=await OpenBookOffline.send(saved?'remove':'save',{id:b.id});
           if(result.saved)savedBooks.add(b.id);else savedBooks.delete(b.id);
           if(saved&&b.offlineSaved&&!result.saved)await route();
