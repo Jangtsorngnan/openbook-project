@@ -57,11 +57,11 @@ const reserved=new Set(['原文','参考','资源','术语','__proto__','constru
 async function openBook(source,b,summary,local){
   const m=local?.m||json(await sourceRead(source,b.locator.manifest,MiB,b.locator.sha256));
   const direct=local?.readFile,files=direct?null:filesFor(m,b);
-  const temp=new Map(),images=new Map(),chapters=new Map(),editions=new Set([m.edition]);
+  const temp=new Map(),images=new Map(),chapters=new Map(),editions=new Set([m.edition]),chapterIds=new Set(m.chapters);
   if(direct){for(const e of summary.editions||[])if(safePart(e)&&!reserved.has(e))editions.add(e);}
   else for(const f of files.keys()){
     const parts=f.split('/');
-    if(parts.length===3&&!reserved.has(parts[1])&&m.chapters.includes(parts[2].slice(0,-5))&&parts[2].endsWith('.json'))editions.add(parts[1]);
+    if(parts.length===3&&!reserved.has(parts[1])&&parts[2].endsWith('.json')&&chapterIds.has(parts[2].slice(0,-5)))editions.add(parts[1]);
   }
   valid(!reserved.has(m.edition));
   async function bytes(path){
@@ -87,9 +87,9 @@ async function openBook(source,b,summary,local){
   if(Array.isArray(project.toc))for(const row of project.toc){
     if(typeof row?.title==='string'&&row.title.trim())titles.set(row.id,row.title.trim().slice(0,110));
   }
-  const info={...summary,description:project.description,source_edition:project.source_edition,edition_metadata:project.edition_metadata,reference_editions:project.reference_editions,edition:m.edition,editions:[...editions],edition_languages:langs,start:m.chapters.includes(project.start)?project.start:m.chapters[0],toc:m.chapters.map((id,i)=>({id,title:titles.get(id)||'第 '+(i+1)+' 章'}))};
+  const info={...summary,description:project.description,source_edition:project.source_edition,edition_metadata:project.edition_metadata,reference_editions:project.reference_editions,edition:m.edition,editions:[...editions],edition_languages:langs,start:chapterIds.has(project.start)?project.start:m.chapters[0],toc:m.chapters.map((id,i)=>({id,title:titles.get(id)||'第 '+(i+1)+' 章'}))};
   async function chapter(code,edition){
-    valid(m.chapters.includes(code)&&editions.has(edition));
+    valid(chapterIds.has(code)&&editions.has(edition));
     const original=await get('数据/原文/'+code+'.json'), blocks=Array.isArray(original)?original:original?.blocks;
     valid(Array.isArray(blocks)&&blocks.length>0);
     const translation=Object.create(null),ids=new Set();
@@ -139,7 +139,7 @@ async function defaultSource(){
 export async function officialSources(){
   return [await defaultSource(),{id:await sha(enc.encode(officialMirrorUrl)),name:'官方 Gitee',url:officialMirrorUrl,kind:'official',description:'官方公版书库的 Gitee 镜像'}];
 }
-async function sourceRead(source,path,limit,expected,validateBytes,{deadline}={}){
+async function sourceRead(source,path,limit,expected,decode=bytes=>bytes,{deadline}={}){
   // Bound only live catalog probes; book files retain their normal timeout.
   const requestOptions=()=>{
     if(deadline===undefined)return {};
@@ -158,25 +158,26 @@ async function sourceRead(source,path,limit,expected,validateBytes,{deadline}={}
     valid(file?.type==='file'&&file.encoding==='base64'&&size(file.size,limit)&&typeof file.content==='string','Gitee 镜像文件不可用');
     const bytes=Uint8Array.from(atob(file.content),c=>c.charCodeAt(0));
     valid(bytes.length===file.size&&(!expected||await sha(bytes)===expected),'Gitee 镜像文件校验失败');
-    validateBytes?.(bytes);return bytes;
+    return decode(bytes);
   }
   const direct=path==='catalog.json'?source.url:here(source.url,path);
   if(source.kind==='official'&&source.url===officialUrl&&source.transport_url){
     const proxy=new URL(source.transport_url,location.origin);
     if(proxy.origin===location.origin&&proxy.pathname==='/api/public-library/catalog.json'){
-      try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected,requestOptions());validateBytes?.(bytes);return bytes}
+      try{const bytes=await read(path==='catalog.json'?proxy.href:here(proxy.href,path),limit,expected,requestOptions());return decode(bytes)}
       catch{/* A failed optional transport must never change canonical source identity. */}
     }
   }
-  const bytes=await read(direct,limit,expected,requestOptions());validateBytes?.(bytes);return bytes;
+  const bytes=await read(direct,limit,expected,requestOptions());return decode(bytes);
 }
 async function catalog(source,{liveOnly=false,deadline}={}){
   const key='obl.catalog.v1.'+source.id;
   try {
-    const bytes=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>entries(json(bytes)),{deadline:liveOnly?deadline:undefined}),data=json(bytes);
-    const list=entries(data);
+    // Decode and validate inside each transport attempt, so a malformed proxy
+    // still falls back to GitHub without parsing the accepted catalog twice.
+    const data=await sourceRead(source,'catalog.json',4*MiB,undefined,bytes=>{const data=json(bytes);entries(data);return data},{deadline:liveOnly?deadline:undefined});
     try{localStorage.setItem(key,JSON.stringify(data))}catch{}
-    return list;
+    return data.books;
   }catch(error){
     if(liveOnly)throw error;
     try{return entries(JSON.parse(localStorage.getItem(key)))}catch{throw error}

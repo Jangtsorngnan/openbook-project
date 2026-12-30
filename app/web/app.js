@@ -102,7 +102,7 @@ const withDeadline=(work,ms,label)=>{let timer;return Promise.race([work,new Pro
   timer=setTimeout(()=>reject(Error(label)),ms);
 })]).finally(()=>clearTimeout(timer))};
 let sharedPrivateStatus='',sharedProbe=null;
-const sourceModule=()=>import('/web/public-source-reader.js?v=22');
+const sourceModule=()=>import('/web/public-source-reader.js?v=23');
 function browserApi(){
   if(!browserLocal){
     const opening=withDeadline(import('/web/browser-library.js?v=12').then(m=>m.openBrowserLibrary()),4000,'本机书库存储暂不可用')

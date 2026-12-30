@@ -388,3 +388,27 @@ test('single-page book ZIP preserves source metadata and UTF-8 text through impo
   assert.ok(files.has('manifest.json'));
   for(const [name,content] of input)assert.deepEqual(files.get(name),content);
 });
+
+test('malformed optional proxy catalog falls back to canonical GitHub and only validated cache is reused',async()=>{
+  const f=fixture(['A'],{canonical:true});
+  const source={id:hash(BUILTIN),url:BUILTIN,name:'official',kind:'official',transport_url:'/api/public-library/catalog.json'};
+  f.routes.set('/api/public-sources',site([source]));
+  const canonical=f.routes.get(f.sources[0].url),invalid=JSON.stringify({schema:1,books:[{id:'invalid'}]});
+  const proxy='https://reader.example/api/public-library/catalog.json';
+  f.routes.set(proxy,invalid);
+  f.routes.set(BUILTIN,canonical);
+  const live=await f.open(null,null,{liveOnly:true});
+  const rows=(await live.request('books')).books;
+  assert.equal(live.error,null);
+  assert.equal(rows[0].title,'A');
+  assert.equal(rows[0].id,'r'+hash(source.id+':same'));
+  assert.deepEqual(f.calls,['/api/public-sources',proxy,BUILTIN]);
+  assert.equal(f.cache.get('obl.catalog.v1.'+source.id),canonical);
+  f.routes.set(BUILTIN,invalid);
+  const stale=await f.open(null);
+  assert.equal((await stale.request('books')).books[0].id,rows[0].id);
+  assert.equal(f.cache.get('obl.catalog.v1.'+source.id),canonical);
+  const unavailable=await f.open(null,null,{liveOnly:true});
+  assert.ok(unavailable.error);
+  assert.equal((await unavailable.request('books')).books.length,0);
+});

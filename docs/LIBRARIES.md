@@ -12,9 +12,9 @@
 
 | 语言 | 样本 | 导入方式 |
 | --- | --- | --- |
-| 中文 | [维基文库《陋室銘》](https://zh.wikisource.org/wiki/陋室銘) | 贴单篇正文链接 |
+| 中文 | [维基文库《陋室銘》](https://zh.wikisource.org/wiki/陋室銘) | 贴正文或明确的同作品直属章节目录链接 |
 | 中文 | [Chinese Poetry 全唐诗](https://github.com/chinese-poetry/chinese-poetry/blob/master/全唐诗/poet.tang.0.json) | 贴 GitHub 文件链接或选 JSON |
-| 日文 | [维基文库《羅生門》](https://ja.wikisource.org/wiki/羅生門) | 贴单篇正文链接 |
+| 日文 | [维基文库《羅生門》](https://ja.wikisource.org/wiki/羅生門) | 贴正文或明确的同作品直属章节目录链接 |
 | 日文 | [青空文庫《走れメロス》](https://www.aozora.gr.jp/cards/000035/card1567.html) | 选择下载的 XHTML、TXT 或单正文 ZIP，兼容 Shift_JIS |
 | 德文 | [古登堡《浮士德》](https://www.gutenberg.org/ebooks/2229) | 选择下载的 UTF-8 TXT 或 HTML |
 | 德文 | [德国文本档案馆《Das Sündkind》](https://github.com/deutschestextarchiv/nschatz_deu/blob/main/data/Anzengruber_Das_Suendkind.xml) | 贴 GitHub 文件链接或选 TEI XML |
@@ -39,7 +39,7 @@
 <summary>如何接入另一家文库</summary>
 
 1. 书目用来找书。支持 OpenBook 目录的 Git 或 HTTP 来源走现有订阅。外部作品链接由[文库适配模块](../app/web/text-sources.js)识别，[格式解析](../app/web/text-formats.js)只输出元数据与纯文本段落，网络取文、文件保存和阅读界面独立。
-2. 维基文库由浏览器调用 [MediaWiki 解析接口](https://www.mediawiki.org/wiki/API:Parsing_wikitext)，按[跨域规则](https://www.mediawiki.org/wiki/API:Cross-site_requests)读取。只取当前页标题、正文和引文，保留原链接、修订号与可提取的许可说明。表格、插图、脚注和子页面不会自动带入。
+2. 维基文库由浏览器调用 [MediaWiki 解析接口](https://www.mediawiki.org/wiki/API:Parsing_wikitext)，按[跨域规则](https://www.mediawiki.org/wiki/API:Cross-site_requests)读取。正文页保留原链接、修订号和许可提示；纯链接目录仅跟随同站同作品直属章节（最多24篇，累计8MB，16秒总期限），按原目录顺序组书，各页修订号保留在本地书目及ZIP，失败不保存半成品。不递归跟随复杂目录；表格、插图和脚注仍需另行核对。
 3. [书库模块](../app/web/browser-library.js)统一保存分章 JSON 或打包 ZIP。没有译文也能读，之后可按 [Skill](../Skill/SKILL.md) 补译。发布另走审核，不自动上传。
 4. 站内多版本使用站内书目 `book.json` 的 `published_editions` 明确列出开放版次。默认版本不变，读者在「版本」切换。私人目录中存在的其他版次不会自动上架。
 
