@@ -3234,14 +3234,18 @@ const Reader=(() => {
     setBlockDisplay(state.focusId, btn.dataset.disp);
   });
 
-  window.addEventListener('resize', () => {
+  // app.js supplies preferences after this deferred script has executed.
+  document.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('resize', resizeReader);
+  }, {once:true});
+  function resizeReader() {
     closeCopyMenu();
     syncAuxPanels();
     if(innerWidth>900)setPanelWidth(+readJSON(PANEL_KEY, defaultPanel()),false);
     else layoutReaderCenter();
     positionToggleForFocus();
     if (performance.now() >= state.suppressAutoFocusUntil) pickCenterBlock();
-  });
+  }
 
   function restoreBase(id) {
     const ch = state.current;

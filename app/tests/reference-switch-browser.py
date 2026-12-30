@@ -344,7 +344,14 @@ def exercise_mobile_pure(browser,origin,bookid):
         }""")
 
     page=new_page('source')
+    # A mobile viewport can resize after reader.js but before app.js
+    # provides preferences. Exercise this gap independently of network timing.
+    def early_resize(route):
+        response=route.fetch()
+        route.fulfill(response=response,body=response.body()+b"\n;window.dispatchEvent(new Event('resize'));")
+    page.route('**/web/reader.js*',early_resize)
     page.goto(url)
+    assert not errors,errors
     cell=page.locator('#content [data-id=C003-P001] .read-cell')
     expect(cell).to_contain_text('第117号')
     original=locate(page,'第117号')
