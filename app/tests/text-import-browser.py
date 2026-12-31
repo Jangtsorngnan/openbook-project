@@ -44,14 +44,57 @@ def check(page, base):
         page.set_input_files("#workFile",{"name":name,"mimeType":"application/octet-stream",
             "buffer":text.encode("shift_jis" if name.endswith(".html") else "utf8")})
         check_zip(needle,name=="memo.txt")
-    def wiki(lang,content):
-        page.route("https://"+lang+".wikisource.org/**",lambda r:r.fulfill(
-            headers={"Access-Control-Allow-Origin":"*"},json={"parse":{"title":"Test","revid":42,"text":content}}))
+    def wiki(lang,content,children=None):
+        from urllib.parse import urlsplit, parse_qs
+        pattern="https://"+lang+".wikisource.org/**"
+        page.unroute(pattern)
+        calls=[]
+        def reply(r):
+            title=parse_qs(urlsplit(r.request.url).query)["page"][0]
+            calls.append(title)
+            assert r.request.headers.get("cookie") is None
+            docs={"Test":(42,content),**(children or {})}
+            if title not in docs:
+                r.fulfill(status=404,headers={"Access-Control-Allow-Origin":"*"})
+                return
+            rev,body=docs[title]
+            r.fulfill(headers={"Access-Control-Allow-Origin":"*"},json={"parse":{"title":title,"ns":0,"revid":rev,"text":body}})
+        page.route(pattern,reply)
         page.fill("#workForm input","https://"+lang+".wikisource.org/wiki/Test")
         page.click("#workForm button")
-    wiki("zh",'<p><a href="/wiki/Test/1">一</a></p><p><a href="/wiki/Test/2">二</a></p>')
-    expect(page.locator("#workStatus")).to_contain_text("目录页")
+        return calls
+    toc='<ul><li><a href="/wiki/Test/2">二</a></li><li><a href="/wiki/Test/1">一</a></li></ul>'
+    calls=wiki("zh",toc,{"Test/2":(44,"<p>第二章正文。</p>"),"Test/1":(43,"<p>第一章正文。</p>")})
+    expect(page.locator("#workPreview")).to_contain_text("第二章正文")
+    expect(page.locator("#workPreview")).to_contain_text("目录下 2 篇正文")
+    with page.expect_download() as download:
+        page.click("#zipWork")
+    with zipfile.ZipFile(download.value.path()) as z:
+        a=json.loads(z.read("数据/原文/C001.json"))
+        b=json.loads(z.read("数据/原文/C002.json"))
+        project=json.loads(z.read("数据/项目.json"))
+        assert [r["text"] for r in a]==["二","第二章正文。"]
+        assert [r["text"] for r in b]==["一","第一章正文。"]
+        assert [x["revision"] for x in project["source_pages"]]==[42,44,43]
+    assert calls==["Test","Test/2","Test/1"]
+    calls=wiki("zh",toc,{"Test/2":(44,"<p>第二章正文。</p>")})
+    expect(page.locator("#workStatus")).to_contain_text("文库暂不可用")
     expect(page.locator("#workPreview")).to_be_hidden()
+    assert calls==["Test","Test/2","Test/1"]
+    calls=wiki("zh",'<p><a href="/wiki/Test/1">一</a></p><p><a href="https://example.org/wiki/Test/2">二</a></p>')
+    expect(page.locator("#workStatus")).to_contain_text("目录页")
+    assert calls==["Test"]
+    expect(page.locator("#workPreview")).to_be_hidden()
+    calls=wiki("zh",'<ul>'+''.join(f'<li><a href="/wiki/Test/{i}">{i}</a></li>' for i in range(25))+'</ul>')
+    expect(page.locator("#workStatus")).to_contain_text("章节过多")
+    assert calls==["Test"]
+    calls=wiki("zh",toc,{"Test/2":(44,'<p><a href="/wiki/Test/2/1">子目录</a></p>')})
+    expect(page.locator("#workStatus")).to_contain_text("非正文子页")
+    assert calls==["Test","Test/2"]
+    expect(page.locator("#workPreview")).to_be_hidden()
+    calls=wiki("zh",'<p>正文说明</p><p><a href="/wiki/Test/2">二</a></p><p><a href="/wiki/Test/1">一</a></p>')
+    check_zip("正文说明")
+    assert calls==["Test"]
     wiki("zh",'<p>Test</p><p>山<a href="/wiki/水">水</a></p>')
     check_zip("山水",heading=True)
     wiki("ja","<dl><dd>月<ruby>夜<rt>よ</rt></ruby></dd></dl>")

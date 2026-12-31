@@ -319,13 +319,13 @@
     const timer=setTimeout(()=>controller.abort(),16000);
     $('#workForm button').disabled=true;workStatus.textContent='正在读取…';
     try{
-      const {readWork}=await import('./text-sources.js?v=4');
+      const {readWork}=await import('./text-sources.js?v=5');
       const result=await readWork(input,controller.signal);
       if(request!==controller)return;
       work=result;
       workPreview.querySelector('strong').textContent=[work.summary.title,work.summary.author].filter(Boolean).join(' · ');
       workPreview.querySelector('p').textContent=work.preview;
-      workPreview.querySelector('small').textContent=[work.summary.public_source,work.summary.processing_status==='raw'?'未清洗':'程序初洗',work.summary.public_source==='维基文库'?'仅本页正文':''].filter(Boolean).join(' · ');
+      workPreview.querySelector('small').textContent=[work.summary.public_source,work.summary.processing_status==='raw'?'未清洗':'程序初洗',work.summary.public_source==='维基文库'?(work.summary.source_pages?'目录下 '+work.summary.source_pages+' 篇正文':'仅本页正文'):''].filter(Boolean).join(' · ');
       workPreview.hidden=false;workStatus.textContent='';
     }catch(e){if(request===controller)workStatus.textContent=controller.signal.aborted?'读取超时，请稍后重试':e instanceof SyntaxError?'文件格式有误':e instanceof TypeError?'读取失败，请检查链接或文件':e.message}
     finally{clearTimeout(timer);if(request===controller)$('#workForm button').disabled=false;}
