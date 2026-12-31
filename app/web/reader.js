@@ -2712,7 +2712,7 @@ const Reader=(() => {
     if(mobileTemporaryRange)clearSentenceHighlights();
   }
   function syncMobileWorkspace(reset=false){
-    if(!mobileWorkspace()||trackingPane||readingRange())return;
+    if(!mobileWorkspace()||trackingPane||selectionForFollow())return;
     const pane=mobileOwner(),container=pane===wsList?wsList:content;
     const other=pane===wsList?readerWrap:wsList;
     const viewport=pane.getBoundingClientRect();
@@ -3037,10 +3037,15 @@ const Reader=(() => {
   }
   for(const pane of [readerWrap,wsList]){
     bindSentenceGesture(pane);
-    pane.addEventListener('wheel',()=>claimMobileWorkspace(pane),{passive:true});
+    const resume=()=>{
+      claimMobileWorkspace(pane);
+      if(pane===readerWrap||mobileWorkspace())resumeScrollFollow();
+    };
+    pane.addEventListener('wheel',e=>{if(e.deltaY&&!e.ctrlKey)resume();},{passive:true});
+    pane.addEventListener('touchmove',resume,{passive:true});
     pane.addEventListener('keydown',e=>{
       if(e.key==='Escape'&&mobileTemporaryRange){clearSentenceHighlights();scheduleWorkspaceFollow();}
-      if(!e.target.isContentEditable&&['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(e.key))claimMobileWorkspace(pane);
+      if(!e.target.isContentEditable&&['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(e.key))resume();
     });
   }
   wsList.addEventListener('scroll',()=>{
@@ -3059,6 +3064,9 @@ const Reader=(() => {
       if(readingPositionReady){clearTimeout(readingPositionTimer);readingPositionTimer=setTimeout(saveReadingPosition,160)}
       return;
     }
+    // Scrollbar and keyboard scrolling need no wheel event. Never interrupt
+    // drag-selection autoscroll or a jump initiated by the opposite pane.
+    if(trackingPane===readerWrap&&selectionDrag===null)resumeScrollFollow();
     if (state.current) state.current.scrollTop = readerWrap.scrollTop;
     if(!mobileWorkspace()||mobileOwner()===readerWrap)scheduleWorkspaceFollow();
   }, { passive: true });
@@ -4068,7 +4076,26 @@ const Reader=(() => {
     return {range,selectedEl,step,pane,targets:targets.filter(t=>t.pane!==pane)};
   }
 
-  let trackingPane=null,deferredFocus=false;
+  let trackingPane=null,deferredFocus=false,selectionDrag=null,pausedSelection=null;
+  // Scrolling ends sentence tracking, not the browser selection used by Copy.
+  // Ignore late selectionchange and async reference paints for these endpoints.
+  function selectionForFollow(){
+    const range=readingRange(),old=pausedSelection;
+    if(old&&range&&old.startContainer===range.startContainer&&old.startOffset===range.startOffset&&
+       old.endContainer===range.endContainer&&old.endOffset===range.endOffset)return null;
+    pausedSelection=null;
+    return range;
+  }
+  function resumeScrollFollow(){
+    if(!active||asReader()||selectionDrag!==null)return;
+    const range=selectionForFollow();
+    if(!trackingPane&&!range&&!mobileTemporaryRange)return;
+    if(range)pausedSelection={startContainer:range.startContainer,startOffset:range.startOffset,
+      endContainer:range.endContainer,endOffset:range.endOffset};
+    clearSentenceHighlights();
+    state.suppressAutoFocusUntil=0;
+    scheduleWorkspaceFollow();
+  }
   const followEdges=new Map(),mobileSentenceMarkers=new Set();
   function clearMobileSentenceMarkers(){
     for(const cell of mobileSentenceMarkers)cell.removeAttribute('data-mobile-sentence-approx');
@@ -4123,7 +4150,7 @@ const Reader=(() => {
 
   function updateSentenceHighlights() {
     const highlight=supportsHighlight(),mobile=mobileWorkspace();
-    const nativeRange=readingRange();
+    const nativeRange=selectionForFollow();
     if(nativeRange)mobileTemporaryRange=null;
     const range=nativeRange||(mobileTemporaryRange?.startContainer.isConnected?mobileTemporaryRange:null);
     let ctx=state.sentenceLocate&&state.current&&(highlight||mobile)&&contextForSelection(range);
@@ -4630,11 +4657,19 @@ const Reader=(() => {
       scheduleSentenceSelection();
     });
     document.addEventListener('pointerdown', e => {
-      if(active&&e.button===0&&e.target.closest?.('#content,#ws-list,#extraRefText'))followEdges.clear();
+      if(active&&e.button===0&&e.target.closest?.('#content,#ws-list,#extraRefText')){
+        followEdges.clear();
+        pausedSelection=null;
+        if(e.pointerType!=='touch')selectionDrag=e.pointerId;
+      }
     }, {passive:true});
-    document.addEventListener('pointerup', () => {
+    const endDrag=e=>{if(selectionDrag===e.pointerId)selectionDrag=null;};
+    document.addEventListener('pointercancel',endDrag,true);
+    window.addEventListener('blur',()=>{selectionDrag=null;});
+    document.addEventListener('pointerup', e => {
+      endDrag(e);
       if(active&&readingRange())scheduleSentenceSelection();
-    }, {passive:true});
+    }, {passive:true,capture:true});
     document.addEventListener('keydown', e => {
       if(!active||asReader()||$('#reader').inert)return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); doSave(); }

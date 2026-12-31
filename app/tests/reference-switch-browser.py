@@ -236,6 +236,23 @@ def exercise_focus_and_save(browser,origin,bookid):
         page.goto(origin+'/?mode=desk#/read/'+bookid+'/C003')
         block=page.locator('.blk[data-id=C003-P001]')
         expect(block).to_be_visible()
+        if width>900:
+            # A native range survives scrolling. Only an actual new selection may reclaim focus.
+            block.evaluate("e=>getSelection().setBaseAndExtent(e.firstChild,2,e.firstChild,8)")
+            page.wait_for_function("()=>CSS.highlights.get('sent-exact')?.size||CSS.highlights.get('sent-approx')?.size")
+            selected=page.evaluate("getSelection().toString()")
+            wrap=page.locator('#reader-wrap')
+            wrap.evaluate('e=>e.scrollTop=e.scrollHeight')
+            expect(page.locator('.ws-row.focus')).to_have_attribute('data-id','C003-P002')
+            page.evaluate("document.dispatchEvent(new Event('selectionchange'))")
+            page.wait_for_timeout(100)
+            assert page.evaluate("getSelection().toString()")==selected
+            expect(page.locator('.blk.focus')).to_have_attribute('data-id','C003-P002')
+            wrap.evaluate('e=>e.scrollTop=0')
+            expect(page.locator('.ws-row.focus')).to_have_attribute('data-id','C003-P001')
+            block.evaluate("e=>getSelection().setBaseAndExtent(e.firstChild,9,e.firstChild,3)")
+            page.wait_for_function("()=>CSS.highlights.get('sent-exact')?.size||CSS.highlights.get('sent-approx')?.size")
+            page.evaluate('getSelection().removeAllRanges()')
         for fraction in (.45,.98):
             page.locator('#reader-wrap').evaluate('(e,f)=>e.scrollTop=(e.scrollHeight-e.clientHeight)*f',fraction)
             page.wait_for_timeout(180)
@@ -357,7 +374,7 @@ def exercise_mobile_pure(browser,origin,bookid):
     original=locate(page,'第117号')
     capture_then_switch(page,'#mode-en')
     expect(cell).to_contain_text('Number 117')
-    page.wait_for_function(r"""()=>{const h=CSS.highlights.get('pure-approx');return !!h&&[...h].some(r=>r.toString().includes('Number 117'))}""")
+    page.wait_for_function(r"""()=>{const h=CSS.highlights.get('pure-exact');return !!h&&[...h].some(r=>r.toString().includes('Number 117'))}""")
     # The viewport follows the phrase hint. The broader sentence underline
     # can end several lines later depending on the platform's font metrics.
     mapped=page.evaluate(r"""()=>{
