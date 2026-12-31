@@ -43,7 +43,7 @@ Windows 用户下载解压后，双击「启动.bat」。[其他平台](app/RELE
 
 [已发布预览 dev.16](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [开发构建](https://github.com/Jangtsorngnan/openbook-project/actions/workflows/build-reader.yml) · [历史发布](https://github.com/Jangtsorngnan/openbook-project/releases)
 
-文库导入和「仅原文」指令已在本地 Web 开发版 `0.2.1-dev.25` 验证。原生端为 `dev.16`。
+文库导入和「仅原文」指令已在本地 Web 开发版 `0.2.1-dev.25` 验证。原生端 `dev.17+33` 已通过自动测试并生成 [iOS（未签名）／Android 临时安装包](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53031462923)，真机待验。
 
 [安装](app/RELEASE.md) · [部署与 Agent 接入](app/README.md#外部-agent-接入) · [文库与书架](docs/LIBRARIES.md) · [贡献指南](CONTRIBUTING.md) · [待办](TODO.md) · [已完成](DONE.md)
 
