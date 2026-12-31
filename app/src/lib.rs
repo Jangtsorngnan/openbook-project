@@ -1,3 +1,5 @@
+#[cfg(feature = "mobile-poc")]
+pub mod mobile_poc;
 pub mod review;
 pub mod ai;
 pub mod auth;

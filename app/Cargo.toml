@@ -6,6 +6,7 @@ description = "Rust backend for OpenBook Project"
 
 [features]
 default = []
+mobile-poc = []
 semantic-local = ["dep:ort", "dep:tokenizers"]
 semantic-cloud = []
 

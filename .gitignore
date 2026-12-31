@@ -6,3 +6,6 @@ __pycache__/
 *.pdf
 .env*
 /开放书库需求清单.md
+
+# Generated only in mobile Web shell experiment
+/mobile/assets/web_poc/

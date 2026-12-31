@@ -1,0 +1,36 @@
+name: Mobile Web shell experiment (not a release)
+
+on:
+  push:
+    branches: ['dot/mobile-web-poc']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-local-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test isolated loopback gate and read-only local book
+        run: cargo test --manifest-path app/Cargo.toml --locked --features mobile-poc mobile_poc::tests
+  flutter-shell:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.50.4"
+          cache: true
+      - name: Stage only the original Web assets
+        run: python3 tool/stage_web_poc.py
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - run: flutter test integration_checks/catalog_sources_test.dart
