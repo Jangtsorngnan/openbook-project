@@ -88,12 +88,14 @@ jobs:
         working-directory: mobile
         run: |
           flutter pub get
-          flutter build apk --release --target-platform android-arm64,android-x64 --dart-define=OPENBOOK_WEB_SHELL=true --dart-define=OPENBOOK_WEB_CATALOG=true
+          flutter build apk --release --target-platform android-arm64,android-x64 --android-project-arg=disable-abi-filtering=true --dart-define=OPENBOOK_WEB_SHELL=true --dart-define=OPENBOOK_WEB_CATALOG=true
           apk=build/app/outputs/flutter-apk/app-release.apk
           for abi in arm64-v8a x86_64; do
             unzip -l "$apk" | grep "lib/$abi/libopenbook_server.so"
             unzip -l "$apk" | grep "lib/$abi/libopenbook_ipc_jni.so"
           done
+          unzip -Z1 "$apk" > /tmp/openbook-apk-files.txt
+          if grep -q '^lib/armeabi-v7a/' /tmp/openbook-apk-files.txt; then exit 1; fi
           aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
           "$aapt" dump badging "$apk" | grep "package: name='dev.openbook.openbook_mobile.ipclab'"
       - uses: actions/upload-artifact@v4

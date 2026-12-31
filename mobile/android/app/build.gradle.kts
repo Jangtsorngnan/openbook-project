@@ -41,7 +41,10 @@ android {
         versionName = flutter.versionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (ipcNativeEnabled) {
-            ndk { abiFilters += ipcAbis }
+            ndk {
+                abiFilters.clear()
+                abiFilters.addAll(ipcAbis)
+            }
         }
     }
 
