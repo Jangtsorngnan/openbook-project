@@ -35,6 +35,7 @@ jobs:
       # Keep warnings/errors fatal and keep reporting all infos.
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
+      - run: flutter test integration_checks/catalog_sources_test.dart
 
   build-android:
     name: Build Android Release APK

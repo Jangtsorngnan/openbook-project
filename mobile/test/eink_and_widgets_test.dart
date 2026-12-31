@@ -229,12 +229,12 @@ void main() {
         }),
       );
       for (final entry in {
-        'V1': '早版译文',
-        'V2': '最新中文',
-        'V3': '日本語翻訳',
-        'V4': 'Traduction française',
+        '译文/zh/V1': '早版译文',
+        '译文/zh/V2': '最新中文',
+        '译文/ja/V3': '日本語翻訳',
+        '译文/fr/V4': 'Traduction française',
       }.entries) {
-        Directory(p.join(data.path, entry.key)).createSync();
+        Directory(p.join(data.path, entry.key)).createSync(recursive: true);
         File(p.join(data.path, entry.key, 'C001.json'))
             .writeAsStringSync(jsonEncode({'C001-B0001': entry.value}));
       }

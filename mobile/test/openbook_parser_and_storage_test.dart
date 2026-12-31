@@ -411,16 +411,50 @@ void main() {
       isFalse,
     );
     expect(summary.languageSummary(), '原 英 · 译 中 日');
-    write('项目.json', {'title': 'unknown legacy'});
-    final legacy = parser.parseBookSummary(book)!;
-    expect(legacy.languageSummary(), isEmpty);
-    expect(legacy.readableLanguages, isEmpty);
-    expect(legacy.editionsForLanguage(''), legacy.editions);
-    write('项目.json', {
-      'title': 'same language', 'source_language': 'zh', 'target_language': 'zh',
-    });
-    final sameLanguage = parser.parseBookSummary(book)!;
+    write('项目.json', {'title': 'path-derived languages'});
+    final pathDerived = parser.parseBookSummary(book)!;
+    expect(pathDerived.languageSummary(), '译 中 日');
+    expect(pathDerived.readableLanguages, {'zh', 'ja'});
+    expect(pathDerived.editionsForLanguage(''), ['V6']);
+    expect(pathDerived.editionsForLanguage('zh'), ['V1', 'V2']);
+
+    Directory singleEditionBook(
+      String title,
+      String language,
+      String edition,
+      Map<String, dynamic> metadata,
+    ) {
+      final single = Directory(p.join(tempRoot.path, title));
+      void writeSingle(String name, Object value) {
+        final file = File(p.join(single.path, '数据', name));
+        file.parent.createSync(recursive: true);
+        file.writeAsStringSync(jsonEncode(value));
+      }
+      writeSingle('项目.json', {'title': title, ...metadata});
+      writeSingle('原文/C001.json', {
+        'blocks': [
+          {'id': 'a', 'kind': 'paragraph', 'text': '原文'},
+        ],
+      });
+      writeSingle('译文/$language/$edition/C001.json', {'a': '译文'});
+      return single;
+    }
+
+    final unknown = parser.parseBookSummary(
+      singleEditionBook('unknown', 'und', 'V6', {}),
+    )!;
+    expect(unknown.languageSummary(), isEmpty);
+    expect(unknown.readableLanguages, isEmpty);
+    expect(unknown.editionsForLanguage(''), ['V6']);
+    expect(unknown.readableEditions, ['V6']);
+    final sameLanguage = parser.parseBookSummary(
+      singleEditionBook('same language', 'zh', 'V1', {
+        'source_language': 'zh',
+        'target_language': 'zh',
+      }),
+    )!;
     expect(sameLanguage.languageSummary(), '原/译 中');
+    expect(sameLanguage.readableLanguages, {'zh'});
     expect(
       summary.copyWith(author: 'new').editionLanguages,
       summary.editionLanguages,
