@@ -5,6 +5,8 @@
 #include <string.h>
 
 extern char *ob_ipc_start(const char *root);
+extern char *ob_ipc_start_catalog(const char *root);
+extern char *ob_ipc_mutation(const uint8_t *data, size_t len);
 extern char *ob_ipc_request(const uint8_t *data, size_t len);
 extern bool ob_ipc_health(void);
 extern bool ob_ipc_stop(void);
@@ -25,7 +27,7 @@ static jbyteArray result(JNIEnv *env, char *response) {
 
 JNIEXPORT jbyteArray JNICALL
 Java_dev_openbook_openbook_1mobile_IpcNative_startCore(JNIEnv *env, jobject thiz,
-                                                        jbyteArray bytes) {
+                                                        jbyteArray bytes, jboolean catalog) {
     if (!bytes) return NULL;
     jsize n = (*env)->GetArrayLength(env, bytes);
     if (n <= 0 || n > 4096) return NULL;
@@ -37,20 +39,21 @@ Java_dev_openbook_openbook_1mobile_IpcNative_startCore(JNIEnv *env, jobject thiz
         return NULL;
     }
     root[n] = 0;
-    char *response = ob_ipc_start(root);
+    char *response = catalog ? ob_ipc_start_catalog(root) : ob_ipc_start(root);
     free(root);
     return result(env, response);
 }
 
 JNIEXPORT jbyteArray JNICALL
 Java_dev_openbook_openbook_1mobile_IpcNative_requestCore(JNIEnv *env, jobject thiz,
-                                                          jbyteArray bytes) {
+                                                          jbyteArray bytes, jboolean mutation) {
     if (!bytes) return NULL;
     jsize n = (*env)->GetArrayLength(env, bytes);
-    if (n <= 0 || n > 16384) return NULL;
+    if (n <= 0 || n > 1024 * 1024) return NULL;
     jbyte *data = (*env)->GetByteArrayElements(env, bytes, NULL);
     if (!data) return NULL;
-    char *response = ob_ipc_request((const uint8_t *)data, (size_t)n);
+    char *response = mutation ? ob_ipc_mutation((const uint8_t *)data, (size_t)n)
+                              : ob_ipc_request((const uint8_t *)data, (size_t)n);
     (*env)->ReleaseByteArrayElements(env, bytes, data, JNI_ABORT);
     return result(env, response);
 }

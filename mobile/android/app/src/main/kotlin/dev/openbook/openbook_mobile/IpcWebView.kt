@@ -1,6 +1,10 @@
 package dev.openbook.openbook_mobile
 
+import android.app.AlertDialog
 import android.content.Context
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -26,26 +30,26 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.Locale
 
-// No JavaScript bridge, no TCP listener. The gate has one active synthetic root.
+// Origin-scoped typed bridge, no TCP listener. The gate has one active isolated root.
 internal object IpcNative {
     private var active = false
     private var loaded = false
     private var owner: Any? = null
 
-    private external fun startCore(root: ByteArray): ByteArray?
-    private external fun requestCore(request: ByteArray): ByteArray?
+    private external fun startCore(root: ByteArray, catalog: Boolean): ByteArray?
+    private external fun requestCore(request: ByteArray, mutation: Boolean): ByteArray?
     private external fun healthCore(): Boolean
     private external fun stopCore(): Boolean
 
     @Synchronized
-    fun start(root: File, token: Any): Boolean {
+    fun start(root: File, token: Any, catalog: Boolean): Boolean {
         if (active) return false
         return try {
             if (!loaded) {
                 System.loadLibrary("openbook_ipc_jni")
                 loaded = true
             }
-            val parsed = startCore(root.path.toByteArray(Charsets.UTF_8))
+            val parsed = startCore(root.path.toByteArray(Charsets.UTF_8), catalog)
                 ?.let { JSONObject(it.toString(Charsets.UTF_8)) }
             active = parsed?.optBoolean("ok") == true
             if (active && !healthCore()) {
@@ -62,10 +66,10 @@ internal object IpcNative {
     }
 
     @Synchronized
-    fun request(payload: JSONObject, token: Any): JSONObject? {
+    fun request(payload: JSONObject, token: Any, mutation: Boolean = false): JSONObject? {
         if (!active || owner !== token) return null
         return try {
-            val bytes = requestCore(payload.toString().toByteArray(Charsets.UTF_8))
+            val bytes = requestCore(payload.toString().toByteArray(Charsets.UTF_8), mutation)
                 ?: return null
             if (bytes.size > 6 * 1024 * 1024) return null
             JSONObject(bytes.toString(Charsets.UTF_8))
@@ -132,6 +136,93 @@ internal object IpcWebGate {
         return payload
     }
 
+    data class BridgeCall(val id: String, val payload: JSONObject, val summary: String?)
+
+    // Only the main document may request typed /api reads. Native confirmation
+    // uses the exact validated path/body before it calls the mutation ABI.
+    fun bridgeCall(raw: String, catalog: Boolean): BridgeCall? {
+        return try {
+            if (raw.toByteArray(Charsets.UTF_8).size > 1024 * 1024) return null
+            val envelope = JSONObject(raw)
+            if (envelope.keys().asSequence().any { it !in setOf("id", "path", "method", "body") }) return null
+            val id = envelope.get("id") as? String ?: return null
+            if (id.length !in 1..100 || id.any { it.code < 32 }) return null
+            val path = envelope.get("path") as? String ?: return null
+            val method = envelope.get("method") as? String ?: return null
+            val mutation = method in setOf("POST", "DELETE")
+            if (method !in setOf("GET", "HEAD", "POST", "DELETE") || mutation && !catalog) return null
+            if (!path.startsWith("/api/") || path.length > 8192 ||
+                path.any { it == '#' || it == '\\' || it.code < 32 }) return null
+            val uri = Uri.parse(origin + path)
+            if (!isLocal(uri) || uri.encodedPath?.contains("//") != false) return null
+            val parts = uri.pathSegments
+            if (parts.size !in 2..6 || parts.any { part ->
+                    part.isEmpty() || part.length > 180 || part == "." || part == ".." ||
+                        part.any { it == '/' || it == '\\' || it == '%' || it == '?' || it == '#' || it.code < 32 || it.code == 127 }
+                }) return null
+            val out = JSONObject().put("method", method).put("path", JSONArray(parts))
+            val names = uri.queryParameterNames
+            if (names.any { uri.getQueryParameters(it).size != 1 }) return null
+            if (mutation) {
+                if (names.isNotEmpty()) return null
+                val source = Regex("[a-f0-9]{64}")
+                val validSource = parts.getOrNull(2)?.matches(source) == true
+                val validCopy = parts.getOrNull(3)?.matches(Regex("r[a-f0-9]{64}")) == true
+                val lib = parts.take(2) == listOf("api", "libraries")
+                val add = method == "POST" && lib && parts.size == 2
+                val refresh = method == "POST" && lib && validSource && parts.size == 4 && parts[3] == "catalog"
+                val download = method == "POST" && lib && validSource && parts.size == 5 && parts[3] == "books"
+                val remove = method == "DELETE" && lib && (
+                    parts.size == 3 && (validSource || parts[2] == "catalogs") ||
+                    parts.size == 4 && (validSource && parts[3] == "catalog" || parts[2] == "copies" && validCopy))
+                if (!add && !refresh && !download && !remove) return null
+                var body = if (envelope.has("body") && !envelope.isNull("body")) envelope.get("body") as? String ?: return null else ""
+                if (body.toByteArray(Charsets.UTF_8).size > 512 * 1024) return null
+                if (add || download) {
+                    val fields = JSONObject(body)
+                    val allowed = if (add) setOf("name", "url") else setOf("revision")
+                    if (fields.keys().asSequence().any { it !in allowed } ||
+                        allowed.any { fields.opt(it) !is String }) return null
+                    if (add && (fields.getString("name").length > 200 ||
+                        fields.getString("url").length > 2048 ||
+                        !fields.getString("url").startsWith("https://"))) return null
+                    if (download && !fields.getString("revision").matches(source)) return null
+                    body = fields.toString()
+                } else if (body.isNotEmpty()) return null
+                if (body.isNotEmpty()) out.put("body_b64", Base64.encodeToString(body.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
+                BridgeCall(id, out, "$method /" + parts.joinToString("/") + if (body.isNotEmpty()) "\n$body" else "")
+            } else {
+                if (envelope.has("body") && envelope.opt("body") != "" && !envelope.isNull("body")) return null
+                val source = Regex("[a-f0-9]{64}")
+                val validSource = parts.getOrNull(2)?.matches(source) == true
+                val basic = parts == listOf("api", "books") ||
+                    parts[1] == "book" && (
+                        parts.size == 3 || parts.size == 4 && parts[3] == "cover" ||
+                        parts.size == 5 && parts[3] in setOf("image", "chapter"))
+                val catalogQuery = parts.size == 4 && parts[1] == "libraries" && validSource && parts[3] == "catalog"
+                val searchQuery = parts == listOf("api", "search")
+                val catalogCover = parts.size == 6 && parts[1] == "libraries" && validSource && parts[3] == "books" && parts[5] == "cover"
+                val catalogRead = parts == listOf("api", "libraries") || catalogQuery || searchQuery || catalogCover
+                if (!basic && !(catalog && catalogRead)) return null
+                val allowed = when {
+                    catalog && catalogQuery -> setOf("q", "field", "language", "page")
+                    catalog && searchQuery -> setOf("q", "field", "tags", "shelf", "limit", "mode")
+                    parts[1] == "book" -> setOf("edition")
+                    else -> emptySet()
+                }
+                if (names.any { it !in allowed }) return null
+                val query = JSONObject()
+                for (name in names) {
+                    val value = uri.getQueryParameter(name) ?: return null
+                    if (value.length > 2048 || value.any { it.code < 32 }) return null
+                    if (name == "edition") out.put("edition", value) else query.put(name, value)
+                }
+                if (query.length() != 0) out.put("query", query)
+                BridgeCall(id, out, null)
+            }
+        } catch (_: Exception) { null }
+    }
+
     // Untrusted response cannot redirect or relax origin boundaries.
     private val safeHeaders = mapOf(
         "Cache-Control" to "no-store",
@@ -190,11 +281,13 @@ internal class IpcWebViewFactory : PlatformViewFactory(StandardMessageCodec.INST
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         // PathProvider getApplicationSupportDirectory maps to filesDir on Android.
         // A caller cannot point the experiment at old private libraries or arbitrary paths.
-        val supplied = (args as? Map<*, *>)?.get("root") as? String
+        val params = args as? Map<*, *>
+        val supplied = params?.get("root") as? String
+        val catalog = params?.get("catalog") == true
         val expected = try {
             // Android can expose filesDir through a platform-owned alias.
             // Canonicalize that trusted parent, not a caller-provided path.
-            val dir = File(context.applicationContext.filesDir.canonicalFile, "openbook-ipc-poc")
+            val dir = File(context.applicationContext.filesDir.canonicalFile, if (catalog) "openbook-ipc-catalog" else "openbook-ipc-poc")
             dir.takeIf {
                 it.absoluteFile == it.canonicalFile &&
                     it.isDirectory && supplied != null &&
@@ -212,12 +305,12 @@ internal class IpcWebViewFactory : PlatformViewFactory(StandardMessageCodec.INST
                 override fun dispose() {}
             }
         }
-        return IpcWebView(context, expected)
+        return IpcWebView(context, expected, catalog)
     }
 }
 
 @Suppress("DEPRECATION")
-private class IpcWebView(private val context: Context, root: File) : PlatformView {
+private class IpcWebView(private val context: Context, root: File, private val catalog: Boolean) : PlatformView {
     companion object {
         // One ordered lifecycle worker owns Rust start/stop, neither blocks UI.
         private val lifecycle = Executors.newSingleThreadExecutor()
@@ -227,13 +320,15 @@ private class IpcWebView(private val context: Context, root: File) : PlatformVie
     private val main = Handler(Looper.getMainLooper())
     private val ownerToken = Any()
     private var web: WebView? = null
+    private var consent: AlertDialog? = null
+    private var bridgePending = 0
     @Volatile private var disposed = false
 
     init {
         rootView.addView(status)
         lifecycle.execute {
             if (disposed) return@execute
-            val started = IpcNative.start(root, ownerToken)
+            val started = IpcNative.start(root, ownerToken, catalog)
             if (disposed) {
                 // An owned late start is stopped on this same worker.
                 if (started) IpcNative.stop(ownerToken)
@@ -275,6 +370,7 @@ private class IpcWebView(private val context: Context, root: File) : PlatformVie
             cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
+        attachBridge(view)
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
                 webView: WebView?,
@@ -307,12 +403,85 @@ private class IpcWebView(private val context: Context, root: File) : PlatformVie
         view.loadUrl("${IpcWebGate.origin}/")
     }
 
+    private fun attachBridge(view: WebView) {
+        // Unsupported old WebView fails closed in catalog mode. Its user must
+        // update Android System WebView; ordinary native Flutter is unchanged.
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            if (catalog) error("Origin-scoped WebView messages unavailable")
+            return
+        }
+        WebViewCompat.addWebMessageListener(view, "openBookRead", setOf(IpcWebGate.origin),
+            WebViewCompat.WebMessageListener { sender, message, source, isMainFrame, reply ->
+                if (disposed || sender !== web || !isMainFrame ||
+                    source.toString().trimEnd('/') != IpcWebGate.origin) return@WebMessageListener
+                val raw = try { message.data } catch (_: Exception) { null } ?: return@WebMessageListener
+                val call = IpcWebGate.bridgeCall(raw, catalog)
+                if (call == null) {
+                    if (raw.length > 1024 * 1024) return@WebMessageListener
+                    val id = try { JSONObject(raw).optString("id").take(100) } catch (_: Exception) { "" }
+                    if (id.isNotEmpty()) sendBridge(reply, id, null, "Request blocked")
+                    return@WebMessageListener
+                }
+                if (bridgePending >= 16 || call.summary != null && consent != null) {
+                    sendBridge(reply, call.id, null, "Another request is pending")
+                    return@WebMessageListener
+                }
+                if (call.summary == null) {
+                    dispatchBridge(call, reply)
+                } else {
+                    // User sees the actual validated request, never hidden JS labels.
+                    try {
+                        val dialog = AlertDialog.Builder(context)
+                            .setTitle("确认书库操作")
+                            .setMessage(call.summary)
+                            .setPositiveButton("确认") { _, _ ->
+                                if (!disposed && sender === web) dispatchBridge(call, reply)
+                            }
+                            .setNegativeButton("取消") { _, _ ->
+                                sendBridge(reply, call.id, null, "Cancelled")
+                            }
+                            .setOnCancelListener { sendBridge(reply, call.id, null, "Cancelled") }
+                            .create()
+                        consent = dialog
+                        dialog.setOnDismissListener { if (consent === dialog) consent = null }
+                        dialog.show()
+                    } catch (_: Exception) {
+                        consent = null
+                        sendBridge(reply, call.id, null, "Confirmation unavailable")
+                    }
+                }
+            })
+    }
+
+    private fun dispatchBridge(call: IpcWebGate.BridgeCall, reply: JavaScriptReplyProxy) {
+        bridgePending++
+        lifecycle.execute {
+            val output = if (disposed) null else IpcNative.request(call.payload, ownerToken, call.summary != null)
+            main.post {
+                bridgePending--
+                if (!disposed) sendBridge(reply, call.id, output, "IPC request failed")
+            }
+        }
+    }
+
+    private fun sendBridge(reply: JavaScriptReplyProxy, id: String, output: JSONObject?, error: String) {
+        if (disposed) return
+        val result = JSONObject().put("id", id)
+        if (output?.optBoolean("ok") == true && output.optJSONObject("result") != null) result.put("result", output.optJSONObject("result"))
+        else result.put("error", error)
+        try { reply.postMessage(result.toString()) } catch (_: Exception) { }
+    }
+
     override fun getView(): View = rootView
 
     // Invoked only by platform methods on the main thread.
     private fun detachWebView() {
         val view = web ?: return
         web = null
+        consent?.dismiss()
+        consent = null
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))
+            WebViewCompat.removeWebMessageListener(view, "openBookRead")
         view.stopLoading()
         rootView.removeView(view)
         view.destroy()

@@ -150,7 +150,7 @@
       return;
     }
     if(current!==generation||!visible)return;
-    await sourceModule().then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
+    if(!ipcLab)await sourceModule().then(m=>m.migrateCatalogIdentity(source,data.books)).catch(()=>{});
     if(current!==generation||!visible)return;
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}
     syncCatalogLanguages(data.languages);
@@ -361,13 +361,15 @@
   $('#sourcesButton').onclick=()=>{
     $('#copiesStatus').textContent='';
     const personal=shelf==='local';
-    $('#sourcesTitle').textContent=personal?'导入与订阅':'添加订阅';
-    $('#browserImport').hidden=$('#sourceCopies').hidden=!personal;
+    if(ipcLab&&!nativeCatalogEnabled)return;
+    $('#sourcesTitle').textContent=personal?(ipcLab?'订阅与副本':'导入与订阅'):'添加订阅';
+    $('#sourceCopies').hidden=!personal;
+    $('#browserImport').hidden=ipcLab||!personal;
     $('#sourceOptions').open=!personal;
     $('#clearCatalog').hidden=browserMode;
-    $('#importWork').hidden=!personal;
+    $('#importWork').hidden=ipcLab||!personal;
     dialog.showModal();
-    if(personal)refreshDirectoryUI().catch(()=>{});
+    if(personal&&!ipcLab)refreshDirectoryUI().catch(()=>{});
     if(browserMode)browserSources().catch(e=>$('#copiesStatus').textContent=e.message);
     else mutate('正在读取…',async()=>{await loadSources();drawCopies()});
   };

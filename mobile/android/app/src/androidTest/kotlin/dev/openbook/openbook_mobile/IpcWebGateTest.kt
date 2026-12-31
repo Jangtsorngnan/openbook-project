@@ -47,6 +47,31 @@ class IpcWebGateTest {
         assertNull(IpcWebGate.request(Uri.parse("$origin/api/books"), "POST"))
     }
 
+    @Test fun bridgeRoutesAndMutationConsentPayload() {
+        val source = "a".repeat(64)
+        fun msg(path: String, method: String = "GET", body: String? = null): String {
+            val o = JSONObject().put("id", "r1").put("path", path).put("method", method)
+            if (body != null) o.put("body", body)
+            return o.toString()
+        }
+        val read = IpcWebGate.bridgeCall(msg("/api/libraries/$source/catalog?q=book&page=1"), true)!!
+        assertEquals("book", read.payload.getJSONObject("query").getString("q"))
+        assertNull(read.summary)
+        assertNull(IpcWebGate.bridgeCall(msg("/api/libraries/$source/catalog"), false))
+        val body = JSONObject().put("name", "Sample").put("url", "https://example.com/catalog.json").toString()
+        val mutation = msg("/api/libraries", "POST", body)
+        assertNull(IpcWebGate.bridgeCall(mutation, false))
+        val write = IpcWebGate.bridgeCall(mutation, true)!!
+        assertTrue(write.summary!!.contains("https://example.com/catalog.json"))
+        assertEquals(body, Base64.decode(write.payload.getString("body_b64"), Base64.DEFAULT).toString(Charsets.UTF_8))
+        listOf("/api/admin", "/api/libraries/$source/catalog?q=a&q=b", "/api/../books",
+            "/api/book/a%2Fb", "/api/books?url=https://evil.example", "https://evil.example/api/books")
+            .forEach { assertNull(it, IpcWebGate.bridgeCall(msg(it), true)) }
+        assertNull(IpcWebGate.bridgeCall(msg("/api/books", "POST", body), true))
+        assertNull(IpcWebGate.bridgeCall(msg("/api/libraries", "POST", """{"name":"x","url":"file:///data"}"""), true))
+        assertNull(IpcWebGate.request(Uri.parse("$origin/api/libraries"), "POST"))
+    }
+
     @Test fun replyDoesNotExposeUnsafeHeadersOrRedirects() {
         fun response(status: Int) = JSONObject().put("ok", true)
             .put("result", JSONObject().put("status", status)

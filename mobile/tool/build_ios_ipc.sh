@@ -22,7 +22,7 @@ cp "$lib" mobile/ios/Rust/libopenbook_server.a
 # Force-load the staticlib for dlsym exports. Retain the five explicit C symbols.
 cat >> mobile/ios/Flutter/Release.xcconfig <<'XCCONFIG'
 
-OTHER_LDFLAGS = $(inherited) -force_load "$(SRCROOT)/Rust/libopenbook_server.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -lresolv -liconv -lc++ -Wl,-u,_ob_ipc_start,-u,_ob_ipc_request,-u,_ob_ipc_health,-u,_ob_ipc_stop,-u,_ob_ipc_string_free
+OTHER_LDFLAGS = $(inherited) -force_load "$(SRCROOT)/Rust/libopenbook_server.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -lresolv -liconv -lc++ -Wl,-u,_ob_ipc_start,-u,_ob_ipc_start_catalog,-u,_ob_ipc_mutation,-u,_ob_ipc_request,-u,_ob_ipc_health,-u,_ob_ipc_stop,-u,_ob_ipc_string_free
 XCCONFIG
 # Use a different application identity so the experiment cannot replace production.
 python3 - <<'PY'

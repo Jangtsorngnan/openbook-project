@@ -38,3 +38,13 @@ pub(crate) fn make_state(root: &Path) -> io::Result<Arc<AppState>> {
     // No library mutation/recovery or external download in this read-only PoC.
     Ok(state)
 }
+
+/// Only an independently consent-gated native catalog mode may initialize managed copies.
+pub(crate) fn make_catalog_state(root: &Path) -> io::Result<Arc<AppState>> {
+    let mut state = make_state(root)?;
+    let state_mut = Arc::get_mut(&mut state).expect("new state");
+    let library = crate::library::Library::new(&state_mut.data_dir);
+    library.recover().map_err(|_| invalid("private catalog recovery failed"))?;
+    state_mut.library = Some(library);
+    Ok(state)
+}

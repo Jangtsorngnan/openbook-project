@@ -75,6 +75,7 @@ flutter {
 
 // Origin/path/header acceptance runs on Android, not the JVM stub APIs.
 dependencies {
+    implementation("androidx.webkit:webkit:1.12.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
 }

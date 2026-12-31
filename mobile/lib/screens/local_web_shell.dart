@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../services/local_web_assets.dart';
 
 const ipcViewType = 'dev.openbook/ipc_webview';
+const _catalogMode = bool.fromEnvironment('OPENBOOK_WEB_CATALOG');
 
 class LocalWebShell extends StatefulWidget {
   const LocalWebShell({super.key});
@@ -29,16 +30,18 @@ class _LocalWebShellState extends State<LocalWebShell> {
   Future<Directory> _stage() async {
     final support = await getApplicationSupportDirectory();
     // Never read or migrate the ordinary Flutter private library.
-    final root = Directory(p.join(support.path, 'openbook-ipc-poc'));
+    final root = Directory(p.join(support.path,
+        _catalogMode ? 'openbook-ipc-catalog' : 'openbook-ipc-poc'));
     await root.create(recursive: true);
     await stageLocalWebAssets(root);
-    await stageSyntheticBook(root);
+    if (!_catalogMode) await stageSyntheticBook(root);
     return root;
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Web 壳实验：仅测试书')),
+    appBar: AppBar(title: const Text(_catalogMode
+        ? '开放书库 · 订阅验证版' : 'Web 壳实验：仅测试书')),
     body: SafeArea(
       child: _root == null
           ? const Center(child: Text('原生 IPC 实验仅支持 Android 与 iOS。'))
@@ -51,7 +54,7 @@ class _LocalWebShellState extends State<LocalWebShell> {
                 if (!snapshot.hasData) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                final args = {'root': snapshot.data!.path};
+                final args = {'root': snapshot.data!.path, 'catalog': _catalogMode};
                 if (Platform.isIOS) {
                   return UiKitView(
                     viewType: ipcViewType,

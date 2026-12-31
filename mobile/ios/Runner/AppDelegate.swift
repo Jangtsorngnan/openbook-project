@@ -34,6 +34,8 @@ private final class RustIPC {
   typealias Free = @convention(c) (UnsafeMutablePointer<CChar>) -> Void
 
   private let handle: UnsafeMutableRawPointer
+  private let catalogStartFn: Start?
+  private let mutationFn: Request?
   private let startFn: Start
   private let requestFn: Request
   private let healthFn: State
@@ -52,6 +54,8 @@ private final class RustIPC {
     }
     handle = h
     startFn = unsafeBitCast(start, to: Start.self)
+    catalogStartFn = dlsym(h, "ob_ipc_start_catalog").map { unsafeBitCast($0, to: Start.self) }
+    mutationFn = dlsym(h, "ob_ipc_mutation").map { unsafeBitCast($0, to: Request.self) }
     requestFn = unsafeBitCast(request, to: Request.self)
     healthFn = unsafeBitCast(health, to: State.self)
     stopFn = unsafeBitCast(stop, to: State.self)
@@ -71,25 +75,28 @@ private final class RustIPC {
     return decoded
   }
 
-  func start(root: URL) throws {
-    let response = try root.path.withCString { try decode(startFn($0)) }
+  func start(root: URL, catalog: Bool) throws {
+    guard let starter = catalog ? catalogStartFn : startFn else { throw IPCFailure.unavailable }
+    let response = try root.path.withCString { try decode(starter($0)) }
     guard let contract = response["result"] as? [String: Any],
           contract["transport"] as? String == "native-ipc",
-          contract["protocol"] as? Int == 1 else {
+          contract["protocol"] as? Int == 1,
+          !catalog || contract["catalog"] as? Bool == true else {
       stop()
       throw IPCFailure.invalidResponse
     }
     guard healthFn() else { stop(); throw IPCFailure.notStarted }
   }
 
-  func request(_ json: [String: Any]) throws -> [String: Any] {
+  func request(_ json: [String: Any], mutation: Bool = false) throws -> [String: Any] {
+    guard let call = mutation ? mutationFn : requestFn else { throw IPCFailure.unavailable }
     guard healthFn() else { throw IPCFailure.notStarted }
     let bytes = try JSONSerialization.data(withJSONObject: json)
     let decoded = try bytes.withUnsafeBytes { raw in
       guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else {
         throw IPCFailure.invalidRequest
       }
-      return try decode(requestFn(ptr, raw.count))
+      return try decode(call(ptr, raw.count))
     }
     guard let result = decoded["result"] as? [String: Any] else {
       throw IPCFailure.invalidResponse
@@ -119,6 +126,71 @@ enum IPCRoute {
     }
     return components.percentEncodedPath == "/" &&
       components.percentEncodedQuery == nil
+  }
+
+  static func scriptRequest(_ body: [String: Any], catalog: Bool = false) throws -> [String: Any] {
+    guard Set(body.keys).isSubset(of: ["method", "path", "body"]),
+          let method = body["method"] as? String,
+          let path = body["path"] as? String, path.hasPrefix("/api/"),
+          path.utf8.count <= 8192, !path.contains("#"), !path.contains("\\"),
+          let url = URL(string: home.absoluteString + String(path.dropFirst())),
+          let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+      throw IPCFailure.invalidRequest
+    }
+    var req = URLRequest(url: url)
+    req.httpMethod = method
+    if body["body"] == nil, let payload = try? request(req),
+       let segments = payload["path"] as? [String], segments.first == "api" {
+      return payload
+    }
+    guard catalog, ["GET", "HEAD", "POST", "DELETE"].contains(method) else {
+      throw IPCFailure.invalidRequest
+    }
+    let segments = try parts.percentEncodedPath.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map { part in
+      guard let decoded = String(part).removingPercentEncoding,
+            !decoded.isEmpty, decoded != ".", decoded != "..", decoded.utf8.count <= 180,
+            !decoded.contains("/"), !decoded.contains("\\"), !decoded.contains("%"),
+            !decoded.contains(":"), !decoded.contains("\0") else { throw IPCFailure.invalidRequest }
+      return decoded
+    }
+    func source(_ value: String) -> Bool { value.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil }
+    func book(_ value: String) -> Bool { value.range(of: "^[A-Za-z0-9._-]{1,120}$", options: .regularExpression) != nil }
+    let read = ["GET", "HEAD"].contains(method)
+    let libraries = segments.count >= 2 && segments[0] == "api" && segments[1] == "libraries"
+    let catalogRoute = libraries && segments.count == 4 && source(segments[2]) && segments[3] == "catalog"
+    let copyBook = libraries && segments.count >= 5 && source(segments[2]) && segments[3] == "books" && book(segments[4])
+    let search = segments == ["api", "search"]
+    let list = segments == ["api", "libraries"]
+    let delete = method == "DELETE" && libraries &&
+      (segments == ["api", "libraries", "catalogs"] || catalogRoute ||
+        (segments.count == 3 && source(segments[2])) ||
+        (segments.count == 4 && segments[2] == "copies" &&
+         segments[3].range(of: "^r[0-9a-f]{64}$", options: .regularExpression) != nil))
+    let post = method == "POST" && (list || catalogRoute || (copyBook && segments.count == 5))
+    guard (read && (list || catalogRoute || (search || segments == ["api", "search", "status"]) || (copyBook && segments.count == 6 && segments[5] == "cover"))) ||
+          delete || post else { throw IPCFailure.invalidRequest }
+    let queryKeys: Set<String> = read && catalogRoute ? ["q", "field", "language", "page"] :
+      read && search ? ["q", "field", "tags", "shelf", "limit", "mode"] : []
+    var query = [String: String]()
+    var formParts = parts
+    // URLSearchParams encodes spaces as +; preserve percent-encoded literal plus.
+    formParts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%20")
+    for item in formParts.queryItems ?? [] {
+      guard queryKeys.contains(item.name), query[item.name] == nil,
+            let value = item.value, value.utf8.count <= 4096 else { throw IPCFailure.invalidRequest }
+      query[item.name] = value
+    }
+    var payload: [String: Any] = ["method": method, "path": segments]
+    if !query.isEmpty { payload["query"] = query }
+    if let raw = body["body"] {
+      guard post, (list || copyBook), let string = raw as? String, string.utf8.count <= 65536,
+            let json = try JSONSerialization.jsonObject(with: Data(string.utf8)) as? [String: String],
+            Set(json.keys) == (list ? Set(["name", "url"]) : Set(["revision"])) else {
+        throw IPCFailure.invalidRequest
+      }
+      payload["body_b64"] = try JSONSerialization.data(withJSONObject: json).base64EncodedString()
+    } else if method == "POST" && (list || copyBook) { throw IPCFailure.invalidRequest }
+    return payload
   }
 
   static func request(_ request: URLRequest) throws -> [String: Any] {
@@ -174,17 +246,21 @@ enum IPCRoute {
   }
 }
 
-private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler {
+private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithReply {
   private let queue = DispatchQueue(label: "dev.openbook.ipc.rust")
   private var rust: RustIPC? // Accessed on queue only.
   private var tasks = Set<ObjectIdentifier>() // Accessed on main only.
   private var closed = false // Accessed on main only.
+  private var catalog = false
+  private var mutationPending = false
+  private var pendingReads = 0 // Accessed on main only.
 
-  func start(root: URL, completion: @escaping (Bool) -> Void) {
+  func start(root: URL, catalog: Bool, completion: @escaping (Bool) -> Void) {
+    self.catalog = catalog
     queue.async {
       do {
         let service = try RustIPC()
-        try service.start(root: root)
+        try service.start(root: root, catalog: catalog)
         self.rust = service
         DispatchQueue.main.async { completion(!self.closed) }
       } catch {
@@ -203,6 +279,79 @@ private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler {
     }
   }
 
+  // Native read transport for WebKit custom-scheme pages. Only the main
+  // bundled document may invoke it, and the scheme task and script bridge
+  // share the same strict Rust route validation and serial service.
+  func userContentController(_ userContentController: WKUserContentController,
+      didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+    guard !closed, pendingReads < 8, message.name == "openBookRead",
+          message.frameInfo.isMainFrame,
+          IPCRoute.allowedNavigation(message.frameInfo.request.url),
+          let body = message.body as? [String: Any],
+          let payload = try? IPCRoute.scriptRequest(body, catalog: catalog) else {
+      replyHandler(nil, "本机阅读请求不可用")
+      return
+    }
+    let mutation = !["GET", "HEAD"].contains(payload["method"] as? String ?? "")
+    if mutation {
+      guard !mutationPending, let controller = message.webView?.window?.rootViewController,
+            let segments = payload["path"] as? [String],
+            let method = payload["method"] as? String else {
+        replyHandler(nil, "已有操作等待确认"); return
+      }
+      var presenter = controller
+      while let presented = presenter.presentedViewController { presenter = presented }
+      mutationPending = true
+      var detail = (method == "DELETE" ? "移除：" : "获取或更新：") + segments.dropFirst(2).joined(separator: "/")
+      if let encoded = payload["body_b64"] as? String,
+         let bytes = Data(base64Encoded: encoded),
+         let json = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: String],
+         let url = json["url"], let name = json["name"] { detail = "添加订阅：" + name + "\n" + url }
+      let alert = UIAlertController(title: "确认书库操作", message: detail, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+        self.mutationPending = false; replyHandler(nil, "已取消")
+      })
+      alert.addAction(UIAlertAction(title: "继续", style: .default) { _ in
+        guard !self.closed else { self.mutationPending = false; replyHandler(nil, "本机阅读服务已关闭"); return }
+        self.dispatchScript(payload, mutation: true, replyHandler: replyHandler)
+      })
+      presenter.present(alert, animated: true)
+      return
+    }
+    dispatchScript(payload, mutation: false, replyHandler: replyHandler)
+  }
+
+  private func dispatchScript(_ payload: [String: Any], mutation: Bool,
+      replyHandler: @escaping (Any?, String?) -> Void) {
+    pendingReads += 1
+    queue.async {
+      let result: [String: Any]?
+      do {
+        guard let rust = self.rust else { throw IPCFailure.notStarted }
+        let response = try rust.request(payload, mutation: mutation)
+        guard let status = response["status"] as? Int, (200...599).contains(status),
+              !(300...399).contains(status),
+              let headers = response["headers"] as? [String: String],
+              let encoded = response["body_b64"] as? String,
+              encoded.utf8.count <= 5_592_408 else { throw IPCFailure.invalidResponse }
+        // Expose only response metadata the shared reader consumes; never
+        // process cookies, redirects, or caller-controlled response headers.
+        let allowed = headers.filter { ["content-type", "cache-control", "x-openbook-registry", "x-openbook-registry-time",
+          "x-content-type-options", "content-disposition", "x-chapter-revision"]
+            .contains($0.key.lowercased()) }
+        result = ["status": status, "headers": allowed, "body_b64": encoded]
+      } catch {
+        result = nil
+      }
+      DispatchQueue.main.async {
+        self.pendingReads -= 1
+        if mutation { self.mutationPending = false }
+        if let result, !self.closed { replyHandler(result, nil) }
+        else { replyHandler(nil, "本机阅读请求失败") }
+      }
+    }
+  }
+
   func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
     guard !closed else {
       urlSchemeTask.didFailWithError(IPCFailure.notStarted)
@@ -213,7 +362,14 @@ private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler {
     let request = urlSchemeTask.request
     queue.async {
       do {
-        let payload = try IPCRoute.request(request)
+        let payload: [String: Any]
+        if self.catalog, let url = request.url, IPCRoute.allowedOrigin(url),
+           let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           parts.percentEncodedPath.hasPrefix("/api/libraries/"),
+           parts.percentEncodedPath.hasSuffix("/cover"), request.httpBody == nil,
+           request.httpBodyStream == nil, let method = request.httpMethod, ["GET", "HEAD"].contains(method) {
+          payload = try IPCRoute.scriptRequest(["method": method, "path": parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")], catalog: true)
+        } else { payload = try IPCRoute.request(request) }
         guard let rust = self.rust else { throw IPCFailure.notStarted }
         let result = try rust.request(payload)
         guard let status = result["status"] as? Int, (200...599).contains(status),
@@ -296,22 +452,23 @@ private final class OpenBookIPCView: NSObject, FlutterPlatformView, WKNavigation
     status.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     container.addSubview(status)
 
-    guard let root = Self.validateRoot(arguments) else {
+    let catalog = (arguments as? [String: Any])?["catalog"] as? Bool == true
+    guard let root = Self.validateRoot(arguments, catalog: catalog) else {
       fail()
       return
     }
-    handler.start(root: root) { [weak self] ok in
+    handler.start(root: root, catalog: catalog) { [weak self] ok in
       guard let self else { return }
       guard ok else { self.fail(); return }
       self.configure()
     }
   }
 
-  private static func validateRoot(_ args: Any?) -> URL? {
+  private static func validateRoot(_ args: Any?, catalog: Bool) -> URL? {
     guard let values = args as? [String: Any], let raw = values["root"] as? String,
           let support = FileManager.default.urls(for: .applicationSupportDirectory,
             in: .userDomainMask).first else { return nil }
-    let expected = support.appendingPathComponent("openbook-ipc-poc", isDirectory: true)
+    let expected = support.appendingPathComponent(catalog ? "openbook-ipc-catalog" : "openbook-ipc-poc", isDirectory: true)
       .standardizedFileURL
     let requested = URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
     guard requested.path == expected.path,
@@ -327,6 +484,7 @@ private final class OpenBookIPCView: NSObject, FlutterPlatformView, WKNavigation
     let config = WKWebViewConfiguration()
     config.setURLSchemeHandler(handler, forURLScheme: "openbook-app")
     config.websiteDataStore = .default()
+    config.userContentController.addScriptMessageHandler(handler, contentWorld: .page, name: "openBookRead")
     // Prevent outgoing ordinary network requests independently of CSP.
     let rules = """
       [{"trigger":{"url-filter":"^(https?|wss?|file)://"},"action":{"type":"block"}}]
@@ -350,6 +508,7 @@ private final class OpenBookIPCView: NSObject, FlutterPlatformView, WKNavigation
 
   private func fail() {
     handler.close()
+    webView?.configuration.userContentController.removeScriptMessageHandler(forName: "openBookRead", contentWorld: .page)
     webView?.stopLoading()
     webView?.removeFromSuperview()
     webView = nil
@@ -369,5 +528,8 @@ private final class OpenBookIPCView: NSObject, FlutterPlatformView, WKNavigation
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                withError error: Error) { fail() }
 
-  deinit { handler.close() }
+  deinit {
+    webView?.configuration.userContentController.removeScriptMessageHandler(forName: "openBookRead", contentWorld: .page)
+    handler.close()
+  }
 }

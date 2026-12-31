@@ -15,7 +15,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Test typed IPC, no listening port, read-only synthetic book
-        run: cargo test --manifest-path app/Cargo.toml --locked --features mobile-ipc mobile_ipc::tests
+        run: |
+          cargo test --manifest-path app/Cargo.toml --locked --features mobile-ipc mobile_ipc::tests
+          cargo test --manifest-path app/Cargo.toml --locked --features mobile-ipc catalog_copy_lifecycle_through_mobile_ipc_without_wan
+  web-catalog-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: node --test app/tests/*.test.cjs
+      - run: |
+          python -m pip install playwright
+          export OPENBOOK_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -x "$OPENBOOK_TEST_CHROMIUM"
+          python app/tests/native-catalog-ui-browser.py
   flutter-shell:
     runs-on: ubuntu-latest
     defaults:
@@ -36,7 +51,7 @@ jobs:
       - run: flutter test integration_checks/catalog_sources_test.dart
 
   android-ipc-lab:
-    needs: [rust-local-gate, flutter-shell]
+    needs: [rust-local-gate, flutter-shell, web-catalog-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,13 +82,13 @@ jobs:
           export ANDROID_NDK="$ANDROID_NDK_HOME" ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
           test -f "$ANDROID_NDK_HOME/source.properties"
           test -d "$ANDROID_NDK_HOME/toolchains/llvm"
-          cargo install cargo-ndk --locked
+          cargo install cargo-ndk --version 4.1.2 --locked
           bash mobile/tool/build_android_ipc.sh
       - name: Build separate experimental APK
         working-directory: mobile
         run: |
           flutter pub get
-          flutter build apk --release --target-platform android-arm64,android-x64 --dart-define=OPENBOOK_WEB_SHELL=true
+          flutter build apk --release --target-platform android-arm64,android-x64 --dart-define=OPENBOOK_WEB_SHELL=true --dart-define=OPENBOOK_WEB_CATALOG=true
           apk=build/app/outputs/flutter-apk/app-release.apk
           for abi in arm64-v8a x86_64; do
             unzip -l "$apk" | grep "lib/$abi/libopenbook_server.so"
@@ -83,13 +98,13 @@ jobs:
           "$aapt" dump badging "$apk" | grep "package: name='dev.openbook.openbook_mobile.ipclab'"
       - uses: actions/upload-artifact@v4
         with:
-          name: openbook-android-ipc-lab-apk
+          name: openbook-android-catalog-lab-apk
           path: mobile/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 7
 
   ios-ipc-lab:
-    needs: [rust-local-gate, flutter-shell]
+    needs: [rust-local-gate, flutter-shell, web-catalog-gate]
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
@@ -107,12 +122,12 @@ jobs:
         working-directory: mobile
         run: |
           flutter pub get
-          flutter build ios --release --no-codesign --build-name 0.2.1 --build-number 34 --dart-define=OPENBOOK_WEB_SHELL=true
+          flutter build ios --release --no-codesign --build-name 0.2.1 --build-number 35 --dart-define=OPENBOOK_WEB_SHELL=true --dart-define=OPENBOOK_WEB_CATALOG=true
           app=build/ios/iphoneos/Runner.app
           lipo "$app/Runner" -verify_arch arm64
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "dev.openbook.openbookMobile.ipclab"
           nm -gU "$app/Runner" > /tmp/openbook-ipc-symbols.txt
-          for symbol in ob_ipc_start ob_ipc_request ob_ipc_health ob_ipc_stop ob_ipc_string_free; do
+          for symbol in ob_ipc_start ob_ipc_start_catalog ob_ipc_request ob_ipc_mutation ob_ipc_health ob_ipc_stop ob_ipc_string_free; do
             grep "_$symbol$" /tmp/openbook-ipc-symbols.txt
           done
           mkdir -p build/ios/ipa/Payload
@@ -122,7 +137,7 @@ jobs:
           unzip -tq ../OpenBook-iOS-IPC-Lab-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: openbook-ios-ipc-lab-unsigned-ipa
+          name: openbook-ios-catalog-lab-unsigned-ipa
           path: mobile/build/ios/OpenBook-iOS-IPC-Lab-unsigned.ipa
           if-no-files-found: error
           retention-days: 7

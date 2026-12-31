@@ -52,4 +52,18 @@ class RunnerTests: XCTestCase {
     withBody.httpBody = Data([0x41])
     XCTAssertThrowsError(try IPCRoute.request(withBody))
   }
+  func testScriptBridgeCatalogBoundary() throws {
+    let books = try IPCRoute.scriptRequest(["method":"GET", "path":"/api/books"])
+    XCTAssertEqual(books["path"] as? [String], ["api", "books"])
+    let source = String(repeating: "a", count: 64)
+    let catalog = try IPCRoute.scriptRequest(["method":"GET", "path":"/api/libraries/\(source)/catalog?q=Kant&page=1"], catalog: true)
+    XCTAssertEqual(catalog["query"] as? [String:String], ["q":"Kant", "page":"1"])
+    XCTAssertThrowsError(try IPCRoute.scriptRequest(["method":"GET", "path":"/api/libraries"]))
+    XCTAssertThrowsError(try IPCRoute.scriptRequest(["method":"GET", "path":"/api/libraries/\(source)/catalog?url=https://example.com"], catalog: true))
+    XCTAssertThrowsError(try IPCRoute.scriptRequest(["method":"POST", "path":"/api/ai/chat", "body":"{}"], catalog: true))
+    XCTAssertThrowsError(try IPCRoute.scriptRequest(["method":"POST", "path":"/api/libraries", "body":"{}"], catalog: true))
+    XCTAssertThrowsError(try IPCRoute.scriptRequest(["method":"GET", "path":"/api/books", "body":"{}"], catalog: true))
+    let mutation = try IPCRoute.scriptRequest(["method":"POST", "path":"/api/libraries", "body":"{\"name\":\"Test\",\"url\":\"https://example.com\"}"], catalog: true)
+    XCTAssertNotNil(mutation["body_b64"])
+  }
 }

@@ -690,3 +690,57 @@ async fn fixed_root_fallback_stale_and_explicit_subscription() {
     assert!(parse_root(&overwrite).is_err());
     app.abort();server.abort();
 }
+
+#[cfg(feature = "mobile-ipc")]
+#[tokio::test]
+async fn catalog_copy_lifecycle_through_mobile_ipc_without_wan() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use crate::mobile_ipc::test_catalog_json;
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("web")).unwrap();
+    fs::write(root.path().join("web/index.html"), "<title>fixture</title>").unwrap();
+    let mut state = crate::mobile_sandbox::make_catalog_state(root.path()).unwrap();
+    // A configured empty registration list disables external root discovery.
+    atomic_write_json(&state.data_dir.join("library-sources.json"), &json!([])).unwrap();
+    let remote = Arc::new(Remote::default());
+    remote.publish("A", "甲", false);
+    let (fixture, server) = start(Router::new().fallback(fixture_file).with_state(remote.clone())).await;
+    Arc::get_mut(&mut state).unwrap().library.as_mut().unwrap().fixture = Some(fixture);
+    let router = build_router(state);
+    let call = |input: Value, mutation: bool| {
+        let router = router.clone();
+        async move {
+            let (status, value) = test_catalog_json(router, input, mutation).await.unwrap();
+            assert_eq!(status, 200, "{value}");
+            value
+        }
+    };
+    let payload = STANDARD.encode(json!({"name":"A","url":"https://library.example/A/catalog.json"}).to_string());
+    let added = call(json!({"method":"POST","path":["api","libraries"],"body_b64":payload}), true).await;
+    let source = added["id"].as_str().unwrap();
+    call(json!({"method":"POST","path":["api","libraries",source,"catalog"]}), true).await;
+    let listing = call(json!({"method":"GET","path":["api","libraries",source,"catalog"],"query":{"language":"zh","page":"0"}}), false).await;
+    assert_eq!(listing["total"], 2);
+    let revision = listing["books"][0]["revision"].as_str().unwrap();
+    let download_payload = STANDARD.encode(json!({"revision":revision}).to_string());
+    let downloaded = call(json!({"method":"POST","path":["api","libraries",source,"books","shared"],"body_b64":download_payload}), true).await;
+    let id = downloaded["id"].as_str().unwrap();
+    assert!(Library::is_copy_key(id));
+    let chapter = json!({"method":"GET","path":["api","book",id,"chapter","C001"],"edition":"V1"});
+    assert!(call(chapter.clone(), false).await.to_string().contains('甲'));
+    assert_eq!(remote.seen().len(), 5); // catalog + manifest + three data files
+    drop(call);
+    drop(router);
+    server.abort(); // Offline relaunch: no remote fixture and no external discovery.
+    let restarted = build_router(crate::mobile_sandbox::make_catalog_state(root.path()).unwrap());
+    let (status, chapter) = test_catalog_json(restarted.clone(), chapter, false).await.unwrap();
+    assert_eq!(status, 200);
+    assert!(chapter.to_string().contains('甲'));
+    let (status, books) = test_catalog_json(restarted.clone(), json!({"method":"GET","path":["api","books"]}), false).await.unwrap();
+    assert_eq!(status, 200);
+    assert!(books["books"].as_array().unwrap().iter().any(|book| book["id"] == id));
+    assert!(test_catalog_json(restarted.clone(), json!({"method":"DELETE","path":["api","libraries","copies",id]}), false).await.is_err());
+    assert_eq!(test_catalog_json(restarted.clone(), json!({"method":"DELETE","path":["api","libraries","copies",id]}), true).await.unwrap().0, 200);
+    let (_, books) = test_catalog_json(restarted, json!({"method":"GET","path":["api","books"]}), false).await.unwrap();
+    assert!(!books["books"].as_array().unwrap().iter().any(|book| book["id"] == id));
+}

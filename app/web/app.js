@@ -1,13 +1,18 @@
 'use strict';
-// Only the dedicated experimental native origins are local synthetic read labs.
+// Native IPC is fail-closed. Catalog capability is confirmed by the native
+// server response, not by query parameters or browser storage.
 const ipcLab = (location.protocol === 'openbook-app:' && location.hostname === 'reader') ||
   (location.protocol === 'https:' && location.hostname === 'appassets.androidplatform.net');
+let nativeCatalogEnabled = false;
 if (ipcLab) {
   document.documentElement.classList.add('ipc-lab');
   // Do not ask for real files, bookmarks, external sources or model credentials.
   document.querySelectorAll('input[type=file]').forEach(input=>{input.disabled=true;});
   document.addEventListener('click',event=>{
-    if(event.target instanceof Element&&event.target.closest('input[type=file],#sourcesButton,#account,#reviewButton,#aiEnabled,#aiOpenShortcut,#aiToggleShelf,#aiToggleReader,#selection-ask-ai,#blk-ask-ai')) {
+    if(event.target instanceof Element&&!nativeCatalogEnabled&&event.target.closest('#sourcesButton,#sourcesDialog')){
+      event.preventDefault();event.stopImmediatePropagation();
+    }
+    if(event.target instanceof Element&&event.target.closest('input[type=file],#account,#reviewButton,#aiEnabled,#aiOpenShortcut,#aiToggleShelf,#aiToggleReader,#selection-ask-ai,#blk-ask-ai')) {
       event.preventDefault();event.stopImmediatePropagation();
     }
   },true);
@@ -165,7 +170,7 @@ async function serverApi(path,method='GET',data,signal){
   const controller=path==='books'&&method==='GET'?new AbortController():null;
   const timeout=controller&&setTimeout(()=>controller.abort(),8000);
   try{
-    const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store',signal:controller?.signal||signal});
+    const resp=await OpenBookTransport.request('/api/'+path,{method,headers:{'Content-Type':'application/json','X-OBL':'1'},body:data?JSON.stringify(data):undefined,cache:'no-store',signal:controller?.signal||signal});
     const result=await resp.json().catch(()=>({}));
     if(!resp.ok)throw Error(typeof result.detail==='string'?result.detail:'请求失败，请刷新重试');
     return result;
@@ -332,8 +337,10 @@ async function getState(privateOnly){
   if(ipcLab){
     serverState=await serverApi('books');
     if(!validShelf(serverState))throw Error('实验书架目录无效');
+    nativeCatalogEnabled=serverState.personal_local===true&&serverState.library_downloads===true;
+    document.documentElement.classList.toggle('ipc-native-catalog',nativeCatalogEnabled);
     browserMode=false;
-    return {...serverState,admin:false,review_available:false,ai_available:false,library_downloads:false};
+    return {...serverState,admin:false,review_available:false,ai_available:false,library_downloads:nativeCatalogEnabled};
   }
   publicDeferred=privateOnly;
   usingSiteFallback=false;
@@ -410,7 +417,7 @@ async function getState(privateOnly){
   if(isLiveSharedSite(fallbackSite))return sharedSiteShelf(fallbackSite,privateOnly);
   return {...serverState,direct_view:true,books:[...serverBooks,...cachedSiteBooks(fallbackSite),...await browserCopies()]};
 }
-window.openDirectCatalogFallback=async()=>{if(directCatalogFallback)return;directCatalogFallback=true;await route();};
+window.openDirectCatalogFallback=async()=>{if(ipcLab||directCatalogFallback)return;directCatalogFallback=true;await route();};
 const coverPatterns=[];
 // Site imports can share the same default color. Keep a book's jacket
 // independent of its position, current filters, and the number of other books.
@@ -793,11 +800,11 @@ function drawShelf(){
   const catalogView=shelf==='catalog'&&!browserMode&&!contentQuery;
   $('#shelves').hidden=false;
   for(const btn of $('#shelves').children){
-    btn.hidden=ipcLab&&btn.dataset.shelf==='catalog';btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
+    btn.hidden=ipcLab&&!nativeCatalogEnabled&&btn.dataset.shelf==='catalog';btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
   }
   $('#shelfName').textContent=shelf==='local'?'私人书架':'公共书架';
-  $('#sourcesButton').hidden=ipcLab;
-  $('#sourcesButton').textContent=shelf==='local'?'导入与订阅':'添加订阅';
+  $('#sourcesButton').hidden=ipcLab&&!nativeCatalogEnabled;
+  $('#sourcesButton').textContent=shelf==='local'?(ipcLab?'订阅与副本':'导入与订阅'):'添加订阅';
   $('#sourceBrowse').hidden=!catalogView;
   $('#publicSourcePicker').hidden=shelf!=='catalog'||!browserMode||$('#publicSourcePicker').options.length<2;
   const sourceAvailability=$('#sourceAvailability');
@@ -944,7 +951,8 @@ function drawShelf(){
 async function route(){
   const current=++ticket, requestedHash=location.hash;
   const {kind,id,cid,jump,origin}=readRoute(requestedHash);
-  if(!shelfInitialized){
+  const initialShelf=!shelfInitialized;
+  if(initialShelf){
     shelf=ipcLab||pref('obl.shelf')==='local'?'local':'catalog';
     shelfInitialized=true;
   }
@@ -958,6 +966,10 @@ async function route(){
     // Opening a displayed book or changing chapters needs no new shelf scan.
     const state=reuseShelf?{...serverState,books:library,admin,offline:shelfOffline,direct_view:directView}:await getState(privateOnly);
     if(current!==ticket)return;
+    if(ipcLab){
+      if(!nativeCatalogEnabled)shelf='local';
+      else if(initialShelf&&kind!=='read')shelf=pref('obl.shelf')==='local'?'local':'catalog';
+    }
     admin=!!state.admin;library=state.books;
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}shelfOffline=state.offline===true;
     directView=state.direct_view===true;

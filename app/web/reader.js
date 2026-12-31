@@ -1268,7 +1268,7 @@ const Reader=(() => {
         let blob=images.get(JSON.stringify([ch.code,b.id,b.image||'']))?.file;
         if(!blob){
           if(!b.image)throw Error('缺少插图 '+b.id);
-          const resp=await fetch(b.publicImageUrl||'/api/book/'+book.id+'/image/'+encodeURIComponent(b.image));
+          const resp=await OpenBookTransport.request(b.publicImageUrl||'/api/book/'+book.id+'/image/'+encodeURIComponent(b.image));
           if(!resp.ok)throw Error('无法读取插图 '+b.id);
           blob=await resp.blob();
         }

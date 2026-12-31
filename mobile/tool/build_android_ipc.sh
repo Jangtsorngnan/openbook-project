@@ -17,7 +17,7 @@ elif ! grep -E '^crate-type.*cdylib' "$manifest" >/dev/null; then
 fi
 # cargo-ndk resolves workspace metadata from its working directory.
 cd "$base/app"
-cargo ndk -t arm64-v8a -t x86_64 -p 23 -o "$out" \
+CARGO_NDK_PLATFORM=23 cargo ndk -t arm64-v8a -t x86_64 -o "$out" \
   build --manifest-path "$manifest" --locked --release --lib --features mobile-ipc
 for abi in arm64-v8a x86_64; do
   test -s "$out/$abi/libopenbook_server.so"
