@@ -15,6 +15,11 @@ Web 是功能与交互的唯一基准。Android、iOS 优先复用随应用打�
 | AI | BYOK、上下文勾选、选区跟随、深度研究、附件与报告 | 实际参照/译文版次及选区上下文、打开不发送、显式预览确认、附件快照、关闭/取消后拒绝迟到响应、API 密钥仅会话；`reader-ai-browser.py` |
 | 文库导入、社区 | 本机标准 ZIP、个人校订包 | 六文库/TXT、同站子页/章序/限额和 Agent 清洗提示；可选官方站点求书、认领、投稿、回执、登录与审核入口。后台、Harness 仍在实际部署站点，手机不额外开公网管理服务；`text-import-browser.py`、`community_browser.py`、`community_http.py` |
 
+## 已验证的实验进度（2027-01-01）
+
+- [隔离分支 CI](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53049406248)：Rust 本地 IPC（模拟远端目录）、共享 Web 浏览器交互（模拟原生桥）、Flutter 自动回归、iOS arm64 无签名 IPA、Android arm64-v8a/x86_64 APK 均通过。实验支持 HTTPS Git 目录来源、私人副本和离线重开；这不是手机实机证明。
+- 下一关：签名安装、真实公共目录订阅→下载→关闭应用→断网重启→阅读；核对 WebView 存储、权限和生命周期。旧书库、草稿、密钥不进入实验数据目录。参照、校订、AI、导入导出与迁移仍按矩阵逐项验收，正式应用及主线不切换。
+
 ## 可行性关卡
 
 1. 隔离试验：同一 Web 资产从构建时打包并可核对哈希。初代 HTTP 试验通过自动测试，但固定 origin 存在同机端口抢占风险，后续实验改为无 TCP、类型化 IPC，将只读请求交给共用 Rust Router；iOS 使用私有 scheme，Android 使用保留虚拟 HTTPS origin。拒绝外部来源、任意路径和写请求。独立实验 App ID、仅合成书，保留 Flutter 正式入口。
