@@ -102,8 +102,13 @@ async function openBook(source,b,summary,local){
     for(const block of blocks){
       valid(plain(block)&&typeof block.id==='string'&&/^[\p{L}\p{N}_:.\-]{1,200}$/u.test(block.id)&&!ids.has(block.id));ids.add(block.id);
       valid(['heading','paragraph','quote','list','table','caption','note','gap','figure'].includes(block.kind));
-      valid(block.text===undefined||typeof block.text==='string');valid(block.kind!=='heading'||block.level===undefined||(Number.isInteger(block.level)&&block.level>=1&&block.level<=6));
-      const row={id:block.id,kind:block.kind,level:block.level,text:block.text||'',translated:translation[block.id]||''};
+      valid(block.text===undefined||typeof block.text==='string'||(block.kind==='note'&&block.text===null));valid(block.kind!=='heading'||block.level===undefined||(Number.isInteger(block.level)&&block.level>=1&&block.level<=6));
+      let text=block.text||'';
+      if(!text.trim()&&plain(block.texts)){
+        const originals=Object.values(block.texts).filter(v=>typeof v==='string'&&v.trim());
+        if(originals.length===1)text=originals[0];
+      }
+      const row={id:block.id,kind:block.kind,level:block.level,text,translated:translation[block.id]||''};
       if(block.kind==='figure'){
         const path=String(block.asset??block.file??'').replace(/^\.\//,'');
         const ext=path.split('.').pop().toLowerCase();
@@ -123,7 +128,8 @@ async function openBook(source,b,summary,local){
     }
     valid(out.some(x=>x.kind!=='gap'&&(x.text.trim()||x.publicImageUrl)),'书稿章节没有可读正文或插图');
     const title=out.find(x=>x.kind==='heading');
-    if(title&&!titles.has(code))info.toc.find(x=>x.id===code).title=(title.translated||title.text).slice(0,110);
+    const fallback=title?.translated?.trim()||title?.text?.trim()||(typeof original?.title==='string'?original.title.trim():'');
+    if(fallback&&!titles.has(code))info.toc.find(x=>x.id===code).title=fallback.slice(0,110);
     return out;
   }
   return {info,chapter:(c,e)=>{const k=JSON.stringify([c,e]);if(!chapters.has(k))chapters.set(k,chapter(c,e).catch(x=>{chapters.delete(k);throw x}));return chapters.get(k)},close(){for(const u of images.values())URL.revokeObjectURL(u)}};

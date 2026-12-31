@@ -215,7 +215,7 @@ fn prepare_report(folder:&Path, job:&Job, meta:&Map<String,Value>, cover:Value)-
             let kind=row["kind"].as_str().unwrap_or("");
             let translation=tr[id].as_str().unwrap_or("");
             if kind=="figure" && row.get("image").is_none(){warnings.push(format!("{} · {}：缺失或不支持的插图",cid,id));}
-            else if kind!="figure" && kind!="gap" && translation.trim().is_empty(){missing+=1;}
+            else if kind!="figure" && kind!="gap" && !(kind=="note" && row["text"].as_str().unwrap_or("").trim().is_empty()) && translation.trim().is_empty(){missing+=1;}
             if cid==start && excerpt.len()<3 {
                 if let Some(text)=row["text"].as_str().filter(|v|!v.is_empty()){
                     excerpt.push(json!({"id":id,"original":text.chars().take(150).collect::<String>(),"translation":translation.chars().take(150).collect::<String>()}));

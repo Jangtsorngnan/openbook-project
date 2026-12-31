@@ -607,6 +607,18 @@ const Reader=(() => {
     pureReturn={mode:state.primary,anchor:a,moved:false};
     return a;
   }
+  function paintSentenceRanges(prefix,lines){
+    for(const [mode,ranges] of Object.entries(lines)){
+      const name=prefix+'-'+mode;
+      if(!ranges.length){CSS.highlights.delete(name);continue;}
+      const h=new Highlight(...ranges);
+      h.priority=mode==='hint'?2:1;
+      CSS.highlights.set(name,h);
+    }
+  }
+  function sentenceStyle(span,identical,translationPair){
+    return identical?'exact':translationPair?'approx':span.mode;
+  }
   function finishPureSwitch(){
     const job=purePending;
     if(!job)return;
@@ -636,11 +648,15 @@ const Reader=(() => {
       }
       y=rangeForOffsets(cell,at,at+1)?.getClientRects()[0]?.top??(rect.top+a.ratio*rect.height);
       if(a.selected&&state.sentenceLocate){
-        const ranges=spans.map(s=>rangeForOffsets(cell,s.start,s.end)).filter(Boolean);
-        if(ranges.length&&supportsHighlight()){
-          CSS.highlights.set(identical?'pure-exact':'pure-approx',new Highlight(...ranges));
+        const lines={exact:[],approx:[],hint:[]};
+        for(const span of spans){
+          const range=rangeForOffsets(cell,span.start,span.end);
+          if(range)lines[sentenceStyle(span,identical,a.step!=='source'&&step!=='source')].push(range);
+        }
+        if((lines.exact.length||lines.approx.length)&&supportsHighlight()){
           const hint=hintRange(cell,mapped);
-          if(hint)CSS.highlights.set('pure-hint',new Highlight(hint));
+          if(hint)lines.hint.push(hint);
+          paintSentenceRanges('pure',lines);
         }
         else cell.setAttribute('data-pure-locate','approx');
       }
@@ -3575,6 +3591,10 @@ const Reader=(() => {
         if (!text) return;
         const plain = text.replace(notes, '');
         const keys = (text.normalize('NFKC').toLowerCase().match(keyRE) || []);
+        // An inflected capitalized name can guide order, never certify a match.
+        for (const [word] of text.matchAll(/\b[A-Z][a-z]{5,}s?\b/g)) {
+          keys.push('~'+word.toLowerCase().replace(/s$/, ''));
+        }
         if (/[?？]/.test(plain)) keys.push('?');
         rows.push({start:left, end:left+text.length, text, keys, size:weight(text)});
       }
@@ -3590,7 +3610,7 @@ const Reader=(() => {
               (/\p{L}$/u.test(left) && /[\p{Script=Latin}]/u.test(s[end] || '')) ||
               (abbr.test(left) && end < s.length) ||
               (/(?:^|\s)nos?$/i.test(left) && /^\s*\d/.test(s.slice(end))) ||
-              (/(?:^|\s)[A-Z]$/.test(left) && /^\s+[A-Z][a-z]+/.test(s.slice(end)))) continue;
+              (/(?:^|[\s(（])[A-Z]$/.test(left) && /^\s+[A-Z][a-z]+/.test(s.slice(end)))) continue;
         }
         if (/^(?:…+|\.{2,})$/.test(m[0]) && /^[\p{Ll}\p{Script=Han}]/u.test(s.slice(end).trimStart())) continue;
         while (end < s.length && /["'”’»」』）)\]】]/.test(s[end])) end++;
@@ -3616,9 +3636,9 @@ const Reader=(() => {
       const x = index(a), y = index(b), pairs = [];
       for (const [key, i] of x) {
         const j = y.get(key);
-        if (i >= 0 && j >= 0) pairs.push([i,j]);
+        if (i >= 0 && j >= 0) pairs.push([i,j,!key.startsWith('~')]);
       }
-      pairs.sort((p,q) => p[0]-q[0] || p[1]-q[1]);
+      pairs.sort((p,q) => p[0]-q[0] || p[1]-q[1] || q[2]-p[2]);
       const distinct = pairs.filter(([i,j],k) => !k || i!==pairs[k-1][0] || j!==pairs[k-1][1]);
       const ok = new Set();
       let hi = -1, lo = b.length;
@@ -3629,7 +3649,7 @@ const Reader=(() => {
       const out = [];
       for (let k=distinct.length-1; k>=0; --k) {
         const [i,j] = distinct[k];
-        if (j < lo && ok.has(i) && i!==distinct[k-1]?.[0] && i!==distinct[k+1]?.[0]) out.push([i,j]);
+        if (j < lo && ok.has(i) && i!==distinct[k-1]?.[0] && i!==distinct[k+1]?.[0]) out.push(distinct[k]);
         lo = Math.min(lo, j);
       }
       return out.reverse();
@@ -3655,6 +3675,10 @@ const Reader=(() => {
       if (!a.length || !b.length) return null;
       const scale = a.reduce((v,s)=>v+s.size,0) / b.reduce((v,s)=>v+s.size,0);
       function emit(x,y,strong) {
+        if (x.length>1 && x.length===y.length) {
+          x.forEach((row,k)=>emit([row],[y[k]],false));
+          return;
+        }
         if (x.length===1 && y.length===1) {
           const ratio = x[0].size / y[0].size / scale;
           strong = strong && compatible(x[0],y[0]) && ratio>=.32 && ratio<=3.1;
@@ -3694,7 +3718,7 @@ const Reader=(() => {
           for (let i=0;i<a.length;i++) {
             while (other[j]<ends[i]) j++;
             if (ends[i]!==other[j]) continue;
-            const confirmed=i===l && j===r && pins.some(([p,q])=>p===i && q===j);
+            const confirmed=i===l && j===r && pins.some(([p,q,strong])=>strong && p===i && q===j);
             emit(a.slice(l,i+1),b.slice(r,j+1),confirmed);
             l=i+1; r=j+1;
           }
@@ -3702,10 +3726,10 @@ const Reader=(() => {
         }
       }
       let i=0, j=0;
-      for (const [p,q] of pins) {
+      for (const [p,q,strong] of pins) {
         if ((p===i)!==(q===j) || (p===a.length-1)!==(q===b.length-1)) continue;
         interval(a.slice(i,p),b.slice(j,q));
-        emit([a[p]],[b[q]],true);
+        emit([a[p]],[b[q]],strong);
         i=p+1; j=q+1;
       }
       interval(a.slice(i),b.slice(j));
@@ -3744,13 +3768,23 @@ const Reader=(() => {
         keys:/^(?:\d|[\p{Script=Latin}]{4})/u.test(m[0])?[m[0].toLowerCase()]:[]}))
         .filter(t=>row.text[t.start-row.start]!=='[');
     }
-    function phraseHint(group,side,l,r){
-      if(group.sides.some(rows=>rows.length!==1))return;
+    function phraseWindow(to,left,right){
+      if(to.length<2)return null;
+      // Keep the stationary edge fixed while the opposite edge grows.
+      const pad=to.length>=6?1:0;
+      const i=Math.max(0,Math.min(to.length-1,Math.floor(left)-pad));
+      const j=Math.min(to.length-1,Math.max(i,Math.ceil(right)-1+pad));
+      if(i===0&&j===to.length-1&&right-left>=to.length*.92)return null;
+      return {start:to[i].start,end:to[j].end};
+    }
+    function projectOneToOne(group,side,l,r){
       group.words??=group.sides.map(rows=>tokens(rows[0]));
       const from=group.words[side],to=group.words[1-side];
-      if(from.length<8||to.length<10)return;
+      if(from.length<2||to.length<2)return null;
       const start=from.findIndex(t=>t.end>l),end=from.findLastIndex(t=>t.start<r)+1;
-      if(start<0||end<=start||end-start>from.length*.55)return;
+      if(start<0||end<=start)return null;
+      if(end-start>=from.length&&from.length>=3)return null;
+      if((end-start)/from.length>=.92)return null;
       group.pins??=anchors(...group.words);
       function project(pos){
         let x=0,y=0;
@@ -3761,11 +3795,7 @@ const Reader=(() => {
         }
         return x===from.length?y:y+(pos-x)*(to.length-y)/(from.length-x);
       }
-      const left=project(start),right=project(end);
-      const size=Math.max(7,Math.ceil(right-left)+2);
-      if(size>to.length*.75)return;
-      const i=Math.max(0,Math.min(to.length-size,Math.round((left+right-size)/2)));
-      return {start:to[i].start,end:to[i+size-1].end};
+      return phraseWindow(to,project(start),project(end));
     }
     const recent=[];
     return function locate(selected, other, l, r, isSource) {
@@ -3780,22 +3810,42 @@ const Reader=(() => {
       if (l>=r || !pair.groups) return null;
       const side = isSource ? 0 : 1;
       const spans = [];
-      let first,final,matched;
+      const hitWins = [];
+      let first,final;
       for (const group of pair.groups) {
         const rows = group.sides[side];
         if (rows[0].start>=r) break;
         if (rows.at(-1).end<=l) continue;
         const hits = rows.filter(s=>s.end>l && s.start<r);
         if (!hits.length) continue;
-        first ??= hits[0]; final = hits.at(-1);matched=group;
+        first ??= hits[0]; final = hits.at(-1);
         group.windows ??= [windows(group,0),windows(group,1)];
-        for (const {start,end,target:s} of group.windows[side]) {
-          if (start>=end || l>=end || r<=start) continue;
-          spans.push({mode:group.mode, start:s.start, end:s.end});
+        for (const w of group.windows[side]) {
+          if (w.start>=w.end || l>=w.end || r<=w.start) continue;
+          spans.push({mode:group.mode, start:w.target.start, end:w.target.end});
+          hitWins.push({win:w, group});
         }
       }
       if (!spans.length) return null;
-      const hint=selected!==other&&spans.length===1&&first===final?phraseHint(matched,side,l,r):null;
+      let hint=null;
+      if(selected!==other){
+        // Project each edge in its own sentence, even when the selection crosses a boundary.
+        function projectWindow({win,group}){
+          const start=Math.max(l,win.start),end=Math.min(r,win.end);
+          if(group.sides.every(rows=>rows.length===1))return projectOneToOne(group,side,start,end);
+          const length=win.end-win.start;
+          if(end-start>=length*.92)return null;
+          const words=win.words??=tokens(win.target);
+          const scale=words.length/length;
+          return phraseWindow(words,(start-win.start)*scale,(end-win.start)*scale);
+        }
+        const left=projectWindow(hitWins[0]);
+        if(hitWins.length===1)hint=left;
+        else{
+          const right=projectWindow(hitWins.at(-1));
+          if(left||right)hint={start:(left||spans[0]).start,end:(right||spans.at(-1)).end};
+        }
+      }
       return {selfStart:first.start,selfEnd:final.end,spans,hint,
               otherStart:spans[0].start,otherEnd:spans.at(-1).end};
     };
@@ -3810,7 +3860,10 @@ const Reader=(() => {
     for (const c of node.childNodes) {
       if (c.nodeType === 3) n += c.nodeValue.length;
       else if (c.nodeType === 1) {
-        if (c.dataset && c.dataset.raw) n += c.dataset.raw.length;
+        if (c.tagName === 'RT' || c.tagName === 'RP') continue;
+        if (c.dataset && c.dataset.raw) {
+          if (c.textContent) n += c.dataset.raw.length;
+        }
         else if (c.tagName === 'BR') n += 1;
         else n += fragSerializedLength(c);
       }
@@ -3834,6 +3887,7 @@ const Reader=(() => {
           const len = c.nodeValue.length;
           if (len) { segs.push({ node: c, type: 'text', start: pos, end: pos + len }); pos += len; }
         } else if (c.nodeType === 1) {
+          if (c.tagName === 'RT' || c.tagName === 'RP') continue;
           if (c.dataset && c.dataset.raw) {
             const len = c.dataset.raw.length;
             segs.push({ node: c, type: 'raw', start: pos, end: pos + len });
@@ -3873,7 +3927,91 @@ const Reader=(() => {
     } catch (e) { return null; }
   }
 
-  function contextForSelection(range=readingRange()) {
+  function trimRangeToContent(range) {
+    if (!range || range.collapsed) return null;
+    if (range.startContainer === range.endContainer && range.startContainer.nodeType === 3) {
+      return range.endOffset > range.startOffset ? range : null;
+    }
+    const cellSel = '.read-cell,.blk,.ws-src,.ws-cur,#extraRefText';
+    const elOf = n => (n.nodeType === 1 ? n : n.parentElement);
+    const sEl = elOf(range.startContainer), eEl = elOf(range.endContainer);
+    if (
+      range.startContainer.nodeType === 3 &&
+      range.endContainer.nodeType === 3 &&
+      range.startOffset < range.startContainer.nodeValue.length &&
+      range.endOffset > 0 &&
+      sEl?.closest(cellSel) &&
+      sEl.closest(cellSel) === eEl?.closest(cellSel)
+    ) {
+      return range;
+    }
+    try {
+      const root = range.commonAncestorContainer;
+      const rootEl = root.nodeType === 1 ? root : root.parentElement;
+      if (!rootEl) return range;
+      let first = null, last = null;
+      const visit = node => {
+        if (node.nodeType === 3) {
+          const len = node.nodeValue.length;
+          if (!len || !range.intersectsNode(node)) return;
+          const s = node === range.startContainer ? range.startOffset : 0;
+          const e = node === range.endContainer ? range.endOffset : len;
+          if (e <= s) return;
+          const hit = { type: 'text', node, start: s, end: e };
+          if (!first) first = hit;
+          last = hit;
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if (node.tagName === 'RT' || node.tagName === 'RP') return;
+        if (!range.intersectsNode(node)) return;
+        if (node.dataset && node.dataset.raw) {
+          if (node === range.endContainer && range.endOffset === 0) return;
+          if (node === range.startContainer && range.startOffset >= node.childNodes.length) return;
+          const tc = node.firstChild;
+          if (tc && tc === range.endContainer && range.endOffset === 0) return;
+          if (tc && tc === range.startContainer && range.startOffset >= (tc.nodeValue?.length || 0)) return;
+          const hit = { type: 'raw', node };
+          if (!first) first = hit;
+          last = hit;
+          return;
+        }
+        if (node.tagName === 'BR') {
+          if (node === range.endContainer && range.endOffset === 0) return;
+          const hit = { type: 'br', node };
+          if (!first) first = hit;
+          last = hit;
+          return;
+        }
+        for (const c of node.childNodes) {
+          if (!range.intersectsNode(c)) {
+            if (last) break;
+            continue;
+          }
+          visit(c);
+        }
+      };
+      visit(rootEl);
+      if (!first || !last) return null;
+      const r = document.createRange();
+      if (first.type === 'text') r.setStart(first.node, first.start);
+      else r.setStartBefore(first.node);
+      if (last.type === 'text') r.setEnd(last.node, last.end);
+      else r.setEndAfter(last.node);
+      return r;
+    } catch (e) {
+      return range;
+    }
+  }
+
+  function isSelectionBackward(sel) {
+    if (!sel?.anchorNode || !sel.focusNode) return false;
+    if (sel.anchorNode === sel.focusNode) return sel.focusOffset < sel.anchorOffset;
+    return !!(sel.anchorNode.compareDocumentPosition(sel.focusNode) & Node.DOCUMENT_POSITION_PRECEDING);
+  }
+
+  function contextForSelection(rawRange=readingRange()) {
+    const range=trimRangeToContent(rawRange);
     if(!range)return null;
     const element=node=>node.nodeType===1?node:node.parentElement;
     const start=element(range.startContainer),end=element(range.endContainer);
@@ -3947,17 +4085,22 @@ const Reader=(() => {
 
   // Keep the pane holding the native selection still.
   function followSentence(pane,el,range,edge,backward) {
-    const last=followEdges.get(pane);
-    if(last?.el===el&&last.edge===edge&&last.backward===backward)return;
-    followEdges.set(pane,{el,edge,backward});
     const view=pane.getBoundingClientRect();
     const box=range.getBoundingClientRect();
     if(!view.height||!box.height)return;
     const pad=Math.min(32,view.height*.10);
-    if(box.top>=view.top+pad&&box.bottom<=view.bottom-pad)return;
+    const visible=box.top>=view.top+pad&&box.bottom<=view.bottom-pad;
+    const last=followEdges.get(pane);
+    const scrollPos=Math.round(pane.scrollTop);
+    if(last?.el===el&&last.edge===edge&&last.backward===backward&&(visible||last.scrollTop===scrollPos))return;
+    if(visible){
+      followEdges.set(pane,{el,edge,backward,scrollTop:scrollPos});
+      return;
+    }
     let target=(box.top+box.bottom-view.top-view.bottom)/2;
     if(box.height>view.height-2*pad)target=backward?box.bottom-view.bottom+pad:box.top-view.top-pad;
     pane.scrollBy({top:target,behavior:'instant'});
+    followEdges.set(pane,{el,edge,backward,scrollTop:Math.round(pane.scrollTop)});
   }
 
   // A double tap positions the paired sentence without replacing a native copy range.
@@ -3983,7 +4126,7 @@ const Reader=(() => {
     const nativeRange=readingRange();
     if(nativeRange)mobileTemporaryRange=null;
     const range=nativeRange||(mobileTemporaryRange?.startContainer.isConnected?mobileTemporaryRange:null);
-    const ctx=state.sentenceLocate&&state.current&&(highlight||mobile)&&contextForSelection(range);
+    let ctx=state.sentenceLocate&&state.current&&(highlight||mobile)&&contextForSelection(range);
     clearMobileSentenceMarkers();
     if(!ctx?.targets?.length){
       const wasTracking=trackingPane;
@@ -3994,17 +4137,30 @@ const Reader=(() => {
     }
     if(!asReader()){
       const id=ctx.selectedEl.closest('.blk,.ws-row')?.dataset.id;
-      if(id&&id!==state.focusId)setFocus(id,{wsScroll:false,mobileSync:true});
+      if(id&&id!==state.focusId){
+        const pinWs=ctx.pane===wsList&&ctx.selectedEl.isConnected;
+        const beforeTop=pinWs?ctx.selectedEl.getBoundingClientRect().top:null;
+        setFocus(id,{wsScroll:false,mobileSync:true});
+        if(pinWs&&ctx.selectedEl.isConnected){
+          const delta=ctx.selectedEl.getBoundingClientRect().top-beforeTop;
+          if(Math.abs(delta)>0.5)wsList.scrollTop+=delta;
+        }
+        // Re-check range connectivity after focus change in case reference row DOM updated.
+        const freshRange=readingRange()||(mobileTemporaryRange?.startContainer.isConnected?mobileTemporaryRange:null);
+        const freshCtx=contextForSelection(freshRange);
+        if(!freshCtx?.targets?.length){clearSentenceHighlights(false);return;}
+        ctx=freshCtx;
+      }
     }
     const selected=serializeEl(ctx.selectedEl);
     const {startContainer,startOffset,endContainer,endOffset}=ctx.range;
     const a=offsetFromPoint(ctx.selectedEl,startContainer,startOffset);
     const b=offsetFromPoint(ctx.selectedEl,endContainer,endOffset);
     if(!selected.slice(a,b).trim()){clearSentenceHighlights();return;}
-    const selection=window.getSelection(),backward=selection.focusNode===startContainer&&selection.focusOffset===startOffset;
-    const lines={selected:mobileTemporaryRange?[range]:[],exact:[],approx:[],hint:[]},follow=[];
+    const selection=window.getSelection(),backward=isSelectionBackward(selection);
+    const lines={selected:mobileTemporaryRange?[ctx.range]:[],exact:[],approx:[],hint:[]},follow=[];
     for(const target of ctx.targets){
-      if(!target.el||target.el.hasAttribute('data-missing')||(!mobile&&target.step===ctx.step))continue;
+      if(!target.el||!target.el.isConnected||target.el.hasAttribute('data-missing')||(!mobile&&target.step===ctx.step))continue;
       const other=serializeEl(target.el);
       if(!other.trim()||other==='—')continue;
       const identical=selected===other;
@@ -4018,10 +4174,10 @@ const Reader=(() => {
       for(const span of spans){
         const range=rangeForOffsets(target.el,span.start,span.end);
         if(!range)continue;
-        lines[translationPair&&!identical?'approx':span.mode].push(range);
+        lines[sentenceStyle(span,identical,translationPair)].push(range);
         if(span===edge&&target.pane!==ctx.pane){
           const focus=mapped?.hint||span;
-          follow.push({target,range:hint||range,edge:backward?focus.end:focus.start});
+          follow.push({target,range:hint||range,edge:(mapped?.hint?'h:':'s:')+(backward?focus.end:focus.start)});
         }
       }
     }
@@ -4029,11 +4185,7 @@ const Reader=(() => {
     trackingPane=ctx.pane;
     if(mobile)mobileWorkspaceOwner=ctx.pane;
     if(highlight){
-      for(const [mode,ranges] of Object.entries(lines)){
-        const name='sent-'+mode;
-        if(ranges.length)CSS.highlights.set(name,new Highlight(...ranges));
-        else CSS.highlights.delete(name);
-      }
+      paintSentenceRanges('sent',lines);
     }else{
       for(const {target} of follow){
         target.el.setAttribute('data-mobile-sentence-approx','');mobileSentenceMarkers.add(target.el);
@@ -4477,6 +4629,12 @@ const Reader=(() => {
       if(!$('#aiDrawer').hidden&&readingRange())window.OpenBookAI?.captureSelection();
       scheduleSentenceSelection();
     });
+    document.addEventListener('pointerdown', e => {
+      if(active&&e.button===0&&e.target.closest?.('#content,#ws-list,#extraRefText'))followEdges.clear();
+    }, {passive:true});
+    document.addEventListener('pointerup', () => {
+      if(active&&readingRange())scheduleSentenceSelection();
+    }, {passive:true});
     document.addEventListener('keydown', e => {
       if(!active||asReader()||$('#reader').inert)return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); doSave(); }

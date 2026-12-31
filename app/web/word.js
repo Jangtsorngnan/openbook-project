@@ -51,16 +51,18 @@ export async function makeWord({title,author,chapters,bilingual,image,dedication
   const files=new Map(),notes=new Map(),used=new Set(),body=[],toc=[],foot=[],links=[];
   let sections=0,pics=0,missing=0;
   for(const ch of chapters)for(const b of ch.blocks)if(b.kind==='note')notes.set(b.id,b);
-  function text(s,format){
+  function text(s,format,skip=null){
     return s.split(/\[\^([^\]]+)\]/g).map((part,i)=>{
       if(i%2===0)return part?format(part):'';
+      if(skip?.has(part))return '';
       const note=notes.get(part);
       if(!note)return format('[^'+part+']');
       used.add(part);
       const id=foot.length+1;
       const ref='<w:r>'+sup+'<w:footnoteRef/></w:r>';
-      const lines=bilingual&&note.translated?[note.text,note.translated]:[note.translated||note.text];
-      foot.push('<w:footnote w:id="'+id+'">'+lines.map((s,j)=>p((j?'':ref)+run(' '+s,18),spacing(0,0,240))).join('')+'</w:footnote>');
+      const src=note.text||'', tr=note.translated||'';
+      const lines=bilingual&&tr&&src&&tr!==src?[src,tr]:[tr||src];
+      foot.push('<w:footnote w:id="'+id+'">'+lines.map((s,j)=>p((j?'':ref)+run(s?' '+s:'',18),spacing(0,0,240))).join('')+'</w:footnote>');
       return '<w:r>'+sup+'<w:footnoteReference w:id="'+id+'"/></w:r>';
     }).join('');
   }
@@ -89,7 +91,8 @@ export async function makeWord({title,author,chapters,bilingual,image,dedication
         firstHeading=false;
       }
       if(bilingual&&source&&source!==tr&&tr){
-        body.push(p(run(source.replace(/\[\^[^\]]+\]/g,''),21,'宋体','595959'),'<w:keepNext/>'+spacing(100,0,300)));
+        const translatedNotes=new Set(Array.from(tr.matchAll(/\[\^([^\]]+)\]/g),m=>m[1]));
+        body.push(p(text(source,s=>run(s,21,'宋体','595959'),translatedNotes),'<w:keepNext/>'+spacing(100,0,300)));
       }
       const size=heading?[0,34,28,24][level]:quote||caption?21:bilingual?23:24;
       const props=heading?'<w:pStyle w:val="Heading'+level+'"/><w:keepNext/>'+spacing([0,280,200,120][level],[0,160,80,40][level]):
@@ -99,8 +102,10 @@ export async function makeWord({title,author,chapters,bilingual,image,dedication
     }
   }
   for(const [id,b] of notes)if(!used.has(id)){
-    if(bilingual&&b.translated)body.push(p(run(b.text,18,'宋体','595959')));
-    body.push(p(run(b.translated||b.text,18)));
+    const src=b.text||'', tr=b.translated||'';
+    if(!src&&!tr)continue;
+    if(bilingual&&tr&&src&&tr!==src)body.push(p(run(src,18,'宋体','595959')));
+    body.push(p(run(tr||src,18)));
   }
   const cover=p(run(title,44,'黑体','000000','<w:b/>'),spacing(1800)+center)+p(run(author,28),spacing(720)+center)+
     (dedication===false?'':p(run('献给互联网的广大朋友们\nTo all our friends on the Internet.',19,'宋体','888888'),'<w:framePr w:hAnchor="margin" w:vAnchor="margin" w:xAlign="center" w:yAlign="bottom" w:w="6120"/>'+center))+p('',section(false));

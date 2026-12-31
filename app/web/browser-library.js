@@ -51,7 +51,7 @@ async function prepare(id,summary,input,declaredChapters){
     if(m[1]==='原文'){
       const raw=json(data),blocks=Array.isArray(raw)?raw:raw?.blocks,ids=new Set();
       fail(Array.isArray(blocks)&&blocks.length>0);
-      for(const block of blocks){fail(plain(block)&&typeof block.id==='string'&&/^[\p{L}\p{N}_:.\-]{1,200}$/u.test(block.id)&&!ids.has(block.id)&&['heading','paragraph','quote','list','table','caption','note','gap','figure'].includes(block.kind)&&(!Object.hasOwn(block,'text')||typeof block.text==='string'));ids.add(block.id)}
+      for(const block of blocks){fail(plain(block)&&typeof block.id==='string'&&/^[\p{L}\p{N}_:.\-]{1,200}$/u.test(block.id)&&!ids.has(block.id)&&['heading','paragraph','quote','list','table','caption','note','gap','figure'].includes(block.kind)&&(!Object.hasOwn(block,'text')||typeof block.text==='string'||(block.kind==='note'&&block.text===null)));ids.add(block.id)}
       chapters.push(m[2]);
       if(plain(raw)&&Number.isSafeInteger(raw.order))explicitOrders.set(m[2],raw.order);
     }else if(!reserved.has(m[1])){

@@ -57,24 +57,50 @@ pub fn mime_for_path(path: &Path) -> &'static str {
 }
 
 fn serve_file(path: &Path, custom_csp: Option<&'static str>) -> Response {
-    match fs::read(path) {
-        Ok(bytes) => {
-            let mut resp = (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, HeaderValue::from_static(mime_for_path(path)))],
-                bytes,
-            )
-                .into_response();
-            if let Some(csp) = custom_csp {
-                resp.headers_mut().insert(
-                    header::CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static(csp),
-                );
-            }
-            resp
-        }
-        Err(_) => api_error_response(ApiError::not_found("文件不存在")),
+    let Ok(file) = fs::File::open(path) else {
+        return api_error_response(ApiError::not_found("文件不存在"));
+    };
+    let Ok(meta) = file.metadata() else {
+        return api_error_response(ApiError::not_found("文件不存在"));
+    };
+    if !meta.is_file() {
+        return api_error_response(ApiError::not_found("文件不存在"));
     }
+    let len = meta.len();
+    let async_file = tokio::fs::File::from_std(file);
+    let stream = futures_util::stream::unfold(Some((async_file,len)), |state| async move {
+        use tokio::io::AsyncReadExt;
+        let (mut f, remaining) = state?;
+        if remaining == 0 { return None; }
+        let mut buf = vec![0u8; remaining.min(64 * 1024) as usize];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((
+                    Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(buf)),
+                    Some((f, remaining - n as u64)),
+                ))
+            }
+            Err(e) => Some((Err(e), None)),
+        }
+    });
+    let mut resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(mime_for_path(path)),
+        )
+        .header(header::CONTENT_LENGTH, HeaderValue::from(len))
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap_or_else(|_| api_error_response(ApiError::internal("构建响应失败")));
+    if let Some(csp) = custom_csp {
+        resp.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(csp),
+        );
+    }
+    resp
 }
 
 fn is_loopback_ip(ip: IpAddr) -> bool {

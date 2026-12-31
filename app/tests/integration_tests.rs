@@ -1267,3 +1267,129 @@ async fn test_query_only_vector_mode_and_status_readonly_flag() {
     assert_eq!(ro_status["indexing"], false);
     assert_eq!(ro_status["readonly"], true);
 }
+
+#[tokio::test]
+async fn test_compat_empty_note_and_large_image_import_streaming() {
+    use openbook_server::chapter::validate_chapter;
+    use openbook_server::store::OFFLINE_MAX_FILE;
+
+    // 1. validate_chapter accepts empty/missing/null note text, rejects non-string note text,
+    //    and keeps strict non-empty check for paragraphs.
+    let src_notes = json!([
+        {"id": "C000P-B0001", "kind": "paragraph", "text": "Intro[^C000P-B0055]"},
+        {"id": "C000P-B0055", "kind": "note", "text": ""},
+        {"id": "C000P-B0056", "kind": "note"},
+        {"id": "C000P-B0057", "kind": "note", "text": null}
+    ]);
+    let (errs, _) = validate_chapter(&src_notes, &json!({"C000P-B0001": "导言[^C000P-B0055]", "C000P-B0055": "译者补注"}), false);
+    assert!(errs.is_empty(), "empty/missing note text should validate: {:?}", errs);
+
+    let localized = json!([{"id":"L1","kind":"list","texts":{"es":"Uno"}}]);
+    assert!(validate_chapter(&localized, &json!({}), false).0.is_empty());
+    let ambiguous = json!([{"id":"P2","kind":"paragraph","texts":{"es":"Uno","en":"One"}}]);
+    assert!(!validate_chapter(&ambiguous, &json!({}), false).0.is_empty());
+    let bad_note = json!([{"id": "N1", "kind": "note", "text": 42}]);
+    let (errs, _) = validate_chapter(&bad_note, &json!({}), false);
+    assert!(!errs.is_empty(), "non-string note text must be rejected");
+
+    let empty_para = json!([{"id": "P1", "kind": "paragraph", "text": ""}]);
+    let (errs, _) = validate_chapter(&empty_para, &json!({}), false);
+    assert!(!errs.is_empty(), "empty paragraph text must still be rejected");
+
+    // 2. Site book import succeeds with both empty note text and an image > 32 MiB;
+    //    streaming GET serves the image with exact Content-Length while offline manifest still enforces 32 MiB.
+    let env = TestEnv::new();
+    let src_dir = env._tmp.path().join("compat-book-src");
+    fs::create_dir_all(src_dir.join("数据/原文")).unwrap();
+    fs::create_dir_all(src_dir.join("数据/V1")).unwrap();
+    fs::create_dir_all(src_dir.join("数据/资源")).unwrap();
+
+    let big_img_size = OFFLINE_MAX_FILE + 4096;
+    let big_img_path = src_dir.join("数据/资源/plate.png");
+    {
+        let f = fs::File::create(&big_img_path).unwrap();
+        f.set_len(big_img_size).unwrap();
+    }
+
+    atomic_write_json(
+        &src_dir.join("数据/原文/C000P.json"),
+        &json!([
+            {"id": "C000P-B0001", "kind": "heading", "level": 1, "text": "Preface"},
+            {"id": "C000P-B0002", "kind": "paragraph", "text": "See plate[^C000P-B0055]."},
+            {"id": "C000P-B0055", "kind": "note", "text": ""},
+            {"id": "C000P-B0056", "kind": "note"},
+            {"id": "C000P-B0060", "kind": "figure", "asset": "数据/资源/plate.png"}
+        ]),
+    )
+    .unwrap();
+    atomic_write_json(
+        &src_dir.join("数据/V1/C000P.json"),
+        &json!({
+            "C000P-B0001": "序言",
+            "C000P-B0002": "参见插图[^C000P-B0055]。",
+            "C000P-B0055": ""
+        }),
+    )
+    .unwrap();
+
+    import_site_book(
+        &src_dir,
+        &env.books_dir,
+        &env.data_dir,
+        "compat-book",
+        "兼容测试书",
+        "测试作者",
+        "V1",
+        "C000P",
+        0,
+        true,
+    )
+    .expect("import_site_book should accept empty note text and >32 MiB image");
+
+    let router = build_router(env.state(false));
+    let (code, _, ch) = send_json(
+        &router,
+        Method::GET,
+        "/api/book/compat-book/chapter/C000P",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let fig = ch
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "C000P-B0060")
+        .unwrap();
+    let img_name = fig["image"].as_str().expect("figure should have imported image name");
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/book/compat-book/image/{}", img_name))
+        .header("host", "127.0.0.1:8765")
+        .extension(ConnectInfo(loopback()))
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("content-length").and_then(|v| v.to_str().ok()),
+        Some(big_img_size.to_string().as_str())
+    );
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.len() as u64, big_img_size);
+
+    let (off_code, _, off_err) = send_json(
+        &router,
+        Method::GET,
+        "/api/offline/book/compat-book",
+        loopback(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(off_code, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(off_err["detail"], "图片超过离线保存大小限制");
+}

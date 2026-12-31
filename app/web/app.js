@@ -102,10 +102,10 @@ const withDeadline=(work,ms,label)=>{let timer;return Promise.race([work,new Pro
   timer=setTimeout(()=>reject(Error(label)),ms);
 })]).finally(()=>clearTimeout(timer))};
 let sharedPrivateStatus='',sharedProbe=null;
-const sourceModule=()=>import('/web/public-source-reader.js?v=23');
+const sourceModule=()=>import('/web/public-source-reader.js?v=25');
 function browserApi(){
   if(!browserLocal){
-    const opening=withDeadline(import('/web/browser-library.js?v=12').then(m=>m.openBrowserLibrary()),4000,'本机书库存储暂不可用')
+    const opening=withDeadline(import('/web/browser-library.js?v=13').then(m=>m.openBrowserLibrary()),4000,'本机书库存储暂不可用')
       .catch(()=>{if(browserLocal===opening)browserLocal=null;return null});
     browserLocal=opening;
   }

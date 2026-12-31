@@ -38,6 +38,7 @@ pub const COVER_EXTS: &[&str] = &["svg", "jpg", "png", "webp", "jpeg"];
 pub const OFFLINE_MAX_FILE: u64 = 32 * 1024 * 1024;
 pub const OFFLINE_MAX_BOOK: u64 = 160 * 1024 * 1024;
 pub const OFFLINE_MAX_FILES: usize = 2500;
+pub const IMPORT_MAX_IMAGE: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ApiError {
@@ -749,9 +750,7 @@ pub fn chapter_title(blocks: &[Value], tr: &BTreeMap<String, String>) -> Option<
         .filter_map(|b| b.as_object())
         .filter(|obj| {
             obj.get("kind").and_then(|v| v.as_str()) == Some("heading")
-                && obj
-                    .get("text")
-                    .and_then(|v| v.as_str())
+                && crate::chapter::original_text(obj)
                     .map(|s| !s.is_empty())
                     .unwrap_or(false)
         })
@@ -766,8 +765,7 @@ pub fn chapter_title(blocks: &[Value], tr: &BTreeMap<String, String>) -> Option<
                 return t.clone();
             }
         }
-        b.get("text")
-            .and_then(|v| v.as_str())
+        crate::chapter::original_text(b)
             .unwrap_or("")
             .to_string()
     };
@@ -776,16 +774,12 @@ pub fn chapter_title(blocks: &[Value], tr: &BTreeMap<String, String>) -> Option<
         let marker = headings[0];
         let part = headings[1];
         let chapter = headings[2];
-        let marker_txt = marker
-            .get("text")
-            .and_then(|v| v.as_str())
+        let marker_txt = crate::chapter::original_text(marker)
             .unwrap_or("")
             .trim();
         let part_lvl = value_to_level_str(part.get("level"));
         let ch_lvl = value_to_level_str(chapter.get("level")).unwrap_or_else(|| "1".to_string());
-        let ch_txt = chapter
-            .get("text")
-            .and_then(|v| v.as_str())
+        let ch_txt = crate::chapter::original_text(chapter)
             .unwrap_or("")
             .trim();
         if re_roman_marker().is_match(marker_txt)
@@ -822,9 +816,7 @@ pub fn legacy_rows(
         let Some(id) = obj.get("id").and_then(|v| v.as_str()) else {
             continue;
         };
-        let text = obj
-            .get("text")
-            .and_then(|v| v.as_str())
+        let text = crate::chapter::original_text(obj)
             .map(|s| s.to_string());
         let level = obj.get("level").cloned();
         let mut kind = obj
@@ -1447,7 +1439,7 @@ pub fn import_site_book(
                 return Err(format!("{}：书内段号 {} 重复", stem, bid));
             }
             let kind = obj.get("kind").and_then(|v| v.as_str()).unwrap().to_string();
-            let text = obj.get("text").and_then(|v| v.as_str()).map(String::from);
+            let text = crate::chapter::original_text(obj).map(String::from);
             let level = obj.get("level").cloned();
             let mut image = None;
             if kind == "figure" {
@@ -1461,8 +1453,14 @@ pub fn import_site_book(
                         if let Some(ext) = canon.extension().and_then(|s| s.to_str()) {
                             let ext_l = ext.to_ascii_lowercase();
                             if PICTURE_EXTS.contains(&ext_l.as_str()) && canon.is_file() {
-                                let (hash, _) = stream_sha256_file(&canon, OFFLINE_MAX_FILE)
-                                    .map_err(|e| e.detail)?;
+                                let (hash, _) = stream_sha256_file(&canon, IMPORT_MAX_IMAGE)
+                                    .map_err(|e| {
+                                        if e.status == StatusCode::PAYLOAD_TOO_LARGE {
+                                            "图片超过站内导入大小限制".to_string()
+                                        } else {
+                                            e.detail
+                                        }
+                                    })?;
                                 let name = format!("{}.{}", &hash[..32], ext_l);
                                 fs::create_dir_all(&image_dir).map_err(|e| e.to_string())?;
                                 let dst_img = image_dir.join(&name);

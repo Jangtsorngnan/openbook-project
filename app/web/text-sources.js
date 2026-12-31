@@ -98,7 +98,7 @@ async function fileWork(name,data){
 async function fromDevice(file){
   if(file.size>limit)throw Error('文件超过 8 MB，请分章导入');
   if(!/\.zip$/i.test(file.name))return fileWork(file.name,new Uint8Array(await file.arrayBuffer()));
-  const {unzip}=await import('./browser-library.js?v=12');
+  const {unzip}=await import('./browser-library.js?v=13');
   const files=await unzip(file);
   if([...files.keys()].some(k=>k.endsWith('manifest.json')))throw Error('OpenBook 书籍包请用「导入书籍包」');
   const texts=[...files].filter(([p])=>!p.startsWith('__MACOSX/')&&/\.(txt|x?html?|xml|json)$/i.test(p));

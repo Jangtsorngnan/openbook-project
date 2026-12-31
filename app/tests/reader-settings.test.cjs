@@ -59,8 +59,135 @@ test('equal counts and clause partition guesses never produce a false exact mark
   approx('甲，乙。丙。','甲。乙，丙。',1);
   approx('甲，乙。丙。','甲。乙。丙。',2);
   approx('谁在那里？没人回答。','有人敲门？我出去了。',1);
+  // An inflected name guides ordering even when clause counts match, never certainty.
+  const de='Tugendhats Theorie. First, second.',cn='Tugendhat 的理论。第一。第二。';
+  approx(de,cn,5);
+  assert.equal(scope.map(cn,de,5,0,false).spans[0].mode,'approx');
+  assert.equal(scope.map(de.replace('Theorie','Theorie 1732'),cn.replace('理论','理论 1732'),0,5,true).spans[0].mode,'exact');
   const a='Through 1732 we waited.',b='直到 1732 年我们都在等。';
   assert.deepEqual(Array.from(scope.map(a,b,0,a.length,true).spans,s=>s.mode),['exact']);
+
+  // 1-to-2 sub-sentence hint projects against its own window slice rather than the whole source sentence.
+  const enSplit='First clause, which explains the principle, and second clause that shows the consequence.';
+  const zhSplit='第一个分句解释了这项原则。第二个分句展示了相应的后果。';
+  const secPos=enSplit.indexOf('second clause');
+  const secHit=scope.map(enSplit,zhSplit,secPos,secPos+13,true);
+  assert.equal(secHit.spans.length,1);
+  assert.ok(zhSplit.slice(secHit.hint.start,secHit.hint.end).includes('分句'));
+  assert.ok(secHit.hint.start<zhSplit.indexOf('展示'));
+  const prinPos=enSplit.indexOf('principle');
+  const prinHit=scope.map(enSplit,zhSplit,prinPos,prinPos+9,true);
+  assert.equal(prinHit.spans.length,1);
+  assert.ok(zhSplit.slice(prinHit.hint.start,prinHit.hint.end).includes('原则'));
+
+  // 1-to-1 whole sentence before a trailing footnote must not emit a bogus partial hint.
+  const enNote='Freedom is essential for human dignity.[^C001-N001]';
+  const zhNote='自由对人的尊严至关重要。[^C001-N001]';
+  assert.equal(scope.map(zhNote,enNote,0,zhNote.indexOf('[^'),false).hint,null);
+});
+
+test('selection boundary trimming and footnote offset length keep single-paragraph highlights intact',()=>{
+  const mkText=(value,parent)=>{
+    const t={nodeType:3,nodeValue:value,parentElement:parent};
+    parent.childNodes.push(t);
+    return t;
+  };
+  const mkEl=(tag,cls,parent,extra={})=>{
+    const el={
+      nodeType:1,tagName:tag.toUpperCase(),className:cls,parentElement:parent,childNodes:[],
+      dataset:extra.dataset||{},
+      get textContent(){return this.childNodes.map(c=>c.nodeType===3?c.nodeValue:c.textContent).join('');},
+      closest(sel){
+        const tokens=sel.split(',').map(s=>s.trim());
+        for(let cur=this;cur;cur=cur.parentElement){
+          for(const tok of tokens){
+            if(tok.startsWith('.')&&cur.className.split(/\s+/).includes(tok.slice(1)))return cur;
+            if(tok.startsWith('#')&&cur.id===tok.slice(1))return cur;
+          }
+        }
+        return null;
+      },
+      ...extra,
+    };
+    if(parent)parent.childNodes.push(el);
+    return el;
+  };
+  const root=mkEl('div','',null,{id:'content'});
+  const p0=mkEl('p','blk',root),t0=mkText('Prev para.',p0);
+  const p1=mkEl('p','blk',root),t1=mkText('Active para.',p1);
+  const p2=mkEl('p','blk',root),t2=mkText('Next para.',p2);
+
+  const flat=[];
+  const collect=n=>{flat.push(n);if(n.childNodes)for(const c of n.childNodes)collect(c);};
+  collect(root);
+  const idxOf=n=>flat.indexOf(n);
+
+  function makeRange(sc,so,ec,eo){
+    const r={
+      startContainer:sc,startOffset:so,endContainer:ec,endOffset:eo,
+      collapsed:sc===ec&&so===eo,
+      commonAncestorContainer:sc===ec?sc:root,
+      setStart(n,o){this.startContainer=n;this.startOffset=o;},
+      setEnd(n,o){this.endContainer=n;this.endOffset=o;},
+      setStartBefore(n){this.startContainer=n.parentElement;this.startOffset=n.parentElement.childNodes.indexOf(n);},
+      setEndAfter(n){this.endContainer=n.parentElement;this.endOffset=n.parentElement.childNodes.indexOf(n)+1;},
+      intersectsNode(n){
+        const si=idxOf(sc),ei=idxOf(ec),ni=idxOf(n);
+        if(n===root)return true;
+        if(n.nodeType===3){
+          if(n===sc)return so<n.nodeValue.length;
+          if(n===ec)return eo>0;
+          return ni>si&&ni<ei;
+        }
+        return n.childNodes.some(c=>this.intersectsNode(c));
+      },
+    };
+    return r;
+  }
+
+  const scope=vm.createContext({
+    Node:{DOCUMENT_POSITION_PRECEDING:2},
+    document:{createRange:()=>makeRange(root,0,root,0)},
+  });
+  vm.runInContext(
+    extract('  function fragSerializedLength','  function contextForSelection')+
+    '\nglobalThis.fragLen=fragSerializedLength;globalThis.trim=trimRangeToContent;globalThis.isBack=isSelectionBackward;',
+    scope,
+  );
+
+  // Drag to end of p1 spilling into p2 at offset 0 trims back to p1.
+  const fwdSpill=scope.trim(makeRange(t1,2,t2,0));
+  assert.equal(fwdSpill.startContainer,t1);
+  assert.equal(fwdSpill.startOffset,2);
+  assert.equal(fwdSpill.endContainer,t1);
+  assert.equal(fwdSpill.endOffset,t1.nodeValue.length);
+
+  // Reverse drag past start of p1 touching end of p0 trims back to p1.
+  const backSpill=scope.trim(makeRange(t0,t0.nodeValue.length,t1,6));
+  assert.equal(backSpill.startContainer,t1);
+  assert.equal(backSpill.startOffset,0);
+  assert.equal(backSpill.endContainer,t1);
+  assert.equal(backSpill.endOffset,6);
+
+  // Genuine cross-paragraph selection stays across p1 and p2.
+  const cross=scope.trim(makeRange(t1,2,t2,4));
+  assert.equal(cross.startContainer,t1);
+  assert.equal(cross.endContainer,t2);
+
+  // Empty cloned data-raw wrapper contributes 0 length; non-empty contributes raw length.
+  const fragEmpty={childNodes:[mkEl('span','fnref',null,{dataset:{raw:'[^C001-N1]'}})]};
+  assert.equal(scope.fragLen(fragEmpty),0);
+  const fullFn=mkEl('span','fnref',null,{dataset:{raw:'[^C001-N1]'}});
+  mkText('注',fullFn);
+  assert.equal(scope.fragLen({childNodes:[fullFn]}),10);
+
+  // Selection direction across same and different nodes.
+  assert.equal(scope.isBack({anchorNode:t1,anchorOffset:8,focusNode:t1,focusOffset:2}),true);
+  assert.equal(scope.isBack({anchorNode:t1,anchorOffset:2,focusNode:t1,focusOffset:8}),false);
+  assert.equal(scope.isBack({
+    anchorNode:{compareDocumentPosition:()=>2},anchorOffset:0,
+    focusNode:{},focusOffset:0,
+  }),true);
 });
 
 test('reader settings has a labelled gear and preserves the existing dialog trigger',()=>{
@@ -89,4 +216,21 @@ test('language groups use metadata only, distinguish empty and legacy editions',
   const groups=L.groups(book);assert.deepEqual(Array.from(groups.get('zh')),['V1','V2']);assert.deepEqual(Array.from(groups.get('fr')),['V4']);assert.deepEqual(Array.from(groups.get('')),['V5']);
   assert.ok(L.matches(book,'en'));assert.ok(L.matches(book,'ja'));assert.ok(!L.matches(book,'fr'));assert.ok(!L.matches({},'en'));assert.ok(L.matches({},''));
   assert.ok(L.sameLanguage(book,'V1','V2'));assert.ok(!L.sameLanguage(book,'V1','V3'));assert.ok(!L.sameLanguage(book,'V1','V5'));assert.ok(L.sameLanguage(book,'V1','我的稿'));
+});
+
+test('dragging across unequal sentences keeps the stationary hint edge fixed',()=>{
+  const scope=vm.createContext({});
+  vm.runInContext(extract('  const sentenceMap =','  function fragSerializedLength')+';globalThis.map=sentenceMap;',scope);
+  const a='one two ok. Second sentence with many words.';
+  const b='First sentence has a surprisingly large number of words. Short but still four words long.';
+  const first=scope.map(a,b,5,10,true).hint;
+  let end=first.end;
+  for(let i=11;i<=24;i++){
+    const {hint}=scope.map(a,b,5,i,true);
+    assert.equal(hint.start,first.start);
+    assert.ok(hint.end>=end);
+    assert.deepEqual(scope.map(a,b,i,5,true).hint,hint);
+    end=hint.end;
+  }
+  assert.ok(end>b.indexOf('Short'));
 });

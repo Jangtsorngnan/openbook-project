@@ -59,6 +59,19 @@ pub fn blocks_of<'a>(source: &'a Value, errors: &mut Vec<String>) -> Option<&'a 
     None
 }
 
+// Some multilingual extracts store a sole available original under texts.<lang>.
+pub(crate) fn original_text(obj: &serde_json::Map<String, Value>) -> Option<&str> {
+    let text = match obj.get("text") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_str()?),
+    };
+    if text.is_some_and(|s| !s.trim().is_empty()) { return text; }
+    let Some(languages) = obj.get("texts").and_then(Value::as_object) else { return text; };
+    let mut values = languages.values().filter_map(Value::as_str).filter(|s| !s.trim().is_empty());
+    let first = values.next();
+    if values.next().is_none() { first.or(text) } else { text }
+}
+
 /// Validates chapter structure and translation segment/footnote consistency.
 /// Returns `(errors, footnote_warnings)`. When `collect_footnote_warnings` is false,
 /// footnote mismatches are added to `errors` instead of `footnote_warnings`.
@@ -101,7 +114,7 @@ pub fn validate_chapter(
             ));
         } else {
             seen.insert(block_id.to_string(), i);
-            let txt = obj.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let txt = original_text(obj).unwrap_or("");
             originals.insert(block_id.to_string(), extract_footnotes(txt));
         }
 
@@ -110,8 +123,14 @@ pub fn validate_chapter(
             errors.push(format!("{}：kind 必须是非空字符串", label));
         } else if !is_allowed_kind(kind) {
             errors.push(format!("{}：未知类型 '{}'", label, kind));
+        } else if kind == "note" {
+            if let Some(raw_text) = obj.get("text") {
+                if !raw_text.is_null() && !raw_text.is_string() {
+                    errors.push(format!("{}：note 的 text 必须是字符串", label));
+                }
+            }
         } else if is_translatable_kind(kind) {
-            let txt = obj.get("text").and_then(|v| v.as_str());
+            let txt = original_text(obj);
             if txt.map(|s| s.is_empty()).unwrap_or(true) {
                 errors.push(format!("{}：{} 缺少非空字符串 text", label, kind));
             }

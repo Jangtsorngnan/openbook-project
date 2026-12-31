@@ -412,3 +412,16 @@ test('malformed optional proxy catalog falls back to canonical GitHub and only v
   assert.ok(unavailable.error);
   assert.equal((await unavailable.request('books')).books.length,0);
 });
+
+test('a missing heading uses the chapter title, null text is allowed only for notes',async()=>{
+  for(const kind of ['note','paragraph']){
+    const blocks={title:'Opening',blocks:[{id:'B1',kind:'paragraph',text:'Hello'},{id:'N1',kind,text:null},{id:'L1',kind:'list',texts:{es:'Uno'}},{id:'L2',kind:'list',texts:{es:'Uno',en:'One'}}]};
+    const shelf=await fixture(['A'],{blocks}).open();
+    const id=(await shelf.request('books')).books[0].id;
+    const path='book/'+id;
+    const chapter=shelf.request(path+'/chapter/C001?edition=V1');
+    if(kind==='paragraph'){await assert.rejects(chapter);continue}
+    assert.deepEqual(Array.from(await chapter,b=>b.text),['Hello','','Uno','']);
+    assert.equal((await shelf.request(path)).toc[0].title,'Opening');
+  }
+});

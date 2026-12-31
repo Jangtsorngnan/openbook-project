@@ -31,3 +31,33 @@ test('Word dedication is omitted only by explicit opt-out',async()=>{
   assert.ok(!xml.includes('w:framePr'));
   assert.match(xml,/w:sectPr/);
 });
+
+test('Word export tolerates empty or missing note text',async()=>{
+  const {makeWord}=await import('../web/word.js');
+  const chapters=[{blocks:[
+    {id:'p',kind:'paragraph',text:'Body[^n1][^n2]',translated:'正文[^n1][^n2]'},
+    {id:'n1',kind:'note',text:'',translated:'译者补注'},
+    {id:'n2',kind:'note'},
+    {id:'n3',kind:'note',text:''},
+  ]}];
+  for(const bilingual of [false,true]){
+    const {blob}=await makeWord({title:'Test',chapters,bilingual});
+    const xml=await blob.text();
+    assert.ok(!xml.includes('undefined'));
+    assert.ok(xml.includes('译者补注'));
+  }
+});
+
+test('bilingual exports keep source-only footnotes in place and avoid duplicate shared notes',async()=>{
+  const {makeWord}=await import('../web/word.js');
+  const chapters=[{blocks:[
+    {id:'p',kind:'paragraph',text:'Start[^a] end[^b]',translated:'译文[^b]'},
+    {id:'a',kind:'note',text:'One',translated:'One'},
+    {id:'b',kind:'note',text:'Two',translated:'二'}
+  ]}];
+  const {blob}=await makeWord({title:'Test',chapters,bilingual:true});
+  const xml=await blob.text();
+  assert.equal(xml.match(/w:footnoteReference /g).length,2);
+  assert.equal(xml.match(/ One</g).length,1);
+  assert.ok(xml.indexOf('w:footnoteReference')<xml.indexOf('译文'));
+});

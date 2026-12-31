@@ -319,7 +319,7 @@
     const timer=setTimeout(()=>controller.abort(),16000);
     $('#workForm button').disabled=true;workStatus.textContent='正在读取…';
     try{
-      const {readWork}=await import('./text-sources.js?v=5');
+      const {readWork}=await import('./text-sources.js?v=7');
       const result=await readWork(input,controller.signal);
       if(request!==controller)return;
       work=result;
@@ -333,7 +333,7 @@
   $('#zipWork').onclick=async()=>{
     const item=work;if(!item)return;
     try{
-      const {portableBook}=await import('./browser-library.js?v=12');
+      const {portableBook}=await import('./browser-library.js?v=13');
       const zip=await portableBook(item);
       if(work!==item)return;
       const a=el('a');a.href=URL.createObjectURL(zip);a.download=item.summary.title+'.zip';a.click();
