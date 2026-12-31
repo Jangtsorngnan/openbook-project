@@ -1,4 +1,23 @@
 'use strict';
+// Only the dedicated experimental native origins are local synthetic read labs.
+const ipcLab = (location.protocol === 'openbook-app:' && location.hostname === 'reader') ||
+  (location.protocol === 'https:' && location.hostname === 'appassets.androidplatform.net');
+if (ipcLab) {
+  document.documentElement.classList.add('ipc-lab');
+  // Do not ask for real files, bookmarks, external sources or model credentials.
+  document.querySelectorAll('input[type=file]').forEach(input=>{input.disabled=true;});
+  document.addEventListener('click',event=>{
+    if(event.target instanceof Element&&event.target.closest('input[type=file],#sourcesButton,#account,#reviewButton,#aiEnabled,#aiOpenShortcut,#aiToggleShelf,#aiToggleReader,#selection-ask-ai,#blk-ask-ai')) {
+      event.preventDefault();event.stopImmediatePropagation();
+    }
+  },true);
+  for (const type of ['dragover','drop']) document.addEventListener(type,event=>{
+    event.preventDefault();event.stopImmediatePropagation();
+  },true);
+  document.addEventListener('paste',event=>{
+    if(event.clipboardData?.files?.length){event.preventDefault();event.stopImmediatePropagation();}
+  },true);
+}
 const $=s=>document.querySelector(s);
 function el(tag,text,cls){
   const node=document.createElement(tag);
@@ -104,6 +123,7 @@ const withDeadline=(work,ms,label)=>{let timer;return Promise.race([work,new Pro
 let sharedPrivateStatus='',sharedProbe=null;
 const sourceModule=()=>import('/web/public-source-reader.js?v=27');
 function browserApi(){
+  if(ipcLab)return Promise.resolve(null);
   if(!browserLocal){
     const opening=withDeadline(import('/web/browser-library.js?v=15').then(m=>m.openBrowserLibrary()),4000,'本机书库存储暂不可用')
       .catch(()=>{if(browserLocal===opening)browserLocal=null;return null});
@@ -309,6 +329,12 @@ async function hydrateSharedSite(current,requestedHash,kind,id,origin){
   });
 }
 async function getState(privateOnly){
+  if(ipcLab){
+    serverState=await serverApi('books');
+    if(!validShelf(serverState))throw Error('实验书架目录无效');
+    browserMode=false;
+    return {...serverState,admin:false,review_available:false,ai_available:false,library_downloads:false};
+  }
   publicDeferred=privateOnly;
   usingSiteFallback=false;
   sharedPrivateStatus='';
@@ -767,10 +793,10 @@ function drawShelf(){
   const catalogView=shelf==='catalog'&&!browserMode&&!contentQuery;
   $('#shelves').hidden=false;
   for(const btn of $('#shelves').children){
-    btn.hidden=false;btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
+    btn.hidden=ipcLab&&btn.dataset.shelf==='catalog';btn.setAttribute('aria-pressed',String(btn.dataset.shelf===shelf));
   }
   $('#shelfName').textContent=shelf==='local'?'私人书架':'公共书架';
-  $('#sourcesButton').hidden=false;
+  $('#sourcesButton').hidden=ipcLab;
   $('#sourcesButton').textContent=shelf==='local'?'导入与订阅':'添加订阅';
   $('#sourceBrowse').hidden=!catalogView;
   $('#publicSourcePicker').hidden=shelf!=='catalog'||!browserMode||$('#publicSourcePicker').options.length<2;
@@ -919,7 +945,7 @@ async function route(){
   const current=++ticket, requestedHash=location.hash;
   const {kind,id,cid,jump,origin}=readRoute(requestedHash);
   if(!shelfInitialized){
-    shelf=pref('obl.shelf')==='local'?'local':'catalog';
+    shelf=ipcLab||pref('obl.shelf')==='local'?'local':'catalog';
     shelfInitialized=true;
   }
   const displayedBook=kind==='read'&&visibleBook(id,origin);
@@ -940,8 +966,8 @@ async function route(){
       await hydrateSharedSite(current,requestedHash,kind,id,origin);
       if(current!==ticket)return;
     }
-    $('#account').hidden=shelfOffline||publicRead||serverState.shared_library===true;
-    $('#reviewButton').hidden=publicRead||shelfOffline||serverState.review_available!==true;
+    $('#account').hidden=ipcLab||shelfOffline||publicRead||serverState.shared_library===true;
+    $('#reviewButton').hidden=ipcLab||publicRead||shelfOffline||serverState.review_available!==true;
 
     if(publicRead){$('#semanticSearch').disabled=true;$('#semanticSearch').closest('label').hidden=true;}
     if(!reuseShelf&&!publicRead&&OpenBookOffline.available&&(!serverState.direct_view||navigator.serviceWorker.controller)){

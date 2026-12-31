@@ -1589,6 +1589,7 @@ name = "openbook-server"
 version = "0.2.1-dev.25"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "bytes",
  "clap",
  "encoding_rs",

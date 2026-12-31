@@ -12,8 +12,6 @@ dependencies:
   archive: ^4.0.7
   crypto: ^3.0.8
   file_picker: ^13.1.0
-  ffi: ^2.2.0
-  webview_flutter: ^4.14.1
   flutter_svg: ^2.3.0
   http: ^1.6.0
   path: ^1.9.1

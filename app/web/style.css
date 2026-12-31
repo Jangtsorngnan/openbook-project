@@ -294,3 +294,9 @@ html.eink-mode #notice{
 #taskWrite{padding:8px;font-size:14px}
 #tb-center #sourceTask{white-space:nowrap;color:var(--green);font-size:13px;padding:5px 8px}
 @media(max-width:420px){#workForm{gap:6px}#workForm input{font-size:13px}#tb-center #sourceTask{padding:4px}}
+
+/* Synthetic-data IPC lab only; normal Web and production reader unaffected. */
+.ipc-lab #sourcesButton,.ipc-lab #sourcesDialog,.ipc-lab #account,.ipc-lab #reviewButton,
+.ipc-lab #aiDrawer,.ipc-lab #aiToggleShelf,.ipc-lab #aiToggleReader,
+.ipc-lab #aiEnabled,.ipc-lab #aiOpenShortcut,.ipc-lab #selection-ask-ai,.ipc-lab #blk-ask-ai,
+.ipc-lab .issue-link { display:none!important; }

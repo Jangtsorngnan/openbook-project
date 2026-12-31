@@ -14,8 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Test isolated loopback gate and read-only local book
-        run: cargo test --manifest-path app/Cargo.toml --locked --features mobile-poc mobile_poc::tests
+      - name: Test typed IPC, no listening port, read-only synthetic book
+        run: cargo test --manifest-path app/Cargo.toml --locked --features mobile-ipc mobile_ipc::tests
   flutter-shell:
     runs-on: ubuntu-latest
     defaults:
@@ -34,3 +34,91 @@ jobs:
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
       - run: flutter test integration_checks/catalog_sources_test.dart
+
+  android-ipc-lab:
+    needs: [rust-local-gate, flutter-shell]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.50.4"
+          cache: true
+      - name: Stage shared Web assets and build Rust JNI libraries
+        run: |
+          python3 mobile/tool/stage_web_poc.py
+          flutter_path="$(dirname "$(dirname "$(command -v flutter)")")"
+          ndk_version=$(grep -RhoE 'ndkVersion[^"0-9]*"[0-9]+\.[0-9]+\.[0-9]+"' "$flutter_path/packages/flutter_tools/gradle" | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)
+          if [ -z "$ndk_version" ]; then
+            ndk_version=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)
+          fi
+          test -n "$ndk_version"
+          sdkmanager "ndk;$ndk_version" "cmake;3.22.1"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk_version"
+          cargo install cargo-ndk --locked
+          bash mobile/tool/build_android_ipc.sh
+      - name: Build separate experimental APK
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64,android-x64 --dart-define=OPENBOOK_WEB_SHELL=true
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          for abi in arm64-v8a x86_64; do
+            unzip -l "$apk" | grep "lib/$abi/libopenbook_server.so"
+            unzip -l "$apk" | grep "lib/$abi/libopenbook_ipc_jni.so"
+          done
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
+          "$aapt" dump badging "$apk" | grep "package: name='dev.openbook.openbook_mobile.ipclab'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openbook-android-ipc-lab-apk
+          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  ios-ipc-lab:
+    needs: [rust-local-gate, flutter-shell]
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.50.4"
+          cache: true
+      - name: Stage shared Web assets and build Rust device library
+        run: |
+          python3 mobile/tool/stage_web_poc.py
+          bash mobile/tool/build_ios_ipc.sh
+      - name: Build separate experimental unsigned IPA
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign --build-name 0.2.1 --build-number 34 --dart-define=OPENBOOK_WEB_SHELL=true
+          app=build/ios/iphoneos/Runner.app
+          lipo "$app/Runner" -verify_arch arm64
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "dev.openbook.openbookMobile.ipclab"
+          nm -gU "$app/Runner" > /tmp/openbook-ipc-symbols.txt
+          for symbol in ob_ipc_start ob_ipc_request ob_ipc_health ob_ipc_stop ob_ipc_string_free; do
+            grep "_$symbol$" /tmp/openbook-ipc-symbols.txt
+          done
+          mkdir -p build/ios/ipa/Payload
+          ditto "$app" build/ios/ipa/Payload/Runner.app
+          cd build/ios/ipa
+          zip -qry ../OpenBook-iOS-IPC-Lab-unsigned.ipa Payload
+          unzip -tq ../OpenBook-iOS-IPC-Lab-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openbook-ios-ipc-lab-unsigned-ipa
+          path: mobile/build/ios/OpenBook-iOS-IPC-Lab-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7

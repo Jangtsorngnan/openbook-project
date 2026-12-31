@@ -6,11 +6,13 @@ description = "Rust backend for OpenBook Project"
 
 [features]
 default = []
-mobile-poc = []
+mobile-ipc = ["dep:tower", "dep:base64"]
 semantic-local = ["dep:ort", "dep:tokenizers"]
 semantic-cloud = []
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
+tower = { version = "0.5", features = ["util"], optional = true }
 axum = { version = "0.8", features = ["json", "query", "tokio"] }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }

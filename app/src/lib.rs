@@ -1,5 +1,7 @@
-#[cfg(feature = "mobile-poc")]
-pub mod mobile_poc;
+#[cfg(feature = "mobile-ipc")]
+mod mobile_sandbox;
+#[cfg(feature = "mobile-ipc")]
+pub mod mobile_ipc;
 pub mod review;
 pub mod ai;
 pub mod auth;

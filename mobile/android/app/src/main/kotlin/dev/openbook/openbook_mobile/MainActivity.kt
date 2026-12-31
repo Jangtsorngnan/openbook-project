@@ -15,6 +15,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "dev.openbook/ipc_webview", IpcWebViewFactory()
+        )
         volumeChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOLUME_CHANNEL).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
