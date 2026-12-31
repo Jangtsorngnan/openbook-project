@@ -15,9 +15,16 @@ async function main(){
   }
   const json=async file=>JSON.parse((await readFile(await inside(data,file),'utf8')).replace(/^\uFEFF/,''));
   const info=await json(join(data,'项目.json'));
+  const dirs=async dir=>(await readdir(dir,{withFileTypes:true})).filter(e=>e.isDirectory()).map(e=>e.name);
+  const roots=await dirs(data), matches=[];
+  if(roots.includes('译文'))for(const lang of await dirs(join(data,'译文'))){
+    const parent=join(data,'译文',lang);
+    if((await dirs(parent)).includes(edition))matches.push(join(parent,edition));
+  }
+  if(matches.length!==1)throw Error('找不到版次或版次 ID 重复 '+edition);
   const chapters=[];
   for(const file of (await readdir(join(data,'原文'))).filter(f=>f.endsWith('.json')).sort((a,b)=>a.localeCompare(b,'en',{numeric:true}))){
-    const doc=await json(join(data,'原文',file)),tr=await json(join(data,edition,file));
+    const doc=await json(join(data,'原文',file)),tr=await json(join(matches[0],file));
     const blocks=(doc.blocks||doc).map(b=>{
       if(!b.text&&b.texts)throw Error('请先确认原文 '+b.id);
       return {...b,translated:tr[b.id]??''};

@@ -12,7 +12,7 @@ import tempfile
 from book_records import read_json, read_chapters, TRANSLATABLE
 from legacy_import import Projection
 
-from book_layout import ROOT, CFG, RECORD, source_dir, versions, backup_root
+from book_layout import ROOT, CFG, RECORD, source_dir, versions, backup_root, with_folder_languages
 from migrate_data import install
 from editions import pending, inherited
 
@@ -20,7 +20,7 @@ from editions import pending, inherited
 def config(book):
     for path in (book/CFG,book/"对照/项目.json"):
         if path.is_file():
-            return read_json(path)
+            return with_folder_languages(book, read_json(path))
     return {}
 
 

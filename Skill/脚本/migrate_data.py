@@ -6,7 +6,7 @@ import shutil
 import tempfile
 from datetime import datetime
 
-from book_layout import CFG, SKILL, valid_version, backup_root
+from book_layout import CFG, SKILL, valid_version, backup_root, edition_language
 from book_records import read_chapters, read_json, TRANSLATABLE
 from term_engine import TermEngine
 
@@ -134,13 +134,13 @@ def stage_data(book, stage, source, rule):
             obj = read_json(f)
             if not isinstance(obj,dict) or any(not isinstance(v,str) for v in obj.values()) or f.stem not in chapters or not obj.keys()<=chapters[f.stem]:
                 raise ValueError(f"译文章节结构异常 {f}")
-            copy(f,data/name/f.name)
+            copy(f,data/"译文"/(edition_language(rule,name) or "und")/name/f.name)
             counts[name]=counts.get(name,0)+1
         for p in old.glob("*.md"):
             if "须知" in p.name or "规范" in p.name:
                 copy(p,refs/(name+"_"+p.name))
     if not counts:
-        (data/"V1").mkdir(exist_ok=True)
+        (data/"译文"/(edition_language(rule,"V1") or "und")/"V1").mkdir(parents=True,exist_ok=True)
     json_file(stage/CFG,rule)
     progress = "# "+book.name+"\n\n标准数据已接入。当前录入 "+str(len(chapters))+" 章。各版文件数为 "
     progress += "、".join(f"{n} {v} 章" for n,v in counts.items()) if counts else "0"

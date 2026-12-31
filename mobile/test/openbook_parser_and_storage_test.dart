@@ -229,7 +229,7 @@ void main() {
   test('resolves numeric edition fallback V3 -> V2 -> V1 and standalone named edition', () async {
     final bookDir = Directory(p.join(storage.booksDir.path, '版次测试书'));
     final dataDir = Directory(p.join(bookDir.path, '数据'));
-    for (final sub in const <String>['原文', 'V1', 'V2', 'V3', '初校', '资源']) {
+    for (final sub in const <String>['原文', '译文/zh/V1', '译文/zh/V2', '译文/zh/V3', '译文/zh/初校', '资源']) {
       await Directory(p.join(dataDir.path, sub)).create(recursive: true);
     }
 
@@ -264,24 +264,24 @@ void main() {
       }),
     );
 
-    await File(p.join(dataDir.path, 'V1', 'C001.json')).writeAsString(
+    await File(p.join(dataDir.path, '译文/zh/V1', 'C001.json')).writeAsString(
       jsonEncode(<String, String>{
         'C001-B0001': '标题 V1',
         'C001-B0002': '二段 V1',
         'C001-B0003': '引文 V1',
       }),
     );
-    await File(p.join(dataDir.path, 'V2', 'C001.json')).writeAsString(
+    await File(p.join(dataDir.path, '译文/zh/V2', 'C001.json')).writeAsString(
       jsonEncode(<String, String>{
         'C001-B0002': '二段 V2',
       }),
     );
-    await File(p.join(dataDir.path, 'V3', 'C001.json')).writeAsString(
+    await File(p.join(dataDir.path, '译文/zh/V3', 'C001.json')).writeAsString(
       jsonEncode(<String, String>{
         'C001-B0001': '标题 V3',
       }),
     );
-    await File(p.join(dataDir.path, '初校', 'C001.json')).writeAsString(
+    await File(p.join(dataDir.path, '译文/zh/初校', 'C001.json')).writeAsString(
       jsonEncode(<String, String>{
         'C001-B0001': '标题 初校',
       }),
@@ -363,16 +363,16 @@ void main() {
         {'id': 'fig', 'kind': 'figure'},
       ],
     });
-    write('V1/C001.json', {'a': '译一', 'b': '译二'});
-    write('V2/C001.json', {});
-    write('V3/C001.json', {'a': '訳一'});
-    write('V4/C001.json', {
+    write('译文/zh/V1/C001.json', {'a': '译一', 'b': '译二'});
+    write('译文/zh/V2/C001.json', {});
+    write('译文/ja/V3/C001.json', {'a': '訳一'});
+    write('译文/en/V4/C001.json', {
       'a': ' ',
       'unmatched': 'not readable',
       'fig': 'caption',
     });
-    write('V5/C999.json', {'a': 'orphan'});
-    write('V6/C001.json', {'a': 'unknown translation'});
+    write('译文/fr/V5/C999.json', {'a': 'orphan'});
+    write('译文/und/V6/C001.json', {'a': 'unknown translation'});
     final summary = parser.parseBookSummary(book)!;
     expect(summary.sourceLanguage, 'en');
     expect(summary.editions, ['V1', 'V2', 'V3', 'V4', 'V5', 'V6']);
@@ -441,8 +441,8 @@ void main() {
       {'id': 'q', 'kind': 'paragraph', 'text': 'source Q'},
       {'id': 'r', 'kind': 'paragraph', 'text': 'source R'},
     ]});
-    write('V1/C001.json', {'q': '旧译 Q', 'r': '旧译 R'});
-    write('V2/C001.json', {'q': '', 'r': '新译 R'});
+    write('译文/zh/V1/C001.json', {'q': '旧译 Q', 'r': '旧译 R'});
+    write('译文/zh/V2/C001.json', {'q': '', 'r': '新译 R'});
     var summary = parser.parseBookSummary(book)!;
     expect(summary.readableEditions, ['V1', 'V2']);
     expect(parser.loadChapter(summary, 'C001', edition: 'V2').blocks.first.translatedText, '旧译 Q');
@@ -456,7 +456,7 @@ void main() {
     expect(parser.loadChapter(summary, 'C001', edition: 'V1').blocks.first.translatedText, '旧译 Q');
 
     // Empty independent editions remain selectable, but no longer advertise readability.
-    write('V2/C001.json', {'q': '', 'r': ' '});
+    write('译文/zh/V2/C001.json', {'q': '', 'r': ' '});
     summary = parser.parseBookSummary(book)!;
     expect(summary.editions, ['V1', 'V2']);
     expect(summary.defaultEdition, 'V2');

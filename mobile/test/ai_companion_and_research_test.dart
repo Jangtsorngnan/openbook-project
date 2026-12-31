@@ -32,7 +32,7 @@ Future<void> _seedBook(
 }) async {
   final dataDir = Directory(p.join(booksDir.path, folder, '数据'));
   Directory(p.join(dataDir.path, '原文')).createSync(recursive: true);
-  Directory(p.join(dataDir.path, 'V1')).createSync(recursive: true);
+  Directory(p.join(dataDir.path, '译文/zh/V1')).createSync(recursive: true);
   File(p.join(dataDir.path, '项目.json')).writeAsStringSync(
     jsonEncode(<String, dynamic>{
       'title': title,
@@ -47,7 +47,7 @@ Future<void> _seedBook(
         .writeAsStringSync(jsonEncode(entry.value));
   }
   for (final entry in chaptersV1.entries) {
-    File(p.join(dataDir.path, 'V1', '${entry.key}.json'))
+    File(p.join(dataDir.path, '译文/zh/V1', '${entry.key}.json'))
         .writeAsStringSync(jsonEncode(entry.value));
   }
 }

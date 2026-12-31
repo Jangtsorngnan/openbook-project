@@ -125,7 +125,7 @@ void main() {
     }
     await publish(2);
     final next = await lookup('A');
-    disconnectAt = 'A/同一本书/数据/JA/C001.json';
+    disconnectAt = 'A/同一本书/数据/译文/ja/JA/C001.json';
     await expectLater(install(next), throwsA(isA<SocketException>()));
     expect(await read(a), '日本語 A/shared/r1');
     disconnectAt = null;

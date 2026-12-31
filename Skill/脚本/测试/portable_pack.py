@@ -30,10 +30,10 @@ class PackTest(unittest.TestCase):
               dict(id="p1",kind="paragraph",text="Hello."),
               dict(id="p2",kind="figure",asset="数据/资源/原文/图片/cover.png")])
         write(self.data / "原文/C002.json", [dict(id="p3",kind="paragraph",text="World.")])
-        write(self.data / "V1/C001.json", {"p1":"你好。"})
-        write(self.data / "V1/C002.json", {"p3":"世界。"})
-        write(self.data / "V2/C001.json", {"p1":""})
-        write(self.data / "JA/C001.json", {"p1":"こんにちは。"})
+        write(self.data / "译文/zh/V1/C001.json", {"p1":"你好。"})
+        write(self.data / "译文/zh/V1/C002.json", {"p3":"世界。"})
+        write(self.data / "译文/zh/V2/C001.json", {"p1":""})
+        write(self.data / "译文/ja/JA/C001.json", {"p1":"こんにちは。"})
         write(self.data / "参考/版本继承/V2.json", {"base":"V1","pending":{}})
         write(self.data / "术语库.json", [{"source":"world","target":"世界"}])
         write(self.data / "_工作/private.json", {"password":"NOT_A_BOOK_FILE"})
@@ -96,15 +96,15 @@ class PackTest(unittest.TestCase):
         write(meta_path,dict(meta,year=float("nan")))
         self.cli(False)
         write(meta_path,meta)
-        write(self.data/"V2/C001.json",{"unknown":"bad"})
+        write(self.data/"译文/zh/V2/C001.json",{"unknown":"bad"})
         self.cli(False)
-        write(self.data/"V2/C001.json",{"p1":""})
+        write(self.data/"译文/zh/V2/C001.json",{"p1":""})
         (self.data/"资源/原文/图片/cover.png").unlink()
         self.cli(False)
         self.assertFalse(self.out.exists())
 
     def test_rejects_nonlowercase_json_extensions(self):
-        for rel in ("原文/C003.JSON","V2/C002.Json","参考/版本继承/V1.JSON"):
+        for rel in ("原文/C003.JSON","译文/zh/V2/C002.Json","参考/版本继承/V1.JSON"):
             path = self.data / rel
             write(path, {"unexpected":"should not enter portable package"})
             self.cli(False)
@@ -138,7 +138,7 @@ class PackTest(unittest.TestCase):
 
     def test_legacy_source_only(self):
         import shutil
-        for name in ("V1","V2","JA","参考/版本继承"):
+        for name in ("译文/zh/V1","译文/zh/V2","译文/ja/JA","参考/版本继承"):
             shutil.rmtree(self.data/name)
         self.cli()
         with zipfile.ZipFile(self.out) as z:

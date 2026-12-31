@@ -21,16 +21,16 @@ fn add_workspace(root: &Path) -> PathBuf {
     write(&data.join("项目.json"), project("old-title"));
     for (chapter, paragraph) in [("C001","oldbody"),("C002","otherbody")] {
         write(&data.join(format!("原文/{chapter}.json")),json!([{"id":"p","kind":"paragraph","text":paragraph}]));
-        write(&data.join(format!("V1/{chapter}.json")),json!({"p":"inheritedword"}));
-        write(&data.join(format!("V2/{chapter}.json")),json!({"p":""}));
+        write(&data.join(format!("译文/zh/V1/{chapter}.json")),json!({"p":"inheritedword"}));
+        write(&data.join(format!("译文/zh/V2/{chapter}.json")),json!({"p":""}));
     }
-    write(&data.join("UNKNOWN/C001.json"),json!({"p":"othertranslation"}));
+    write(&data.join("译文/und/UNKNOWN/C001.json"),json!({"p":"othertranslation"}));
     book
 }
 fn site_book(path: &Path, public: bool) {
     write(&path.join("book.json"),json!({"id":"public-fixture","title":"site-token","author":"site-author","edition":"V1","public":public,"start":"C001","color":0,"count":1,"toc":[{"id":"C001","title":"Chapter","order":null}],"source_language":"en","target_language":"zh"}));
     write(&path.join("数据/原文/C001.json"),json!([{"id":"p","kind":"paragraph","text":"publiccontent"}]));
-    write(&path.join("数据/V1/C001.json"),json!({"p":"site translation"}));
+    write(&path.join("数据/译文/zh/V1/C001.json"),json!({"p":"site translation"}));
 }
 async fn get(router: &axum::Router, uri: &str, peer: &str, forwarded: bool) -> Value {
     let mut request=Request::builder().uri(uri).header("host","127.0.0.1:8787");

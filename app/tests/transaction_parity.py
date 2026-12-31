@@ -46,7 +46,7 @@ def fixture(data):
     write_json(folder / "数据/原文/C002.json", [
         {"id": EMPTY, "kind": "paragraph", "text": "Original missing translation"},
     ])
-    write_json(folder / "数据/V1/C001.json", BEFORE)
+    write_json(folder / "数据/译文/zh/V1/C001.json", BEFORE)
     salt = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
     password_hash = hashlib.scrypt(PASSWORD.encode(), salt=salt, n=32768, r=8, p=3, maxmem=80*1024*1024)
     write_json(data / "account.json", {"salt": salt.hex(), "hash": password_hash.hex()})
@@ -155,8 +155,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="openbook-cross-txn-") as tmp:
         data = Path(tmp)
         folder = fixture(data)
-        first = folder / "数据/V1/C001.json"
-        missing = folder / "数据/V1/C002.json"
+        first = folder / "数据/译文/zh/V1/C001.json"
+        missing = folder / "数据/译文/zh/V1/C002.json"
         original = folder / "数据/原文/C001.json"
         original_bytes = original.read_bytes()
 

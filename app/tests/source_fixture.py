@@ -49,8 +49,8 @@ def build_sources(revision=1, fault="none"):
             block = "C001-B0001"
             data = {"数据/项目.json": encode(meta),
                     "数据/原文/C001.json": encode([{"id": block, "kind": "paragraph", "text": f"Original {marker}"}]),
-                    "数据/V1/C001.json": encode({block: f"中译 {marker}"}),
-                    "数据/JA/C001.json": encode({block: f"日本語 {marker}"})}
+                    "数据/译文/zh/V1/C001.json": encode({block: f"中译 {marker}"}),
+                    "数据/译文/ja/JA/C001.json": encode({block: f"日本語 {marker}"})}
             if selected and fault == "empty-original":
                 data["数据/原文/C001.json"] = encode([None])
             if selected and fault == "invalid-heading-level":

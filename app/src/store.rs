@@ -20,6 +20,7 @@ use std::time::UNIX_EPOCH;
 use tempfile::NamedTempFile;
 
 pub const RESERVED_DATA_DIRS: &[&str] = &[
+    "译文",
     "原文",
     "资源",
     "参考",
@@ -263,14 +264,62 @@ pub struct CachedTocItem {
 pub type TocCache = RwLock<HashMap<PathBuf, CachedTocItem>>;
 pub type ImageRegistry = RwLock<HashMap<(PathBuf, String), PathBuf>>;
 
-pub fn project_info(folder: &Path) -> Map<String, Value> {
-    let path = folder.join("数据").join("项目.json");
-    if path.is_file() && canonical_inside(&path, folder).is_some() {
-        if let Ok(Value::Object(map)) = load_json(&path) {
-            return map;
+// Book-local edition IDs remain stable across a directory migration.
+fn new_edition_dir(data: &Path, info: &Map<String, Value>, id: &str) -> PathBuf {
+    let language = edition_language(info, id).unwrap_or_else(|| "und".into());
+    data.join("译文").join(language).join(id)
+}
+
+fn language_dirs(data: &Path) -> impl Iterator<Item = PathBuf> {
+    let root = data.join("译文");
+    let entries = if !is_symlink(&root) { fs::read_dir(root).ok() } else { None };
+    entries.into_iter().flatten().flatten().map(|e|e.path()).filter(|path| {
+        let Some(code) = path.file_name().and_then(|v|v.to_str()) else { return false };
+        (code == "und" || normalize_language(Some(&json!(code))).is_some())
+            && !is_symlink(path) && path.is_dir()
+    })
+}
+
+pub fn edition_dirs(data: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for root in language_dirs(data) {
+        for e in fs::read_dir(root).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.file_name().and_then(|s|s.to_str()).is_some_and(|s| !RESERVED_DATA_DIRS.contains(&s)
+                && !s.starts_with(['.', '_'])) && p.is_dir() && !is_symlink(&p) {
+                paths.push(p);
+            }
         }
     }
-    Map::new()
+    paths
+}
+
+pub fn edition_dir(data: &Path, id: &str) -> PathBuf {
+    let mut candidates = language_dirs(data).map(|p| p.join(id))
+        .filter(|p| p.is_dir() && !is_symlink(p));
+    match candidates.next() {
+        None => new_edition_dir(data, &project_info(data.parent().unwrap_or(data)), id),
+        Some(p) if candidates.next().is_none() => p,
+        _ => data.join("项目.json").join("ambiguous-edition"),
+    }
+}
+
+pub fn project_info(folder: &Path) -> Map<String, Value> {
+    let data = folder.join("数据");
+    let path = data.join("项目.json");
+    let mut info = if path.is_file() && canonical_inside(&path,folder).is_some() {
+        load_json(&path).ok().and_then(|v|v.as_object().cloned()).unwrap_or_default()
+    } else { Map::new() };
+    if data.join("译文").is_dir() {
+        let mut langs = info.get("edition_languages").and_then(Value::as_object).cloned().unwrap_or_default();
+        for dir in edition_dirs(&data) {
+            if let (Some(id),Some(lang))=(dir.file_name().and_then(|v|v.to_str()),dir.parent().filter(|p|*p!=data).and_then(Path::file_name).and_then(|v|v.to_str())){
+                langs.insert(id.to_string(),json!(lang));
+            }
+        }
+        info.insert("edition_languages".into(),Value::Object(langs));
+    }
+    info
 }
 
 pub fn tags_from_project_info(info: &Map<String, Value>) -> Vec<String> {
@@ -465,13 +514,14 @@ fn book_languages(
     let mut unique = Vec::new();
     for edition in editions {
         let Some(language) = edition_language(info, edition) else { continue; };
-        if !dir.join(edition).is_dir() || canonical_inside(&dir.join(edition), folder).is_none() { continue; }
+        let base = edition_dir(&dir, edition);
+        if !base.is_dir() || canonical_inside(&base, folder).is_none() { continue; }
         languages.edition_languages.insert(edition.clone(), language.clone());
         if unique.contains(&language) { continue; }
         let chain = inherit.then(|| version_chain_with_info(&dir, edition, info));
         let readable = files.iter().any(|file| {
             let Some(name) = file.file_name().and_then(|v| v.to_str()) else { return false; };
-            let path = dir.join(edition).join(name);
+            let path = base.join(name);
             let translation = if let Some(chain) = &chain {
                 edition_text_from_chain(&dir, chain, name, &mut HashMap::new()).ok()
             } else if path.is_file() && canonical_inside(&path, folder).is_some() {
@@ -658,11 +708,9 @@ fn version_chain_with_info(data_dir: &Path, edition: &str, info: &Map<String, Va
                 .join("版本继承")
                 .join(format!("{}.json", edition));
             if num > 1 && !inherit_marker.is_file() {
-                if let Ok(entries) = fs::read_dir(data_dir) {
-                    let mut older: Vec<(u64, String)> = entries
-                        .filter_map(|e| e.ok())
-                        .filter_map(|e| {
-                            let path = e.path();
+                {
+                    let mut older: Vec<(u64, String)> = edition_dirs(data_dir).into_iter()
+                        .filter_map(|path| {
                             if !path.is_dir() || canonical_inside(&path,data_dir).is_none() {
                                 return None;
                             }
@@ -698,7 +746,7 @@ pub(crate) fn edition_text_from_chain(
 ) -> Result<BTreeMap<String, String>, String> {
     let mut merged: BTreeMap<String, String> = BTreeMap::new();
     for name in chain {
-        let path = data_dir.join(name).join(filename);
+        let path = edition_dir(data_dir,name).join(filename);
         if !cache.contains_key(&path) {
             let map = if path.is_file() && canonical_inside(&path,data_dir).is_some() {
                 let val = load_json(&path)
@@ -909,9 +957,9 @@ fn local_summary_with_projection(
     let mut translated_stems = HashSet::new();
     let mut listing_complete = true;
     let mut ranks: HashMap<String, (i64, usize, String)> = HashMap::new();
-    if let Ok(entries) = fs::read_dir(&data_dir) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let path = entry.path();
+    {
+        let mut ids = HashSet::new();
+        for path in edition_dirs(&data_dir) {
             let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
@@ -923,6 +971,7 @@ fn local_summary_with_projection(
             {
                 continue;
             }
+            if !ids.insert(name.to_lowercase()) { return Err(ApiError::bad_request("译本 ID 重复")); }
             let mut count = 0;
             match fs::read_dir(&path) {
                 Ok(entries) => for entry in entries {
@@ -1066,7 +1115,7 @@ pub fn local_meta(
     };
     let files = chapter_paths(folder);
     let data_dir = folder.join("数据");
-    let base = data_dir.join(&info.edition);
+    let base = edition_dir(&data_dir,&info.edition);
     let chain = version_chain(&data_dir, &info.edition);
 
     let mut toc = Vec::with_capacity(files.len());
@@ -1088,7 +1137,7 @@ pub fn local_meta(
             chain
                 .iter()
                 .map(|v| {
-                    let p = data_dir.join(v).join(fname);
+                    let p = edition_dir(&data_dir,v).join(fname);
                     (v.clone(), if p.is_file() { file_mtime_ns(&p) } else { None })
                 })
                 .collect::<Vec<_>>(),
@@ -1275,7 +1324,8 @@ pub fn load_chapter_blocks(
     }
     let fname = format!("{}.json", cid);
     let src = folder.join("数据").join("原文").join(&fname);
-    let dst = folder.join("数据").join(&meta.edition).join(&fname);
+    let data = folder.join("数据");
+    let dst = edition_dir(&data, &meta.edition).join(&fname);
     if !src.is_file() || canonical_inside(&src,folder).is_none() || dst.ancestors().any(is_symlink)
         || (dst.exists() && canonical_inside(&dst,folder).is_none())
         || (dst.parent().is_some_and(|p|p.exists() && canonical_inside(p,folder).is_none())) {
@@ -1408,6 +1458,7 @@ pub fn import_site_book(
     }
 
     let mut toc = Vec::new();
+    let translated_dir = new_edition_dir(&folder.join("数据"), &info, edition);
     let mut seen_ids = HashSet::new();
     let mut cache = HashMap::new();
 
@@ -1509,7 +1560,7 @@ pub fn import_site_book(
 
         atomic_write_json(&folder.join("数据").join("原文").join(fname), &cleaned)
             .map_err(|e| e.to_string())?;
-        atomic_write_json(&folder.join("数据").join(edition).join(fname), &tr)
+        atomic_write_json(&translated_dir.join(fname), &tr)
             .map_err(|e| e.to_string())?;
     }
 
@@ -1726,7 +1777,7 @@ mod compatibility_tests {
         let root=tempfile::tempdir().unwrap();
         let folder=root.path().join("public");
         fs::create_dir_all(folder.join("数据/原文")).unwrap();
-        fs::create_dir_all(folder.join("数据/V1")).unwrap();
+        fs::create_dir_all(folder.join("数据/译文/zh/V1")).unwrap();
         atomic_write_json(&folder.join("book.json"), &json!({
             "id":"public","title":"Book","author":"Author","edition":"V1","public":true,
             "start":"C001","color":0,"count":1,"toc":[{"id":"C001","title":"Chapter","order":null}],
@@ -1734,7 +1785,7 @@ mod compatibility_tests {
             "isbn":"privateisbn","tags":["历史"],"private":"secret"
         })).unwrap();
         atomic_write_json(&folder.join("数据/原文/C001.json"), &json!([{"id":"one","kind":"paragraph","text":"legitimate"}])).unwrap();
-        atomic_write_json(&folder.join("数据/V1/C001.json"), &json!({"one":"译文"})).unwrap();
+        atomic_write_json(&folder.join("数据/译文/zh/V1/C001.json"), &json!({"one":"译文"})).unwrap();
         atomic_write_json(&folder.join("数据/原文/PRIVATE.json"), &json!([{"id":"secret","kind":"paragraph","text":"privatecontent"}])).unwrap();
         (root,folder)
     }
@@ -1757,7 +1808,7 @@ mod compatibility_tests {
             let b=engine.search(&[(folder.clone(),lite.clone())],query,field,&[],None,None);
             assert_eq!(serde_json::to_value(a).unwrap(),serde_json::to_value(b).unwrap());
         }
-        fs::remove_dir_all(data.join("V1")).unwrap();
+        fs::remove_dir_all(data.join("译文/zh/V1")).unwrap();
         assert!(local_search_summary(&folder,None,true).unwrap().is_some());
         atomic_write_json(&data.join("原文/C001.json"),&json!([])).unwrap();
         atomic_write_json(&data.join("原文/PRIVATE.json"),&json!([])).unwrap();
@@ -1773,23 +1824,23 @@ mod compatibility_tests {
             "source_language":"English","target_language":"zh",
             "edition_languages":{"V2":"zh","V3":"jpn","EMPTY":"fr","BAD":"auto","MISSING":"ko"}
         })).unwrap();
-        atomic_write_json(&dir.join("V2/C001.json"), &json!({"one":"二版"})).unwrap();
-        atomic_write_json(&dir.join("V3/C001.json"), &json!({"one":"日本語"})).unwrap();
-        atomic_write_json(&dir.join("EMPTY/C001.json"), &json!({"one":"   ","orphan":"false"})).unwrap();
-        atomic_write_json(&dir.join("BAD/C001.json"), &json!({"one":"unknown"})).unwrap();
+        atomic_write_json(&dir.join("译文/zh/V2/C001.json"), &json!({"one":"二版"})).unwrap();
+        atomic_write_json(&dir.join("译文/ja/V3/C001.json"), &json!({"one":"日本語"})).unwrap();
+        atomic_write_json(&dir.join("译文/fr/EMPTY/C001.json"), &json!({"one":"   ","orphan":"false"})).unwrap();
+        atomic_write_json(&dir.join("译文/und/BAD/C001.json"), &json!({"one":"unknown"})).unwrap();
         let wire=public_summary_value(&local_summary(&folder,None,true).unwrap().unwrap());
         assert_eq!(wire["source_language"],"en");
         assert_eq!(wire["translation_languages"],json!(["ja","zh"]));
         assert_eq!(wire["edition_languages"],json!({"V1":"zh","V2":"zh","V3":"ja","EMPTY":"fr"}));
-        atomic_write_json(&dir.join("V2/C001.json"),&json!({})).unwrap();
-        atomic_write_json(&dir.join("V3/C001.json"),&json!({})).unwrap();
+        atomic_write_json(&dir.join("译文/zh/V2/C001.json"),&json!({})).unwrap();
+        atomic_write_json(&dir.join("译文/ja/V3/C001.json"),&json!({})).unwrap();
         assert_eq!(edition_text(&dir,"V2","C001.json",&mut HashMap::new()).unwrap()["one"],"译文");
         assert!(edition_text(&dir,"V3","C001.json",&mut HashMap::new()).unwrap().is_empty());
         let meta=local_meta(&folder,Some("V3"),false,&TocCache::default()).unwrap();
         assert_eq!(meta.languages.translation_languages,vec!["zh"]);
         let (rows,_)=build_chapter_response(&folder,&meta,"C001",false,&ImageRegistry::default()).unwrap();
         assert_eq!(rows[0].translated,"");
-        for ed in ["V1","V2","V3","EMPTY","BAD"] { fs::remove_dir_all(dir.join(ed)).unwrap(); }
+        for ed in ["V1","V2","V3","EMPTY","BAD"] { fs::remove_dir_all(edition_dir(&dir,ed)).unwrap(); }
         let meta=local_meta(&folder,None,true,&TocCache::default()).unwrap();
         assert_eq!(public_meta_value(&meta)["translation_languages"],json!([]));
         assert_eq!(public_meta_value(&meta)["edition_languages"],json!({}));
@@ -1808,22 +1859,22 @@ mod compatibility_tests {
             "target_language":"zh", "edition_languages":{"V2":"ja","V3":"zh","V4":"ja"}
         })).unwrap();
         atomic_write_json(&dir.join("原文/C002.json"), &json!([{"id":"two","text":"More"}])).unwrap();
-        atomic_write_json(&dir.join("V1/C001.json"), &json!({"one":17})).unwrap();
-        atomic_write_json(&dir.join("V2/C001.json"), &json!({"one":"   "})).unwrap();
-        atomic_write_json(&dir.join("V3/C001.json"), &json!({"one":"坏文件不可继承"})).unwrap();
-        atomic_write_json(&dir.join("V4/C002.json"), &json!({"absent":"orphan"})).unwrap();
+        atomic_write_json(&dir.join("译文/zh/V1/C001.json"), &json!({"one":17})).unwrap();
+        atomic_write_json(&dir.join("译文/ja/V2/C001.json"), &json!({"one":"   "})).unwrap();
+        atomic_write_json(&dir.join("译文/zh/V3/C001.json"), &json!({"one":"坏文件不可继承"})).unwrap();
+        atomic_write_json(&dir.join("译文/ja/V4/C002.json"), &json!({"absent":"orphan"})).unwrap();
         let summary = || local_summary(&folder, None, false).unwrap().unwrap();
         let first = summary();
         assert!(first.languages.translation_languages.is_empty());
         assert_eq!(first.languages.edition_languages.len(), 4);
-        atomic_write_json(&dir.join("V1/C002.json"), &json!({"two":"可读"})).unwrap();
+        atomic_write_json(&dir.join("译文/zh/V1/C002.json"), &json!({"two":"可读"})).unwrap();
         assert_eq!(summary().languages.translation_languages, ["zh"]);
-        atomic_write_json(&dir.join("V4/C002.json"), &json!({"two":"日本語"})).unwrap();
+        atomic_write_json(&dir.join("译文/ja/V4/C002.json"), &json!({"two":"日本語"})).unwrap();
         let last = summary();
         assert_eq!(last.languages.translation_languages, ["ja","zh"]);
         assert_eq!(last.languages.edition_languages, first.languages.edition_languages);
         assert_eq!(last.count, first.count);
-        fs::remove_file(dir.join("V1/C002.json")).unwrap();
+        fs::remove_file(dir.join("译文/zh/V1/C002.json")).unwrap();
         atomic_write_json(&dir.join("参考/版本继承/V3.json"), &json!({})).unwrap();
         // Independent V3 no longer inherits the broken V1 file.
         assert_eq!(summary().languages.translation_languages, ["ja","zh"]);
@@ -1835,14 +1886,15 @@ mod compatibility_tests {
         let mut stored=load_site_book_stored(&folder).unwrap();
         stored.extra.insert("source_language".into(),json!("en"));
         stored.extra.insert("edition_languages".into(),json!({"V1":"zh","V9":"ja"}));
-        atomic_write_json(&folder.join("数据/V1/C001.json"),&json!({"one":"  "})).unwrap();
-        atomic_write_json(&folder.join("数据/V1/PRIVATE.json"),&json!({"secret":"hidden"})).unwrap();
+        atomic_write_json(&folder.join("数据/译文/zh/V1/C001.json"),&json!({"one":"  "})).unwrap();
+        atomic_write_json(&folder.join("数据/译文/zh/V1/PRIVATE.json"),&json!({"secret":"hidden"})).unwrap();
         let wire=public_meta_value(&site_meta_from_stored(&folder,&stored));
         assert_eq!(wire["edition_languages"],json!({"V1":"zh"}));
         assert_eq!(wire["translation_languages"],json!([]));
         let dir=folder.join("数据");
         atomic_write_json(&dir.join("项目.json"),&json!({"source_language":"en","target_language":"zh","edition_languages":{"V1":"ja"}})).unwrap();
-        atomic_write_json(&dir.join("V1/C001.json"),&json!({"one":"日本語"})).unwrap();
+        fs::remove_dir_all(dir.join("译文/zh/V1")).unwrap();
+        atomic_write_json(&dir.join("译文/ja/V1/C001.json"),&json!({"one":"日本語"})).unwrap();
         import_site_book(&folder,&root.path().join("copies"),root.path(),"imported","Book","Author","V1","C001",0,false).unwrap();
         let imported=root.path().join("copies/imported");
         let meta=site_meta_from_stored(&imported,&load_site_book_stored(&imported).unwrap());
@@ -1913,10 +1965,10 @@ mod compatibility_tests {
     fn refuses_malformed_translation_instead_of_overwriting_it() {
         let (_root,folder)=fixture();
         let meta=site_meta_from_stored(&folder,&load_site_book_stored(&folder).unwrap());
-        fs::write(folder.join("数据/V1/C001.json"),"malformed").unwrap();
+        fs::write(folder.join("数据/译文/zh/V1/C001.json"),"malformed").unwrap();
         let result=load_chapter_blocks(&folder,&meta,"C001",false,&ImageRegistry::default());
         assert_eq!(result.unwrap_err().status,StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(fs::read_to_string(folder.join("数据/V1/C001.json")).unwrap(),"malformed");
+        assert_eq!(fs::read_to_string(folder.join("数据/译文/zh/V1/C001.json")).unwrap(),"malformed");
     }
 
     #[cfg(unix)]

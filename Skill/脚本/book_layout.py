@@ -1,4 +1,5 @@
-"""书、章节、版次约定。写新书只用 数据/原文 和 数据/版本。"""
+"""书、章节、版次约定。写新书只用 数据/原文 和 数据/译文/<语言>/<版本>。"""
+import json
 import re
 from pathlib import Path
 
@@ -18,7 +19,7 @@ def backup_root(root):
 
 CFG = "数据/项目.json"
 RECORD = "数据/参考/迁移记录.json"
-RESERVED = {"原文","资源","源文件","参考","工作","交付","清洗","对照","脚本","备份","术语库","索引"}
+RESERVED = {"译文","原文","资源","源文件","参考","工作","交付","清洗","对照","脚本","备份","术语库","索引"}
 
 
 def valid_version(name):
@@ -34,23 +35,62 @@ def source_dir(book):
     return old if not any(main.glob("*.json")) and any(old.glob("*.json")) else main
 
 
+def edition_folders(data):
+    root = data / "译文"
+    if root.is_symlink():
+        raise ValueError("译文目录不能是链接")
+    parents = []
+    for lang in sorted(root.glob("*")):
+        if lang.is_symlink():
+            raise ValueError("语言目录不能是链接")
+        if lang.is_dir() and not lang.name.startswith("."):
+            if lang.name != "und" and normalize_language(lang.name) != lang.name:
+                raise ValueError(f"无效语言目录 {lang.name}")
+            parents.append(lang)
+    seen = set()
+    for parent in parents:
+        for path in sorted(parent.glob("*")):
+            if not valid_version(path.name):
+                continue
+            if path.is_symlink():
+                raise ValueError("版本目录不能是链接")
+            if path.is_dir():
+                key = path.name.casefold()
+                if key in seen:
+                    raise ValueError(f"版次 ID 重复 {path.name}")
+                seen.add(key)
+                yield path.name, path
+
+
+def with_folder_languages(book, info):
+    """A nested path identifies its language even without a metadata hint."""
+    if not isinstance(info, dict) or not (book / "数据/译文").is_dir():
+        return info
+    current = info.get("edition_languages", {})
+    languages = dict(current) if isinstance(current, dict) else {}
+    for name, path in edition_folders(book / "数据"):
+        languages[name] = path.parent.name
+    return {**info, "edition_languages": languages}
+
+
 def version_dir(book, version):
     if not valid_version(version):
         raise ValueError(f"无效或保留的版本名 {version!r}")
-    folder = book/"数据"/version if (book/"数据/原文").is_dir() else book/"译文"/version/"章节"
+    data = book / "数据"
+    folder = dict(edition_folders(data)).get(version)
+    if folder is None:
+        cfg = book / CFG
+        info = json.loads(cfg.read_text("utf-8-sig")) if cfg.is_file() else {}
+        folder = data / "译文" / (edition_language(info, version) or "und") / version
     if not folder.resolve().is_relative_to(book.resolve()):
         raise ValueError("版本目录越界")
     return folder
 
 
 def versions(book):
-    modern = (book/"数据/原文").is_dir()
-    folder = book/("数据" if modern else "译文")
-    for v in sorted(folder.glob("*")):
-        if v.is_dir() and valid_version(v.name):
-            d = version_dir(book,v.name)
-            if any(d.glob("*.json")):
-                yield v.name,d
+    for name, folder in edition_folders(book / "数据"):
+        if any(folder.glob("*.json")):
+            yield name, folder
 
 
 def normalize_language(value):

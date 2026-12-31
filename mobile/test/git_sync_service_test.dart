@@ -103,7 +103,7 @@ void main() {
         {'id': 'C001-B0001', 'kind': 'heading', 'level': 1, 'text': 'Book I'},
         {'id': 'C001-B0002', 'kind': 'paragraph', 'text': 'I went down yesterday to the Piraeus.'},
       ]),
-      'openbook-library-main/理想国/数据/V1/C001.json': jsonEncode(<String, String>{
+      'openbook-library-main/理想国/数据/译文/zh/V1/C001.json': jsonEncode(<String, String>{
         'C001-B0001': '第一卷',
         'C001-B0002': '昨天我下到比雷埃夫斯港去。',
       }),
@@ -185,7 +185,7 @@ void main() {
       'openbook-public-library-main/星之彩/数据/原文/C001.json': jsonEncode([
         {'id': 'C001-B0001', 'kind': 'paragraph', 'text': 'demo'},
       ]),
-      'openbook-public-library-main/星之彩/数据/V1/C001.json': jsonEncode({
+      'openbook-public-library-main/星之彩/数据/译文/zh/V1/C001.json': jsonEncode({
         'C001-B0001': '示例',
       }),
     });

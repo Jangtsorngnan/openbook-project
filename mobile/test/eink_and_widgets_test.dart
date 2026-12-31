@@ -306,7 +306,7 @@ void main() {
       // Create a multi-paragraph book guaranteed to span multiple pages at 390x700.
       final dataDir = Directory(p.join(storage.booksDir.path, '长章分页测试', '数据'));
       Directory(p.join(dataDir.path, '原文')).createSync(recursive: true);
-      Directory(p.join(dataDir.path, 'V1')).createSync(recursive: true);
+      Directory(p.join(dataDir.path, '译文/zh/V1')).createSync(recursive: true);
       File(p.join(dataDir.path, '项目.json')).writeAsStringSync(
         jsonEncode(<String, dynamic>{
           'title': '长章分页测试',
@@ -343,7 +343,7 @@ void main() {
       };
       File(p.join(dataDir.path, '原文', 'C001.json'))
           .writeAsStringSync(jsonEncode(blocks));
-      File(p.join(dataDir.path, 'V1', 'C001.json'))
+      File(p.join(dataDir.path, '译文/zh/V1', 'C001.json'))
           .writeAsStringSync(jsonEncode(v1));
       File(p.join(dataDir.path, '原文', 'C002.json')).writeAsStringSync(
         jsonEncode([
@@ -356,7 +356,7 @@ void main() {
           {'id': 'C002-B0002', 'kind': 'paragraph', 'text': 'Last chapter.'},
         ]),
       );
-      File(p.join(dataDir.path, 'V1', 'C002.json')).writeAsStringSync(
+      File(p.join(dataDir.path, '译文/zh/V1', 'C002.json')).writeAsStringSync(
         jsonEncode({'C002-B0001': '第二章', 'C002-B0002': '最后一章。'}),
       );
 

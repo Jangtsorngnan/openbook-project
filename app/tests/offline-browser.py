@@ -155,7 +155,7 @@ class OfflineBrowser(unittest.TestCase):
                 self.assertEqual(result[0],1)
                 self.assertEqual(result[1]['chapters'],['C001','C002','C003'])
                 paths={item['path'] for item in result[1]['files']}
-                self.assertTrue({'数据/资源/封面.png','数据/资源/'+IMAGE,'数据/原文/C001.json','数据/V1/C002.json'}<=paths)
+                self.assertTrue({'数据/资源/封面.png','数据/资源/'+IMAGE,'数据/原文/C001.json','数据/译文/zh/V1/C002.json'}<=paths)
                 page.context.set_offline(True)
                 page.get_by_role("button",name="离线测试书 · 阅读",exact=True).click()
                 expect(page.locator("#content")).to_contain_text("原始译文")
@@ -373,7 +373,7 @@ class OfflineBrowser(unittest.TestCase):
         context.set_offline(False)
 
         for chapter in ("C001", "C002"):
-            file = data / "books/test/数据/V1" / (chapter + ".json")
+            file = data / "books/test/数据/译文/zh/V1" / (chapter + ".json")
             values = json.loads(file.read_text())
             values[chapter + "-P001"] = "更新版本"
             file.write_text(json.dumps(values, ensure_ascii=False))

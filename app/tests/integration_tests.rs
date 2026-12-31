@@ -167,7 +167,7 @@ impl TestEnv {
             .unwrap();
         }
         for (ed, cid, tr) in editions {
-            let ed_dir = dir.join("数据").join(ed);
+            let ed_dir = dir.join("数据/译文/zh").join(ed);
             fs::create_dir_all(&ed_dir).unwrap();
             atomic_write_json(&ed_dir.join(format!("{}.json", cid)), tr).unwrap();
         }
@@ -1007,7 +1007,7 @@ async fn test_vector_shard_persistence_invalidation_and_model_isolation() {
 
     // Mutate chapter file size/content -> signature changes -> triggers incremental re-embed!
     atomic_write_json(
-        &book_dir.join("数据").join("V1").join("C001.json"),
+        &book_dir.join("数据/译文/zh/V1").join("C001.json"),
         &json!({
             "C001-B0001": "黑格尔修订版",
             "C001-B0002": "辩证运动与精神展开，以及新增的一段更长的补充说明文本。"
@@ -1178,7 +1178,7 @@ async fn test_query_only_vector_mode_and_status_readonly_flag() {
     let env = TestEnv::new();
     let src_dir = env._tmp.path().join("ro-pub-src");
     fs::create_dir_all(src_dir.join("数据").join("原文")).unwrap();
-    fs::create_dir_all(src_dir.join("数据").join("V1")).unwrap();
+    fs::create_dir_all(src_dir.join("数据/译文/zh/V1")).unwrap();
     atomic_write_json(
         &src_dir.join("数据").join("原文").join("C001.json"),
         &json!([
@@ -1188,7 +1188,7 @@ async fn test_query_only_vector_mode_and_status_readonly_flag() {
     )
     .unwrap();
     atomic_write_json(
-        &src_dir.join("数据").join("V1").join("C001.json"),
+        &src_dir.join("数据/译文/zh/V1").join("C001.json"),
         &json!({
             "C001-B0001": "哲学导论",
             "C001-B0002": "辩证运动与精神现象学的展开。"
@@ -1226,7 +1226,7 @@ async fn test_query_only_vector_mode_and_status_readonly_flag() {
 
     // Step 2: Simulate transfer mtime drift on the imported chapter file
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let ch_file = env.books_dir.join("ro-site-book").join("数据").join("V1").join("C001.json");
+    let ch_file = openbook_server::store::edition_dir(&env.books_dir.join("ro-site-book/数据"), "V1").join("C001.json");
     let mut raw = fs::read(&ch_file).unwrap();
     raw.push(b'\n');
     fs::write(&ch_file, &raw).unwrap();
@@ -1301,7 +1301,7 @@ async fn test_compat_empty_note_and_large_image_import_streaming() {
     let env = TestEnv::new();
     let src_dir = env._tmp.path().join("compat-book-src");
     fs::create_dir_all(src_dir.join("数据/原文")).unwrap();
-    fs::create_dir_all(src_dir.join("数据/V1")).unwrap();
+    fs::create_dir_all(src_dir.join("数据/译文/zh/V1")).unwrap();
     fs::create_dir_all(src_dir.join("数据/资源")).unwrap();
 
     let big_img_size = OFFLINE_MAX_FILE + 4096;
@@ -1323,7 +1323,7 @@ async fn test_compat_empty_note_and_large_image_import_streaming() {
     )
     .unwrap();
     atomic_write_json(
-        &src_dir.join("数据/V1/C000P.json"),
+        &src_dir.join("数据/译文/zh/V1/C000P.json"),
         &json!({
             "C000P-B0001": "序言",
             "C000P-B0002": "参见插图[^C000P-B0055]。",
@@ -1357,6 +1357,7 @@ async fn test_compat_empty_note_and_large_image_import_streaming() {
     )
     .await;
     assert_eq!(code, StatusCode::OK);
+    assert_eq!(ch[0]["translated"], "序言");
     let fig = ch
         .as_array()
         .unwrap()

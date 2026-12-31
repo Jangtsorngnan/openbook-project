@@ -30,7 +30,7 @@ Map<String, String> fixture(
     '${prefix}数据/原文/C001.json': jsonEncode([
       {'id': 'C001-B0001', 'kind': 'paragraph', 'text': 'Readable source.'},
     ]),
-    '${prefix}数据/V1/C001.json': jsonEncode({'C001-B0001': translation}),
+    '${prefix}数据/译文/zh/V1/C001.json': jsonEncode({'C001-B0001': translation}),
   };
 }
 
@@ -227,7 +227,7 @@ void main() {
     const folder = '便携书';
     final book = portable(folder);
     final manifestPath = '$folder/manifest.json';
-    final path = '$folder/数据/V1/C001.json';
+    final path = '$folder/数据/译文/zh/V1/C001.json';
     await service.importArchive(zip(fixture('旧书')), booksDir: storage.booksDir);
     Map<String, String> changeManifest(void Function(Map) update) {
       final changed = Map<String, String>.from(book);

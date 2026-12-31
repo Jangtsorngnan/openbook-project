@@ -5,9 +5,11 @@
 ~~~text
 我的书/
   数据/
+    项目.json
     原文/C001.json
-    V1/C001.json
-    V2/C001.json
+    译文/zh/V1/C001.json
+    译文/zh/V2/C001.json
+    译文/ja/JA1/C001.json
     资源/plate.png
 ~~~
 
@@ -29,12 +31,20 @@
 
 本机项目可在 数据/项目.json 写 title、author、start 和默认 edition。书架优先使用 数据/资源/封面.jpg，也接受同名 png、webp、jpeg 和静态 svg。建议竖版 8∶11。同名多图按 svg、jpg、png、webp、jpeg 依次选取。无标准封面时，兼容 `数据/资源/原文/{图片,images}/cover.{jpg,jpeg,png,webp}`，发布副本使用标准名称。缺图时根据正标题生成固定配色和图案，不随排序变化。
 
+新译本用 `数据/译文/<语言>/<版次ID>/`。语言目录使用小写 BCP 47 标签（如 `zh-hant`），未知用 `und`。版次 ID 在整本书内唯一。不同语言的译本可以同名，必须分配不同 ID。默认 `edition`、API、进度、改稿和继承记录都用版次 ID，如 `V2`。
+
+平铺目录须先迁移。按[迁移说明](../Skill/操作建议.md#旧书与盘点)整理时保留书号、版次 ID、章名与段号，同一版只保留一个路径。
+
 数字版有两种：存在 `数据/参考/版本继承/<版次>.json` 时，该版是独立快照，只读本版，空译不从旧版补回；无此标记的数字版才按段向更早的同语言数字版回退。命名版独立读取。本机个人改图保存在浏览器中，不写回原图。
 
 
 ### 书目语言
 
-`数据/项目.json` 中的 `source_language` 表示原文；`target_language` 是旧书的默认译文语言，`edition_languages` 可按既有译本目录名覆盖。语言码使用 ISO 639/BCP47；不识别/未知值不展示。只继承同语言的数字版本。站内单版导入仅保留该版语言。
+`数据/项目.json` 中的 `source_language` 表示原文；`target_language` 是默认译文语言，`edition_languages` 按版次 ID 指定语言，与语言目录一致。未知语言不展示。只继承同语言的数字版本。站内单版导入仅保留该版语言。
+
+~~~json
+{"source_language":"en","target_language":"zh","edition":"V2","edition_languages":{"V1":"zh","V2":"zh","JA1":"ja"}}
+~~~
 
 `/api/books` 每项及 `/api/book/{key}` 都提供 `source_language`（字符串或 null）、`translation_languages`（实际可读译文语言去重数组）、`edition_languages`（现存译本的已知语言映射）。空稿可保留版次和语言映射，但不计入可读语言数组；只有原文时合成的兼容版次 V1 不算译本。旧版客户端可忽略新字段。
 
@@ -45,7 +55,7 @@
 
 - `description`（字符串）：作品简介。
 - `source_edition`（对象）：实际原文底本，允许 `title`、`editor`、`publisher`、`year`、`pages`、`source_url`、`isbn`、`description`。
-- `edition_metadata`（对象）：以实际译本目录名为键，各版允许 `title`、`translator`、`description`、`coverage`、`year`、`isbn`。不继承其他版的元数据，单版导入和发布只保留所选版的信息。
+- `edition_metadata`（对象）：以版次 ID 为键，各版允许 `title`、`translator`、`description`、`coverage`、`year`、`isbn`。不继承其他版的元数据，单版导入和发布只保留所选版的信息。
 - `reference_editions`（数组）：参考出版版本，独立于实际底本和译本，允许 `title`、`author`、`editor`、`translator`、`publisher`、`year`、`pages`、`isbn`、`source_url`、`description`、`language`（语言码）。最多 20 条。
 
 `year` 为 1—9999 整数，其他字段为字符串。简介、收录范围最多 2000 字，其他文本最多 300 字（`source_url` 最多 2048 字，仅无查询参数、鉴权信息及私有主机的 HTTP(S) 书源链接）。ISBN-10/13 需通过校验，发布时去除空格和连字符，未知或未正式分配则省略；不能将底本或参考本 ISBN 当作作品或新译本的号码。所有字段均可选，无效类型、空值和未定义字段不参与公开导出。书目说明应为可公开的文字。书架仍使用已有 ID 定位，不使用 ISBN 作为 ID。

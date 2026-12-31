@@ -33,8 +33,8 @@ void seed(Directory dir) {
   writeJson(dir, '数据/原文/C001.json', [
     {'id': blockId, 'kind': 'paragraph', 'text': original},
   ]);
-  writeJson(dir, '数据/V1/C001.json', {blockId: translation});
-  writeJson(dir, '数据/V2/C001.json', {'unused': '其他译文'});
+  writeJson(dir, '数据/译文/zh/V1/C001.json', {blockId: translation});
+  writeJson(dir, '数据/译文/zh/V2/C001.json', {'unused': '其他译文'});
 }
 
 void main() {
@@ -116,7 +116,7 @@ void main() {
       () => store.restore(chapterId, blockId, expected: stale),
       throwsStateError,
     );
-    writeJson(a, '数据/V1/C001.json', {blockId: '底本更新'});
+    writeJson(a, '数据/译文/zh/V1/C001.json', {blockId: '底本更新'});
     final newBase = parser.loadChapter(book, chapterId, edition: 'V1');
     final pending = store.list().single;
     expect(store.conflict(pending, newBase.blocks.single), isTrue);
@@ -151,7 +151,7 @@ void main() {
       ];
       final translated = {for (var i = 0; i < 24; i++) 'p$i': '译$i'};
       writeJson(dir, '数据/原文/C001.json', source);
-      writeJson(dir, '数据/V1/C001.json', translated);
+      writeJson(dir, '数据/译文/zh/V1/C001.json', translated);
       const parser = OpenBookParser();
       final book = parser.parseBookSummary(dir)!;
       final store = TextDraftStore(
@@ -178,7 +178,7 @@ void main() {
         24,
       );
       translated['p2'] = '底本更新';
-      writeJson(dir, '数据/V1/C001.json', translated);
+      writeJson(dir, '数据/译文/zh/V1/C001.json', translated);
       final changed = parser.loadChapter(book, chapterId, edition: 'V1');
       final conflicted = store.inspectChapter(changed, drafts);
       expect(conflicted.conflicts, 1);
@@ -201,7 +201,7 @@ void main() {
       writeJson(dir, '数据/原文/$chapter.json', [
         {'id': blockId, 'kind': 'paragraph', 'text': original},
       ]);
-      writeJson(dir, '数据/V1/$chapter.json', {blockId: translation});
+      writeJson(dir, '数据/译文/zh/V1/$chapter.json', {blockId: translation});
     }
     const parser = OpenBookParser();
     final book = parser.parseBookSummary(dir)!;
@@ -248,7 +248,7 @@ void main() {
       });
       await tester.runAsync(controller.initialize);
       final book = controller.books.first;
-      final file = File(p.join(book.dirPath, '数据/V1/C001.json'));
+      final file = File(p.join(book.dirPath, '数据/译文/zh/V1/C001.json'));
       final hash = sha256.convert(file.readAsBytesSync()).toString();
       final old = const OpenBookParser()
           .loadChapter(book, 'C001', edition: 'V1')

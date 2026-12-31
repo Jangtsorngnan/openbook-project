@@ -108,7 +108,7 @@ class _PickerService extends CatalogService {
     write('数据/原文/C001.json', [
       {'id': 'p', 'kind': 'paragraph', 'text': 'Original'},
     ]);
-    write('数据/V1/C001.json', {'p': '已下载的译文'});
+    write('数据/译文/zh/V1/C001.json', {'p': '已下载的译文'});
     write('.openbook-receipt.json', {
       'catalog': book.catalog.toString(),
       'id': book.id,

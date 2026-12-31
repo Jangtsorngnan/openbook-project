@@ -1,3 +1,4 @@
+import '../data/edition_layout.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -255,14 +256,18 @@ class LocalImportService {
           parts.length == 4 && parts[2] == '版本继承' &&
               parts[3].endsWith('.json') && _portableEdition(p.basenameWithoutExtension(parts[3]));
     }
+    if (nestedEditionPath(parts)) {
+      return _portableEdition(parts[3]) && parts.last.endsWith('.json') &&
+          _validChapterId(p.basenameWithoutExtension(parts.last));
+    }
     return parts.length == 3 && parts[2].endsWith('.json') &&
         _validChapterId(p.basenameWithoutExtension(parts[2])) &&
-        (parts[1] == '原文' || _portableEdition(parts[1]));
+        parts[1] == '原文';
   }
 
   bool _portableEdition(String name) =>
       _safeManifestPart(name) && !name.startsWith('_') &&
-      !{'原文', '资源', '源文件', '参考', '工作', '交付', '清洗', '对照',
+      !{'译文', '原文', '资源', '源文件', '参考', '工作', '交付', '清洗', '对照',
         '脚本', '备份', '术语库', '索引'}.contains(name);
 
   bool _safeManifestPart(String part) =>

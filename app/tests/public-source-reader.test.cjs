@@ -10,7 +10,7 @@ function fixture(books,{blocks,catalogFields={},canonical=false}={}){
   const routes=new Map(),calls=[],timers=[],sources=[],cache=new Map();
   for(const [i,title] of books.entries()){
     const raw='https://source'+i+'.example/目录/catalog.json',url=canonical?new URL(raw).href:raw,id=hash(url);sources.push({id,url,name:title,kind:'community'});
-    const content={'数据/原文/C001.json':blocks??[{id:'B1',kind:'paragraph',text:'hello'}],'数据/V1/C001.json':{B1:title},'数据/V2/C001.json':{B1:''},'数据/JA/C001.json':{B1:'こんにちは'},'数据/参考/版本继承/V2.json':{},'数据/项目.json':{edition_languages:{V1:'zh',V2:'zh',JA:'ja'}}};
+    const content={'数据/原文/C001.json':blocks??[{id:'B1',kind:'paragraph',text:'hello'}],'数据/译文/zh/V1/C001.json':{B1:title},'数据/译文/zh/V2/C001.json':{B1:''},'数据/译文/ja/JA/C001.json':{B1:'こんにちは'},'数据/参考/版本继承/V2.json':{},'数据/项目.json':{edition_languages:{V1:'zh',V2:'zh',JA:'ja'}}};
     const endpoint=p=>new URL(p,url).href,files=Object.entries(content).map(([p,d])=>{
       const t=encode(d);routes.set(endpoint('书/'+p),t);return {path:p,sha256:hash(t),bytes:Buffer.byteLength(t)};
     }),bytes=files.reduce((n,f)=>n+f.bytes,0),manifest=encode({schema:1,id:'same',edition:'V1',chapters:['C001'],files,bytes});
@@ -423,5 +423,14 @@ test('a missing heading uses the chapter title, null text is allowed only for no
     if(kind==='paragraph'){await assert.rejects(chapter);continue}
     assert.deepEqual(Array.from(await chapter,b=>b.text),['Hello','','Uno','']);
     assert.equal((await shelf.request(path)).toc[0].title,'Opening');
+  }
+});
+
+test('nested edition paths keep two Chinese editions and Japanese distinct',async()=>{
+  const api=await fixture(['中文']).open();
+  const id=(await api.request('books')).books[0].id;
+  for(const [edition,text] of [['V1','中文'],['V2',''],['JA','こんにちは']]){
+    const rows=await api.request('book/'+id+'/chapter/C001?edition='+edition);
+    assert.equal(rows[0].translated,text);
   }
 });

@@ -141,10 +141,13 @@ async function folderBook(id) {
   const meta = readJSON((await verifiedFile(prefix,snapshot.files[prefix])).body);
   const {edition,toc} = meta;
   if (meta.id!==id || !meta.public || !/^[\p{L}\p{N}_-]+$/u.test(edition) ||
-      ['原文','资源','参考','术语','__proto__','constructor','prototype'].includes(edition)) throw Error('书籍版次无效');
+      ['译文','原文','资源','参考','术语','__proto__','constructor','prototype'].includes(edition)) throw Error('书籍版次无效');
   const chapters = toc.map(c=>c.id);
   const project = {...meta,source_revision:snapshot.revision,editions:[edition]};
   if(meta.edition_languages)project.edition_languages={[edition]:meta.edition_languages[edition]};
+  const language=String(project.edition_languages?.[edition]||project.target_language||'').toLowerCase().replaceAll('_','-');
+  const lang=language.length<=35&&/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(language)?language:'und';
+  project.edition_languages={[edition]:lang};
   delete project.public;
   put('项目.json',project);
   for (const [path,info] of Object.entries(snapshot.files)) {
@@ -171,7 +174,7 @@ async function folderBook(id) {
         return block;
       });
       put('原文/'+code+'.json',blocks);
-      if(Object.keys(translations).length)put(edition+'/'+code+'.json',translations);
+      if(Object.keys(translations).length)put('译文/'+lang+'/'+edition+'/'+code+'.json',translations);
     }
   }
   if ((await manifest(id))?.revision!==snapshot.revision) throw Error('书籍正在更新，请稍后重试');

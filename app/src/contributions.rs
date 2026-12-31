@@ -137,7 +137,7 @@ pub fn run(data:&Path,bundle:&Path)->Result<(Value,u8),String>{
             if !chapters.contains(cid)||!word.is_match(cid){status(&mut entry,"invalid","章节不存在");result.push(entry);continue;}
             if !cache.contains_key(cid){
                 let src=folder.join("数据/原文").join(format!("{cid}.json"));
-                let tr=folder.join("数据").join(edition).join(format!("{cid}.json"));
+                let tr=crate::store::edition_dir(&folder.join("数据"),edition).join(format!("{cid}.json"));
                 if !safe(&src,&root)||!safe(&tr,&root){return Err("站内副本章节路径异常".into());}
                 let source=read(&src,None)?;
                 let blocks=source.as_array().or_else(||source["blocks"].as_array()).ok_or("章节原文格式无效")?;
@@ -183,7 +183,7 @@ mod tests{
     #[test]
     fn readonly_text_images_and_duplicates(){
         let dir=tempfile::tempdir().unwrap();let data=dir.path();
-        let book=data.join("books/test");let src=book.join("数据/原文");let tr=book.join("数据/V1");
+        let book=data.join("books/test");let src=book.join("数据/原文");let tr=book.join("数据/译文/zh/V1");
         fs::create_dir_all(&src).unwrap();fs::create_dir_all(&tr).unwrap();
         fs::write(book.join("book.json"),r#"{"id":"test","title":"测试","edition":"V1","toc":[{"id":"C001"}]}"#).unwrap();
         fs::write(src.join("C001.json"),r#"[{"id":"p","kind":"paragraph","text":"原文[^1]"},{"id":"f","kind":"figure","image":"x.png"}]"#).unwrap();

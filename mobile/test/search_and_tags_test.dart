@@ -22,7 +22,7 @@ Future<void> _createBook(
 }) async {
   final dataDir = Directory(p.join(booksDir.path, folder, '数据'));
   await Directory(p.join(dataDir.path, '原文')).create(recursive: true);
-  await Directory(p.join(dataDir.path, 'V1')).create(recursive: true);
+  await Directory(p.join(dataDir.path, '译文/zh/V1')).create(recursive: true);
 
   await File(p.join(dataDir.path, '项目.json')).writeAsString(
     jsonEncode(<String, dynamic>{
@@ -36,7 +36,7 @@ Future<void> _createBook(
   );
   await File(p.join(dataDir.path, '原文', 'C001.json'))
       .writeAsString(jsonEncode(sourceBlocks));
-  await File(p.join(dataDir.path, 'V1', 'C001.json'))
+  await File(p.join(dataDir.path, '译文/zh/V1', 'C001.json'))
       .writeAsString(jsonEncode(v1Map));
 }
 

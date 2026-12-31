@@ -7,8 +7,9 @@ const unavailableDirectory=handle=>new Error('找不到已选书库「'+handle.n
 const plain=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const part=p=>typeof p==='string'&&p.length>0&&enc.encode(p).length<=180&&!p.startsWith('.')&&!/[. ]$/.test(p)&&!/[\u0000-\u001f\u007f<>:"\\|?*%#/]/.test(p);
 const pathOK=p=>typeof p==='string'&&enc.encode(p).length<=600&&p.split('/').length<=12&&p.split('/').every(part);
+const languageFolder=s=>s.length<=35&&/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(s);
 const chapter=/^[\p{L}\p{N}_-]+$/u;
-const reserved=new Set(['原文','资源','参考','术语','__proto__','constructor','prototype']);
+const reserved=new Set(['译文','原文','资源','参考','术语','__proto__','constructor','prototype']);
 import {sha256 as sha} from './sha256.js?v=1';
 const json=b=>JSON.parse(utf8.decode(b));
 const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
@@ -43,10 +44,12 @@ const coverLocations=[
 ];
 async function prepare(id,summary,input,declaredChapters){
   fail(safeId(id));const {files,total}=normalizedFiles(input);
-  let chapters=[];const explicitOrders=new Map(),editionPaths=new Map();let project={};
+  let chapters=[];const explicitOrders=new Map(),editionPaths=new Map(),folders=new Map();let project={};
   if(files.has('数据/项目.json')){project=json(files.get('数据/项目.json'));fail(plain(project));}
   for(const [path,data] of files){
-    const m=/^数据\/([^/]+)\/([^/]+)\.json$/.exec(path);
+    const nested=/^数据\/译文\/([^/]+)\/([^/]+)\/([^/]+)\.json$/.exec(path);
+    if(nested)fail(languageFolder(nested[1])&&!reserved.has(nested[2]));
+    const m=nested?nested.slice(1):/^数据\/(原文)\/([^/]+)\.json$/.exec(path);
     if(!m||!chapter.test(m[2]))continue;
     if(m[1]==='原文'){
       const raw=json(data),blocks=Array.isArray(raw)?raw:raw?.blocks,ids=new Set();
@@ -56,6 +59,9 @@ async function prepare(id,summary,input,declaredChapters){
       if(plain(raw)&&Number.isSafeInteger(raw.order))explicitOrders.set(m[2],raw.order);
     }else if(!reserved.has(m[1])){
       const raw=json(data);fail(plain(raw)&&Object.values(raw).every(x=>typeof x==='string'));
+      const lang=nested[1];
+      fail(!folders.has(m[1])||folders.get(m[1])===lang,'译本 ID 重复');
+      folders.set(m[1],lang);
       editionPaths.set(m[1],(editionPaths.get(m[1])||0)+Number(Object.values(raw).some(x=>x.trim())));
     }
   }
@@ -71,6 +77,7 @@ async function prepare(id,summary,input,declaredChapters){
   if(!editions.length)editions.push(edition);
   const coverPath=coverLocations.flatMap(([dir,names])=>names.map(name=>dir+'/'+name)).find(path=>files.has(path));
   const languageMap=plain(project.edition_languages)?Object.fromEntries(Object.entries(project.edition_languages).filter(([k,v])=>editions.includes(k)&&typeof v==='string'&&v.length<=64)):{};
+  for(const [id,lang] of folders)if(lang)languageMap[id]=lang;
   const translation_languages=[...new Set([...editionPaths].filter(([,n])=>n).map(([e])=>languageMap[e]||project.target_language).filter(v=>typeof v==='string'&&v.length<=64))];
   const manifest={schema:1,id,edition,chapters,bytes:total,files:await Promise.all([...files].map(async([path,data])=>({path,bytes:data.byteLength,sha256:await sha(data)})))};
   const title=String(project.title||summary?.title||'未命名书籍').slice(0,480),author=String(project.author||summary?.author||'').slice(0,480);
@@ -274,10 +281,20 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     if(declared)chapters=declared;
     const id=safeId(stored?.id)?stored.id:'folder-'+await sha(enc.encode(JSON.stringify([key,relativeName])));
     const editions=[],knownChapters=new Set(chapters);
-    for await(const [name,handle] of data.entries()){
+    const folders=new Map();
+    async function scanEditions(dir,lang){
+      for await(const [name,handle] of dir.entries()){
       if(handle.kind==='directory'&&part(name)&&!reserved.has(name)&&
          !['源文件','进度','术语库','交付','清洗','_工作','备份'].includes(name)&&
-         (await chapterNames(handle)).some(c=>knownChapters.has(c)))editions.push(name);
+         (await chapterNames(handle)).some(c=>knownChapters.has(c))){
+          fail(!folders.has(name),'译本 ID 重复');
+          folders.set(name,lang);editions.push(name);
+        }
+      }
+    }
+    const translations=await getChild(data,'译文');
+    if(translations)for await(const [lang,dir] of translations.entries()){
+      if(dir.kind==='directory'&&languageFolder(lang))await scanEditions(dir,lang);
     }
     editions.sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}));
     const edition=[project.edition,stored?.edition,...editions].find(e=>editions.includes(e))||'V1';
@@ -298,6 +315,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
     }
     const languages=plain(project.edition_languages)?project.edition_languages:{};
     const edition_languages=Object.fromEntries(editions.filter(e=>typeof languages[e]==='string').map(e=>[e,languages[e]]));
+    for(const [id,lang] of folders)if(lang)edition_languages[id]=lang;
     const translation_languages=[...new Set(translated.map(e=>edition_languages[e]||project.target_language).filter(v=>typeof v==='string'&&v.length<=64))];
     const summary={id,title:String(project.title||root.name).slice(0,480),author:String(project.author||'').slice(0,480),
       start:chapters.includes(project.start)?project.start:chapters[0],edition,editions,source_language:project.source_language||null,
@@ -306,7 +324,7 @@ export async function openBrowserLibrary({database='openbook-private-library',in
       local:true,storage:'folder',cover:!!coverPath,coverPath};
     if(typeof stored?.library_source==='string')summary.library_source=stored.library_source;
     if(typeof stored?.source_revision==='string')summary.source_revision=stored.source_revision;
-    return {id,summary,manifest:{schema:1,id,edition,chapters},root,signature:signature(stored?.files),order:Number(stored?.saved_at)||0};
+    return {id,summary,manifest:{schema:1,id,edition,chapters,editionFolders:Object.fromEntries(folders)},root,signature:signature(stored?.files),order:Number(stored?.saved_at)||0};
   }
   async function scanDirectory(selected,key){
     const records=new Map(),skipped=[];let visited=0;

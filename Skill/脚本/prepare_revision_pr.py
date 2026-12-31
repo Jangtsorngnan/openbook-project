@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from book_records import NOTE_REF, TRANSLATABLE, read_chapters, read_json, unique_object
-from book_layout import versions
+from book_layout import versions, version_dir
 from editions import reader_chain, reader_translation, record
 from prepare_book_pr import MIB, digest, encode, git, restore_public_book, safe_path
 
@@ -98,14 +98,15 @@ def prepare(bundle, repo, key, edition, chapter, base_head, base_manifest, patch
     if (not safe_path(book_path) or any(b is not selected and b["path"].casefold() == book_path.casefold() for b in books)
             or selected["locator"]["sha256"] != base_manifest):
         raise ValueError("目标书路径或底本 manifest 已变化")
-    relative = f"数据/{edition}/{chapter}.json"
-    paths = ["catalog.json", f"{book_path}/manifest.json", f"{book_path}/{relative}"]
+
     with TemporaryDirectory() as tmp:
         stage = Path(tmp)
         git(stage,"init","-q")
         (stage/"catalog.json").write_bytes(raw)
         folder = stage/book_path
         manifest, tree = restore_public_book(repo, head, folder, selected)
+        relative = (version_dir(folder, edition) / (chapter + ".json")).relative_to(folder).as_posix()
+        paths = ["catalog.json", f"{book_path}/manifest.json", f"{book_path}/{relative}"]
         if chapter not in manifest["chapters"] or relative not in tree:
             raise ValueError("仅可校订已发布的本章译文，不新建章节")
         target = folder/relative

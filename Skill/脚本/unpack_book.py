@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unicodedata
 import zipfile
 
-from book_layout import valid_version, versions
+from book_layout import valid_version, versions, normalize_language
 from book_records import read_json, unique_object
 from prepare_book_pr import safe_path
 
@@ -43,9 +43,12 @@ def permitted(path):
         return Path(parts[-1]).suffix.lower() in IMAGE_EXT
     if len(parts) == 4 and parts[:3] == ["数据", "参考", "版本继承"]:
         return parts[-1].endswith(".json") and valid_version(parts[-1][:-5])
-    return (len(parts) == 3 and parts[0] == "数据"
-            and (parts[1] == "原文" or valid_version(parts[1]))
-            and parts[-1].endswith(".json") and bool(CHAPTER.fullmatch(parts[-1][:-5])))
+    source = len(parts) == 3 and parts[:2] == ["数据", "原文"]
+    translation = (len(parts) == 5 and parts[:2] == ["数据", "译文"]
+                   and (parts[2] == "und" or normalize_language(parts[2]) == parts[2])
+                   and valid_version(parts[3]))
+    return ((source or translation) and parts[-1].endswith(".json")
+            and bool(CHAPTER.fullmatch(parts[-1][:-5])))
 
 
 def preflight_end(stream, size):

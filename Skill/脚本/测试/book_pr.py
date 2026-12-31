@@ -43,7 +43,7 @@ class BookPR(unittest.TestCase):
         write(self.data/"项目.json",dict(title="同名作品",author="公开作者",source_language="en",
             target_language="zh",public_tags=[f"标签{i}" for i in range(10)],private_extra="PRIVATE-FIELD"))
         write(self.data/"原文"/"C001.json",[dict(id="p1",kind="paragraph",text="A new story.",location=r"C:\PRIVATE-PATH\original.pdf")])
-        write(self.data/"V1"/"C001.json",{"p1":"一部新作。"})
+        write(self.data/"译文/zh/V1"/"C001.json",{"p1":"一部新作。"})
         write(self.data/"_工作"/"draft.json",{"private":"PRIVATE-DRAFT"})
         (self.data/"资源").mkdir()
         (self.data/"资源"/"封面.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00binary-fixture\r\n")
@@ -88,7 +88,7 @@ class BookPR(unittest.TestCase):
             data=(clone/entry["path"]/f["path"]).read_bytes()
             self.assertEqual(len(data),f["bytes"])
             self.assertEqual(hashlib.sha256(data).hexdigest(),f["sha256"])
-        self.assertEqual(json.loads((clone/"test-book"/"数据"/"V1"/"C001.json").read_bytes())["p1"],"一部新作。")
+        self.assertEqual(json.loads((clone/"test-book"/"数据/译文/zh/V1"/"C001.json").read_bytes())["p1"],"一部新作。")
         self.assertTrue((clone/"test-book"/"RIGHTS.md").is_file())
         self.assertNotIn("location",json.loads((clone/"test-book"/"数据"/"原文"/"C001.json").read_bytes())[0])
         # Optional actual reader gate; required by the existing Linux CI build.
@@ -222,7 +222,7 @@ class BookPR(unittest.TestCase):
                                     "other":{"translator":"PRIVATE-OTHER"}}
         info["description"] = "不覆盖原书"
         write(self.data/"项目.json",info)
-        write(self.data/name/"C001.json",{"p1":translation})
+        write(self.data/"译文"/lang/name/"C001.json",{"p1":translation})
 
     def test_append_same_and_cross_language_keeps_published_book(self):
         folder = self.publish_base()
@@ -278,8 +278,8 @@ class BookPR(unittest.TestCase):
             body = (clone_book/item["path"]).read_bytes()
             self.assertEqual(len(body),item["bytes"])
             self.assertEqual(hashlib.sha256(body).hexdigest(),item["sha256"])
-        self.assertEqual(json.loads((clone_book/"数据/V2/C001.json").read_bytes()),{"p1":"新版译文。"})
-        self.assertEqual(json.loads((clone_book/"数据/JA/C001.json").read_bytes()),{"p1":"新しい物語。"})
+        self.assertEqual(json.loads((clone_book/"数据/译文/zh/V2/C001.json").read_bytes()),{"p1":"新版译文。"})
+        self.assertEqual(json.loads((clone_book/"数据/译文/ja/JA/C001.json").read_bytes()),{"p1":"新しい物語。"})
         if os.environ.get("OPENBOOK_RUST_BIN"):
             sys.path.insert(0,str(CLI.parents[2]/"app"/"tests"))
             from contract import request, server
@@ -308,10 +308,10 @@ class BookPR(unittest.TestCase):
         self.assertFalse(self.patch.exists())
         write(self.data/"原文/C001.json",[dict(id="p1",kind="paragraph",text="A new story.")])
         # Current checkout edits are not read; committed tampering must fail.
-        write(folder/"数据/V1/C001.json",{"p1":"changed"})
+        write(folder/"数据/译文/zh/V1/C001.json",{"p1":"changed"})
         self.cli(edition="V2",append=True)
         self.patch.unlink()
-        self.git("add","同名作品/数据/V1/C001.json")
+        self.git("add","同名作品/数据/译文/zh/V1/C001.json")
         self.git("commit","-qm","tampered published file")
         self.cli(edition="V2",append=True,expect=False)
         self.assertFalse(self.patch.exists())
@@ -339,8 +339,8 @@ class BookPR(unittest.TestCase):
             dict(id="figure2", kind="figure", text="", asset="数据/资源/illustration.png"),
         ]
         write(original2, second)
-        write(self.data/"V1/C001.json", {"p1": "第一段[^1]。", "leave": "保持。", "1": "脚注。"})
-        write(self.data/"V1/C002.json", {"p2": "第二章。"})
+        write(self.data/"译文/zh/V1/C001.json", {"p1": "第一段[^1]。", "leave": "保持。", "1": "脚注。"})
+        write(self.data/"译文/zh/V1/C002.json", {"p2": "第二章。"})
         private_before = {f.relative_to(self.book).as_posix(): f.read_bytes()
                           for f in self.book.rglob("*") if f.is_file()}
         result = self.cli()
@@ -376,11 +376,11 @@ class BookPR(unittest.TestCase):
         self.assertNotIn("location", json.loads(before["数据/原文/C001.json"])[0])
 
         self.draft_edition("JA", "ja", "最初の段落[^1]。")
-        write(self.data/"JA/C001.json", {"p1": "最初の段落[^1]。", "leave": "そのまま。", "1": "脚注。"})
+        write(self.data/"译文/ja/JA/C001.json", {"p1": "最初の段落[^1]。", "leave": "そのまま。", "1": "脚注。"})
         published_head = self.git("rev-parse", "HEAD")
         self.cli(edition="JA", append=True, expect=False)  # Entire C002 missing.
         self.assertFalse(self.patch.exists())
-        write(self.data/"JA/C002.json", {"p2": "第二章。"})
+        write(self.data/"译文/ja/JA/C002.json", {"p2": "第二章。"})
         image.write_bytes(picture + b"changed")
         self.cli(edition="JA", append=True, expect=False)  # Original illustration altered.
         self.assertFalse(self.patch.exists())
@@ -389,10 +389,10 @@ class BookPR(unittest.TestCase):
         self.cli(edition="JA", append=True, expect=False)
         self.assertFalse(self.patch.exists())
         write(original2, second)
-        write(self.data/"JA/C001.json", {"p1": "注が欠落。", "leave": "そのまま。", "1": "脚注。"})
+        write(self.data/"译文/ja/JA/C001.json", {"p1": "注が欠落。", "leave": "そのまま。", "1": "脚注。"})
         self.cli(edition="JA", append=True, expect=False)
         self.assertFalse(self.patch.exists())
-        write(self.data/"JA/C001.json", {"p1": "最初の段落[^1]。", "leave": "そのまま。", "1": "脚注。"})
+        write(self.data/"译文/ja/JA/C001.json", {"p1": "最初の段落[^1]。", "leave": "そのまま。", "1": "脚注。"})
         self.assertEqual(self.git("rev-parse", "HEAD"), published_head)
         self.assertEqual(self.git("status", "--porcelain"), b"")
         self.cli(edition="JA", append=True)
@@ -426,8 +426,8 @@ class BookPR(unittest.TestCase):
         self.git("commit", "-qam", "bad inner hash with matching outer hash")
         bad_head = self.git("rev-parse", "HEAD")
         self.draft_edition("V2", "zh", "第二译文[^1]。")
-        write(self.data/"V2/C001.json", {"p1": "第二译文[^1]。", "leave": "保持。", "1": "脚注。"})
-        write(self.data/"V2/C002.json", {"p2": "第二章。"})
+        write(self.data/"译文/zh/V2/C001.json", {"p1": "第二译文[^1]。", "leave": "保持。", "1": "脚注。"})
+        write(self.data/"译文/zh/V2/C002.json", {"p2": "第二章。"})
         self.cli(edition="V2", append=True, expect=False)
         self.assertFalse(self.patch.exists())
         self.assertEqual(self.git("rev-parse", "HEAD"), bad_head)
@@ -456,7 +456,7 @@ class BookPR(unittest.TestCase):
         key = imported["id"]
         book = data/"books"/key
         site_before = snapshot(book)
-        chapter_rel = "数据/V1/C001.json"
+        chapter_rel = "数据/译文/zh/V1/C001.json"
         original_bytes = (book/chapter_rel).read_bytes()
         original_translation = json.loads(original_bytes)
         self.assertEqual(original_translation, {"p1": "第一段[^1]。", "leave": "保持。", "1": "脚注。"})
@@ -569,13 +569,13 @@ class BookPR(unittest.TestCase):
             dict(id="1", kind="note", text="Note"),
             dict(id="keep", kind="paragraph", text="Keep"),
         ])
-        write(self.data/"V1/C001.json", {"p1":"原译[^1]","1":"注","keep":"不改"})
+        write(self.data/"译文/zh/V1/C001.json", {"p1":"原译[^1]","1":"注","keep":"不改"})
         write(self.data/"原文/C002.json", [dict(id="p2",kind="paragraph",text="Other")])
-        write(self.data/"V1/C002.json", {"p2":"第二章"})
+        write(self.data/"译文/zh/V1/C002.json", {"p2":"第二章"})
         folder = self.publish_base()
         self.draft_edition("JA", "ja", "訳文[^1]")
-        write(self.data/"JA/C001.json", {"p1":"訳文[^1]","1":"注釈","keep":"維持"})
-        write(self.data/"JA/C002.json", {"p2":"第二章"})
+        write(self.data/"译文/ja/JA/C001.json", {"p1":"訳文[^1]","1":"注釈","keep":"維持"})
+        write(self.data/"译文/ja/JA/C002.json", {"p2":"第二章"})
         self.cli(edition="JA", append=True)
         self.git("-c","core.autocrlf=false","apply","--index",str(self.patch))
         self.git("commit","-qm","approved Japanese")
@@ -636,11 +636,11 @@ class BookPR(unittest.TestCase):
         self.git("apply","--check",str(self.patch))
         self.git("-c","core.autocrlf=false","apply","--index",str(self.patch))
         changed={p.decode() for p in self.git("diff","--cached","--name-only","-z").split(b"\0") if p}
-        self.assertEqual(changed,{"catalog.json","同名作品/manifest.json","同名作品/数据/V1/C001.json"})
-        self.assertEqual(json.loads((folder/"数据/V1/C001.json").read_bytes()),
+        self.assertEqual(changed,{"catalog.json","同名作品/manifest.json","同名作品/数据/译文/zh/V1/C001.json"})
+        self.assertEqual(json.loads((folder/"数据/译文/zh/V1/C001.json").read_bytes()),
                          {"p1":"校订[^1]","1":"注","keep":"不改"})
         for path,old in baseline.items():
-            if path not in {"manifest.json","数据/V1/C001.json"}:
+            if path not in {"manifest.json","数据/译文/zh/V1/C001.json"}:
                 self.assertEqual((folder/path).read_bytes(),old,path)
         self.git("commit","-qm","reviewed paragraph")
         clone=self.tmp/"revision-reader"
@@ -667,7 +667,7 @@ class BookPR(unittest.TestCase):
         folder=self.publish_base()
         # Model a legitimate legacy published V2 with no explicit p1,
         # so its effective same-language text inherits V1.
-        write(folder/"数据/V2/C001.json",{})
+        write(folder/"数据/译文/zh/V2/C001.json",{})
         meta_path=folder/"数据/项目.json"
         meta=json.loads(meta_path.read_bytes())
         meta["edition_languages"]={"V1":"zh","V2":"zh"}

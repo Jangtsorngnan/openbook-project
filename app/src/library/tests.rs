@@ -33,7 +33,7 @@ impl Remote {
             let project = serde_json::to_vec(&json!({"title":book,"author":"Author","edition":"V1","source_language":"en","target_language":"zh"})).unwrap();
             for (path, bytes) in [
                 ("数据/原文/C001.json", original),
-                ("数据/V1/C001.json", translation),
+                ("数据/译文/zh/V1/C001.json", translation),
                 ("数据/项目.json", project),
             ] {
                 size += bytes.len();
@@ -268,7 +268,7 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
     assert!(api.get(&paths[1]).await.to_string().contains('乙'));
     assert_eq!(
         remote.seen(),
-        ["/A/同名书/manifest.json", "/A/同名书/数据/V1/C001.json"]
+        ["/A/同名书/manifest.json", "/A/同名书/数据/译文/zh/V1/C001.json"]
     );
 
     remote.publish("A", "新版", false);
@@ -283,7 +283,7 @@ async fn catalog_copy_lifecycle_through_reader_routes() {
     assert!(api.get(&paths[0]).await.to_string().contains("新版"));
     assert_eq!(
         remote.seen(),
-        ["/A/同名书/manifest.json", "/A/同名书/数据/V1/C001.json"]
+        ["/A/同名书/manifest.json", "/A/同名书/数据/译文/zh/V1/C001.json"]
     );
     for invalid in [
         json!([null]),

@@ -1,0 +1,11 @@
+{
+  "schema": 2,
+  "title": "山谷来信",
+  "start": "C001",
+  "source_language": "en",
+  "target_language": "zh",
+  "edition": "V1",
+  "edition_languages": {
+    "V1": "zh"
+  }
+}

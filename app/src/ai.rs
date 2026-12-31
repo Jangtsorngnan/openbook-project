@@ -1248,7 +1248,7 @@ fn read_passage_window_sync(
     let data_dir = canonical_inside(&folder.join("数据"), folder)?;
     let src_path = canonical_inside(&data_dir.join("原文").join(&fname), &data_dir)?;
     if !src_path.is_file() { return None; }
-    let dst_path = data_dir.join(&book.edition).join(&fname);
+    let dst_path = crate::store::edition_dir(&data_dir,&book.edition).join(&fname);
     let src_json = load_json(&src_path).ok()?;
     // Match reader inheritance and canonical path checks; a linked ancestor
     // must never expose data from outside the selected book.
@@ -2900,11 +2900,11 @@ mod tests {
         let root = tmp.path();
         let book_folder = root.join("book");
         let data = book_folder.join("数据");
-        for name in ["原文", "V1", "V2"] { std::fs::create_dir_all(data.join(name)).unwrap(); }
+        for name in ["原文", "译文/zh/V1", "译文/zh/V2"] { std::fs::create_dir_all(data.join(name)).unwrap(); }
         let src = json!([{"id":"B001","kind":"paragraph","text":"source"}]);
         std::fs::write(data.join("原文/C001.json"), src.to_string()).unwrap();
-        std::fs::write(data.join("V1/C001.json"), json!({"B001":"继承旧译"}).to_string()).unwrap();
-        std::fs::write(data.join("V2/C001.json"), "{}").unwrap();
+        std::fs::write(data.join("译文/zh/V1/C001.json"), json!({"B001":"继承旧译"}).to_string()).unwrap();
+        std::fs::write(data.join("译文/zh/V2/C001.json"), "{}").unwrap();
         let book = BookSummary {
             id:"sample".into(), title:"sample".into(), author:"".into(), isbn:"".into(),
             edition:"V2".into(), editions:vec!["V1".into(),"V2".into()],

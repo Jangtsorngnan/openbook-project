@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
-from book_layout import version_dir, normalize_language, edition_language
+from book_layout import version_dir, normalize_language, edition_language, with_folder_languages
 from book_records import asset_for, read_json
 from book_metadata import public_book_metadata
 from editions import reader_chain, reader_translation, record as edition_record
@@ -46,7 +46,7 @@ def export(book, edition, out, *, materialize=False):
             raise ValueError(f"请使用书内实际文件：{path}")
         return read_json(path)
 
-    info = load(data / "项目.json")
+    info = with_folder_languages(book, load(data / "项目.json"))
     chain = reader_chain(book, edition, info)
     meta = {k: info[k].strip() for k in ("title", "author", "public_source")
             if isinstance(info.get(k), str) and info[k].strip()}
@@ -108,7 +108,7 @@ def export(book, edition, out, *, materialize=False):
                 if materialize:
                     values = effective
             if target.is_file() or values:
-                write(dst / edition / path.name, values)
+                write(dst / "译文" / (language or "und") / edition / path.name, values)
                 translated += 1
                 readable |= any(b.get("kind") not in ("figure","gap") and values.get(b["id"], "").strip() for b in rows)
         if not translated:

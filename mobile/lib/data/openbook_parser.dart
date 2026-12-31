@@ -1,3 +1,4 @@
+import 'edition_layout.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,17 +7,9 @@ import 'package:path/path.dart' as p;
 import '../models/book_models.dart';
 
 /// 解析标准 OpenBook 0.1 交换格式书目目录：
-/// `<书名>/数据/项目.json`、`数据/原文/C001.json`、`数据/<版次>/C001.json`、`数据/资源/`。
+/// `<书名>/数据/项目.json`、`数据/原文/C001.json`、`数据/译文/<语言>/<版次>/C001.json`、`数据/资源/`。
 class OpenBookParser {
   const OpenBookParser();
-
-  static const Set<String> _nonEditionDirs = <String>{
-    '原文',
-    '资源',
-    '参考',
-    '备份',
-    'parts',
-  };
 
   static const List<String> _coverExtensions = <String>[
     '.jpg',
@@ -119,6 +112,17 @@ class OpenBookParser {
     try {
       final decoded = _decodeJsonFile(projectFile);
       if (decoded is Map<String, dynamic>) {
+        final stored = decoded['edition_languages'];
+        final languages = <String, dynamic>{
+          if (stored is Map<String, dynamic>) ...stored,
+        };
+        for (final entry in editionFolders(projectFile.parent).entries) {
+          final parent = entry.value.parent;
+          if (parent.path != projectFile.parent.path) {
+            languages[entry.key] = p.basename(parent.path);
+          }
+        }
+        decoded['edition_languages'] = languages;
         return BookProjectMeta.fromJson(decoded, fallbackTitle: fallbackTitle);
       }
       if (decoded is Map) {
@@ -140,11 +144,8 @@ class OpenBookParser {
     final numeric = <MapEntry<int, String>>[];
     final named = <String>[];
 
-    for (final entity in dataDir.listSync(followLinks: false)) {
-      if (entity is! Directory) continue;
+    for (final entity in editionFolders(dataDir).values) {
       final name = p.basename(entity.path);
-      if (name.startsWith('.') || name.startsWith('_')) continue;
-      if (_nonEditionDirs.contains(name)) continue;
 
       final hasJson = entity
           .listSync(followLinks: false)
@@ -488,7 +489,7 @@ class OpenBookParser {
   ) {
     final merged = <String, String>{};
     for (final edition in descendingChain.reversed) {
-      final file = File(p.join(bookDirPath, '数据', edition, '$chapterId.json'));
+      final file = editionFile(bookDirPath, edition, chapterId);
       if (!file.existsSync()) continue;
       try {
         final decoded = _decodeJsonFile(file);

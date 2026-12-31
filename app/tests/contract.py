@@ -55,7 +55,7 @@ def site_fixture(root):
             {"id": "c", "kind": "figure", "text": "", "image": IMAGE},
             {"id": "d", "kind": "gap"},
         ])
-        write_json(book / "数据/V2/C001.json", {"a": "第一章", "b": "譯文🐲 [^1]"})
+        write_json(book / "数据/译文/zh/V2/C001.json", {"a": "第一章", "b": "譯文🐲 [^1]"})
         write_json(book / "数据/原文/第二章.json",
                    [{"id": "e", "kind": "paragraph", "text": "No translation."}])
         resources = book / "数据/资源"
@@ -92,14 +92,14 @@ def direct_fixture(root):
         {"id": "picture", "kind": "figure", "asset": "数据/资源/direct.png"},
     ]}
     write_json(base / "原文/C002.json", rows)
-    write_json(base / "V1/C002.json", {"a": "一", "c": "旧章名", "d": "旧译🌿"})
-    write_json(base / "V2/C002.json", {"c": "新章名", "d": ""})
+    write_json(base / "译文/zh/V1/C002.json", {"a": "一", "c": "旧章名", "d": "旧译🌿"})
+    write_json(base / "译文/zh/V2/C002.json", {"c": "新章名", "d": ""})
     write_json(base / "原文/C001.json", {"order": 1, "blocks": [
         {"id": "intro", "kind": "paragraph", "text": "Preface"}]})
-    write_json(base / "V1/C001.json", {"intro": "前言"})
-    write_json(base / "V2/C001.json", {})
-    write_json(base / "V3/C002.json", {"d":"日本語"})
-    write_json(base / "EMPTY/C001.json", {"intro":" "})
+    write_json(base / "译文/zh/V1/C001.json", {"intro": "前言"})
+    write_json(base / "译文/zh/V2/C001.json", {})
+    write_json(base / "译文/ja/V3/C002.json", {"d":"日本語"})
+    write_json(base / "译文/fr/EMPTY/C001.json", {"intro":" "})
     mono=books/"source-only"/"数据"
     write_json(mono / "项目.json", {"reader_id":"b999999999999","title":"Original only","source_language":"fr","target_language":"zh"})
     write_json(mono / "原文/C001.json", [{"id":"a","kind":"paragraph","text":"Bonjour"}])
@@ -638,9 +638,9 @@ def browser_shared_resilience(runtime, chromium, origin, github_id, expect):
                     const files=new Map([
                         ['数据/项目.json',bytes({reader_id:id,title:'双语书',author:'合成私人副本',edition:'V2',source_language:'en',target_language:'zh',start:'C001'})],
                         ['数据/原文/C001.json',bytes([{id:'intro',kind:'paragraph',text:'PRIVATE_OLD_SOURCE'}])],
-                        ['数据/V2/C001.json',bytes({intro:'PRIVATE_OLD_TRANSLATION'})],
+                        ['数据/译文/zh/V2/C001.json',bytes({intro:'PRIVATE_OLD_TRANSLATION'})],
                         ['数据/原文/C002.json',bytes([{id:'d',kind:'paragraph',text:'PRIVATE_OLD_SOURCE'}])],
-                        ['数据/V2/C002.json',bytes({d:'PRIVATE_OLD_TRANSLATION'})]
+                        ['数据/译文/zh/V2/C002.json',bytes({d:'PRIVATE_OLD_TRANSLATION'})]
                     ]);
                     const saved=await lib.saveBook({id,files});
                     lib.close();
@@ -775,7 +775,7 @@ def browser_shared_shelf(host, port):
                         path = unquote(urlsplit(url[len(official):]).path)
                         body = (json.dumps({"schema":1,"revision":"test","sources":[]}).encode()
                                 if path=="sources.json" else git_fixture.get(path))
-                        if corrupt and path.endswith("V1/C001.json"):
+                        if corrupt and path.endswith("译文/zh/V1/C001.json"):
                             body = b"{}"
                         return route.fulfill(status=200 if body is not None else 404,
                                              headers={"Content-Type":"application/json",

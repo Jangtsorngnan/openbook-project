@@ -38,6 +38,8 @@ def test():
         assert old["target_language"]=="zh" and [t["cn"] for t in old["terms"]]==["理论"]
         assert short[1]["title_hint"]=="Test" and short[1]["context"]["before"][0]["id"]=="a"
         assert [x["id"] for x in short[1]["context"]["after"]]==["n","m"]
+        legacy["target_language"]="zh"
+        atomic(book/"数据/项目.json",dump(legacy))
         prepare(book,"V1",size=2)
         run=next((book/"数据/_工作/V1").iterdir())
         for p in (run/"输入").glob("*.json"):
@@ -59,7 +61,7 @@ def test():
         merge(book,run)
         merge(book,run)
         assert not list(tasks(book,"V1"))
-        atomic(book/"数据/V2/C001.json",dump({"a":"标题"}))
+        atomic(book/"数据/译文/zh/V2/C001.json",dump({"a":"标题"}))
         resumed=next(tasks(book,"V2",size=1))
         assert resumed["keys"]==["b"] and resumed["context"]["before"][0]["current"]=="标题"
         later=list(tasks(book,"V3"))[0]["blocks"]
@@ -67,17 +69,17 @@ def test():
         copy=root/"继承"
         initialize(copy,"继承")
         atomic(copy/"数据/原文/C001.json",dump(src))
-        atomic(copy/"数据/V1/C001.json",dump(read_json(book/"数据/V1/C001.json")))
+        atomic(copy/"数据/译文/zh/V1/C001.json",dump(read_json(book/"数据/译文/zh/V1/C001.json")))
         prepare(copy,"V2")
-        snap=copy/"数据/V2/C001.json"
-        assert snap.read_bytes()==(copy/"数据/V1/C001.json").read_bytes()
+        snap=copy/"数据/译文/zh/V2/C001.json"
+        assert snap.read_bytes()==(copy/"数据/译文/zh/V1/C001.json").read_bytes()
         job=next((copy/"数据/_工作/V2").iterdir())
         revised={**read_json(snap),"a":"新标题"}
         atomic(job/"输出/0001_C001.json",dump(revised))
         assert len(next(tasks(copy,"V2"))["keys"])==4
         merge(copy,job)
         assert not list(tasks(copy,"V2")) and read_json(snap)==revised
-        assert read_json(copy/"数据/V1/C001.json")["a"]!="新标题"
+        assert read_json(copy/"数据/译文/zh/V1/C001.json")["a"]!="新标题"
         assert audit(root,[book])==0
         from editions import inherit
         from publish_book import export
@@ -116,9 +118,9 @@ def test():
             pass
         else:
             raise AssertionError("跨语言继承")
-        atomic(book/"数据/V3/C001.json",dump({"a":"日本語"}))
+        atomic(book/"数据/译文/ja/V3/C001.json",dump({"a":"日本語"}))
         inherit(book,"V4","V3")
-        assert read_json(book/"数据/V4/C001.json")=={"a":"日本語"}
+        assert read_json(book/"数据/译文/ja/V4/C001.json")=={"a":"日本語"}
         exported=root/"公开导出"
         export(book,"V3",exported)
         metadata=read_json(exported/"数据/项目.json")

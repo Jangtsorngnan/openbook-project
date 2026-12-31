@@ -1,3 +1,4 @@
+import 'edition_layout.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -81,7 +82,7 @@ class TextDraftStore {
         !_validChapterId(chapter)) {
       return {};
     }
-    final file = File(p.join(book.dirPath, '数据', edition, '$chapter.json'));
+    final file = editionFile(book.dirPath, edition, chapter);
     if (!file.existsSync()) return {};
     final data = jsonDecode(file.readAsStringSync());
     if (data is! Map) throw const FormatException('译文格式无效');

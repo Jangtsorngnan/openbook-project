@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Skill" / "脚本"))
-from book_layout import valid_version
+from book_layout import valid_version, edition_language
 from book_records import unique_object
 from prepare_book_pr import MIB, safe_path
 
@@ -145,9 +145,10 @@ def validate(repo, head):
                 notice = f"{folder}/RIGHTS/{edition}.md"
                 if notice not in entries:
                     continue
+                base = f"数据/译文/{edition_language(metadata, edition) or 'und'}/{edition}"
                 require(valid_version(edition) and safe_path(edition) and "/" not in edition
                         and safe_path(f"RIGHTS/{edition}.md")
-                        and all(f"数据/{edition}/{chapter}.json" in exact_paths for chapter in ch),
+                        and all(f"{base}/{chapter}.json" in exact_paths for chapter in ch),
                         "版次授权说明不对应清单中的完整译本")
                 raw = blob(notice, 32*1024)
                 require(raw.decode("utf-8-sig").strip() and b"\x00" not in raw,

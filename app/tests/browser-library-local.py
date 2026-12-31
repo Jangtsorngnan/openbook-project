@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 
 web=Path(__file__).resolve().parents[1]/'web'
 root='测试书/'
-files={'数据/项目.json':json.dumps({'title':'私人示例','author':'作者','edition':'V1','source_language':'en','target_language':'zh'}).encode(),'数据/原文/C001.json':b'[{"id":"p1","kind":"paragraph","text":"Hello"}]','数据/V1/C001.json':b'{"p1":"hello"}'}
+files={'数据/项目.json':json.dumps({'title':'私人示例','author':'作者','edition':'V1','source_language':'en','target_language':'zh'}).encode(),'数据/原文/C001.json':b'[{"id":"p1","kind":"paragraph","text":"Hello"}]','数据/译文/zh/V1/C001.json':b'{"p1":"hello"}'}
 manifest={'schema':1,'id':'book','bytes':sum(map(len,files.values())),'edition':'V1','chapters':['C001'],'files':[{'path':p,'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest()} for p,b in files.items()]}
 
 def archive(bad=False):

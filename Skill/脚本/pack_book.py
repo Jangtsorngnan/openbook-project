@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory, NamedTemporaryFile
 
-from book_layout import valid_version
+from book_layout import valid_version, edition_folders, version_dir
 from book_records import read_chapters, read_json, unique_object
 from prepare_book_pr import MIB, safe_path, encode
 
@@ -59,14 +59,7 @@ def checked_files(book):
     paths = [data / "项目.json"]
     paths += chapter_files(source)
     editions = {}
-    for directory in sorted(data.iterdir()):
-        name = directory.name
-        if not valid_version(name):
-            continue
-        if directory.is_symlink():
-            raise ValueError(f"不支持链接：{name}")
-        if not directory.is_dir():
-            continue
+    for name, directory in edition_folders(data):
         files = chapter_files(directory)
         if files:
             editions[name] = files
@@ -160,7 +153,7 @@ def validate_book(folder, edition_names, files):
                 if not isinstance(asset, str) or asset not in known:
                     raise ValueError("原文章节引用不受支持或未打包的资源")
     for name in edition_names:
-        version = folder / "数据" / name
+        version = version_dir(folder, name)
         for path in version.glob("*.json"):
             values = read_json(path)
             if (path.stem not in chapters or not isinstance(values, dict)

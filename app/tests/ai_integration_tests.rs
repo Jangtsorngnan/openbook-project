@@ -152,7 +152,7 @@ impl AiTestEnv {
             atomic_write_json(&orig_dir.join(format!("{}.json", cid)), blocks).unwrap();
         }
         for (ed, cid, tr) in translations {
-            let ed_dir = dir.join("数据").join(ed);
+            let ed_dir = dir.join("数据/译文/zh").join(ed);
             fs::create_dir_all(&ed_dir).unwrap();
             atomic_write_json(&ed_dir.join(format!("{}.json", cid)), tr).unwrap();
         }

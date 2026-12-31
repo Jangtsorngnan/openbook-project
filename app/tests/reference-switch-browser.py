@@ -22,13 +22,13 @@ def fixture(root):
         {'id':'C001-N002','kind':'note','text':'ORIGINAL LINKED NOTE'},
     ])
     write_json(book/'原文/C002.json',[{'id':'C002-N001','kind':'note','text':'ORIGINAL REMOTE NOTE'}])
-    write_json(book/'V1/C001.json',{'C001-P001':'旧版中文','C001-P002':'旧版第二段','C001-N001':'旧版注释'})
-    write_json(book/'V2/C001.json',{'C001-P001':'现译中文 [^C001-N001]','C001-P002':'现译第二段','C001-N001':'现译注释'})
-    write_json(book/'V2/C002.json',{'C002-N001':'不是英文参照注释'})
-    write_json(book/'V3/C001.json',{'C001-P001':'English reference [^C001-N001] [^C001-N002] [^C002-N001]',
+    write_json(book/'译文/zh/V1/C001.json',{'C001-P001':'旧版中文','C001-P002':'旧版第二段','C001-N001':'旧版注释'})
+    write_json(book/'译文/zh/V2/C001.json',{'C001-P001':'现译中文 [^C001-N001]','C001-P002':'现译第二段','C001-N001':'现译注释'})
+    write_json(book/'译文/zh/V2/C002.json',{'C002-N001':'不是英文参照注释'})
+    write_json(book/'译文/en/V3/C001.json',{'C001-P001':'English reference [^C001-N001] [^C001-N002] [^C002-N001]',
                                   'C001-N002':'English linked note'})
-    write_json(book/'V3/C002.json',{'C002-N001':'English remote note'})
-    write_json(book/'V4/C001.json',{})
+    write_json(book/'译文/en/V3/C002.json',{'C002-N001':'English remote note'})
+    write_json(book/'译文/ja/V4/C001.json',{})
     # Explicit long paragraph with the same unique numeric sentence anchors,
     # but different wrapping and language. A paragraph-top jump will fail.
     src=' '.join(f'Number {n} describes an observation about how readers locate a specific sentence in a long bilingual paragraph.' for n in range(101,141))
@@ -37,8 +37,8 @@ def fixture(root):
         {'id':'C003-P001','kind':'paragraph','text':src},
         {'id':'C003-P002','kind':'paragraph','text':'Continuation. '+src[:800]},
     ])
-    write_json(book/'V2/C003.json',{'C003-P001':zh,'C003-P002':'继续阅读。'+zh[:600]})
-    write_json(book/'V3/C003.json',{'C003-P001':src,'C003-P002':'English continuation'})
+    write_json(book/'译文/zh/V2/C003.json',{'C003-P001':zh,'C003-P002':'继续阅读。'+zh[:600]})
+    write_json(book/'译文/en/V3/C003.json',{'C003-P001':src,'C003-P002':'English continuation'})
     return root/'reference-library',bookid
 
 

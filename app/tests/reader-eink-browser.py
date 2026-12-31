@@ -10,7 +10,7 @@ def exercise(binary, automation, root):
     create_book(data,'eink','长段阅读',long=True)
     write_json(data/'books/eink/数据/原文/C002.json',[
         {'id':'C002-LONG','kind':'paragraph','text':'This is a long paragraph. '*300}])
-    write_json(data/'books/eink/数据/V1/C002.json',{'C002-LONG':'超长段落。'*1300})
+    write_json(data/'books/eink/数据/译文/zh/V1/C002.json',{'C002-LONG':'超长段落。'*1300})
     with server(root,data,binary) as port:
         origin=f'http://127.0.0.1:{port}'
         browser=automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'),args=['--no-sandbox'])

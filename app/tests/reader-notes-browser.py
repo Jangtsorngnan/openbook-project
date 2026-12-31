@@ -31,7 +31,7 @@ def exercise(binary, automation, root):
     write_json(book/'原文/C001.json', c1)
     write_json(book/'原文/C003.json', c3)
     write_json(book/'原文/C002.json', c2)
-    write_json(book/'V1/C001.json', {
+    write_json(book/'译文/zh/V1/C001.json', {
         'C001-P1':'译文首段 [^C001-N1] 和 [^C001-N2] 加上 [^C002-N1]。',
         'C001-P2':'第二次引用 [^C001-N1]。',
         'C001-P4':'只有译文有注码 [^C001-N5] 和 [^C003-N1]。',
@@ -40,8 +40,8 @@ def exercise(binary, automation, root):
         'C001-N3':'独立注释',
         'C001-N5':'仅有译文注码的注释',
     })
-    write_json(book/'V1/C002.json', {'C002-P1':'下一章正文','C002-N1':'跨章译注'})
-    write_json(book/'V1/C003.json', {'C003-N1':'仅译文注码的跨章注释'})
+    write_json(book/'译文/zh/V1/C002.json', {'C002-P1':'下一章正文','C002-N1':'跨章译注'})
+    write_json(book/'译文/zh/V1/C003.json', {'C003-N1':'仅译文注码的跨章注释'})
     with server(root,data,binary) as port, automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'),args=['--no-sandbox']) as browser:
         p=browser.new_page(viewport={'width':1440,'height':900},service_workers='block')
         p.route('https://**/catalog.json',lambda r:r.fulfill(json={'schema':1,'books':[]},headers={'Access-Control-Allow-Origin':'*'}))

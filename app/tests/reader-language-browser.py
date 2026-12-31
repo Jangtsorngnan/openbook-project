@@ -18,7 +18,7 @@ def fixture(root):
             {'id':'C001-P002','kind':'paragraph','text':'ORIGINAL_SECOND: the second paragraph is source-only.'},
             {'id':'C001-P003','kind':'paragraph','text':'ORIGINAL_THIRD: the last paragraph is a reading anchor.'}
         ])
-        for edition,translation in versions.items():write_json(data/edition/'C001.json',translation)
+        for edition,translation in versions.items():write_json(data/'译文'/metadata.get('edition_languages',{}).get(edition,'und')/edition/'C001.json',translation)
     book('多语书',{'source_language':'en','edition':'V2','target_language':'zh',
           'edition_languages':{'V1':'zh','V2':'zh','V3':'ja','V4':'fr','V5':'de','V6':'es'}},
          {'V1':{'C001-P001':'中文第一版','C001-P002':'中文第一版第二段'},

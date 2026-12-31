@@ -45,7 +45,7 @@ def create_book(data, key, title, public=True, long=False):
     for c in chapters:
         rows=[{"id":f"{c}-P{i:03}", "kind":"paragraph","text":("Read this paragraph "+str(i)+". ")*18}
               for i in range(1,31 if long else 3)]
-        write_json(book/"数据/V1"/(c+".json"), {row["id"]:c+" 原始译文。"*30 for row in rows})
+        write_json(book/"数据/译文/zh/V1"/(c+".json"), {row["id"]:c+" 原始译文。"*30 for row in rows})
         if long and c=="C001":
             rows.append({"id":"C001-figure","kind":"figure","text":"图","image":IMAGE})
         write_json(book/"数据/原文"/(c+".json"),rows)
@@ -77,7 +77,7 @@ def revision_image_status(binary, automation, root):
         page.get_by_role('button',name='核对改稿').click()
         dialog=page.get_by_role('dialog',name='核对改稿 · C001')
         book=data/'books/test/数据'
-        tr=book/'V1/C001.json'
+        tr=book/'译文/zh/V1/C001.json'
         before=tr.read_bytes()
         change={'chapter':'C001','id':'C001-P001','previous':json.loads(before)['C001-P001'],'text':'我建议这样译。'}
         for version,extra,expected in [
@@ -187,7 +187,7 @@ def offline(binary, automation, root):
         assert page.evaluate("(async()=>await (await fetch('/api/books')).json())()")["admin"] is False
         assert '原始译文' in page.locator('#content').inner_text()
         context.set_offline(False)
-        file=data/'books/test/数据/V1/C001.json'
+        file=data/'books/test/数据/译文/zh/V1/C001.json'
         changed=json.loads(file.read_text()); changed['C001-P001']='更新版本'; file.write_text(json.dumps(changed,ensure_ascii=False))
         assert page.evaluate("()=>OpenBookOffline.send('refresh',{id:'test'})")['saved']
         context.set_offline(True)

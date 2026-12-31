@@ -84,7 +84,8 @@ def browser_local(browser, origin, root):
             const root=await (await navigator.storage.getDirectory()).getDirectoryHandle('ref-private');
             const book=await root.getDirectoryHandle('multi');
             const data=await book.getDirectoryHandle('数据');
-            const ref=await data.getDirectoryHandle('V1');
+            const zh=await (await data.getDirectoryHandle('译文')).getDirectoryHandle('zh');
+            const ref=await zh.getDirectoryHandle('V1');
             return JSON.parse(await(await(await ref.getFileHandle('C001.json')).getFile()).text())['C001-P001']==='中文第一版';
         }""")
         # Raw original search must temporarily switch to real original, not
@@ -268,10 +269,10 @@ def mobile_workspace(browser,binary,root):
     write_json(book/'项目.json',{'reader_id':bid,'title':'手机对照测试','edition':'V1','source_language':'en','target_language':'zh'})
     rows=[{'id':f'C001-P{i:03}','kind':'paragraph','text':(f'Paragraph {i}: this is a reference sentence. '*(38 if i==4 else 5))} for i in range(1,13)]
     write_json(book/'原文/C001.json',rows)
-    write_json(book/'V1/C001.json',{r['id']:('这是对应的译文。阅读时按段内位置跟随。'*(48 if i==4 else 7)) for i,r in enumerate(rows,1)})
+    write_json(book/'译文/zh/V1/C001.json',{r['id']:('这是对应的译文。阅读时按段内位置跟随。'*(48 if i==4 else 7)) for i,r in enumerate(rows,1)})
     short=[{'id':'C002-P001','kind':'paragraph','text':'Short paragraph.'}]
     write_json(book/'原文/C002.json',short)
-    write_json(book/'V1/C002.json',{'C002-P001':'第一段短文。'})
+    write_json(book/'译文/zh/V1/C002.json',{'C002-P001':'第一段短文。'})
     with server(root,root/'mobile-desk-site',binary,direct=lib) as port:
         origin=f'http://127.0.0.1:{port}'
         for width in (320,390):

@@ -45,7 +45,7 @@ class MirrorTest(unittest.TestCase):
             files[0]["path"] = "数据/../outside"
         if edition:
             dump("sample/数据/项目.json", {"edition_languages": {edition: "ja"}})
-            dump(f"sample/数据/{edition}/C001.json", {"1": "訳"})
+            dump(f"sample/数据/译文/ja/{edition}/C001.json", {"1": "訳"})
             dump(f"sample/数据/参考/版本继承/{edition}.json", {"base": "source", "pending": {}})
             for p in (self.w / "sample" / "数据").rglob("*.json"):
                 local = p.relative_to(self.w / "sample").as_posix()

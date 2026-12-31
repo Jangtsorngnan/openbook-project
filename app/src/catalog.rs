@@ -196,7 +196,7 @@ impl ExactSearchEngine {
             let tr = if let Some(chain) = &chain {
                 edition_text_from_chain(&data_dir, chain, fname, &mut tr_cache).unwrap_or_default()
             } else {
-                let dst = data_dir.join(edition).join(fname);
+                let dst = crate::store::edition_dir(&data_dir,edition).join(fname);
                 if dst.is_file() && canonical_inside(&dst,folder).is_some() {
                     load_json_typed::<BTreeMap<String, String>>(&dst).unwrap_or_default()
                 } else {

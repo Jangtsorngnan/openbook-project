@@ -91,9 +91,9 @@ def exercise(binary, automation, root):
     rows=json.loads((book_dir/'原文/C001.json').read_text())
     rows.extend({'id':kind, 'kind':kind, 'text':'Source '+kind, 'level':2} for kind in ('heading','quote','note'))
     write_json(book_dir/'原文/C001.json',rows)
-    trans=json.loads((book_dir/'V1/C001.json').read_text())
+    trans=json.loads((book_dir/'译文/zh/V1/C001.json').read_text())
     trans.update({kind:'译文'+kind for kind in ('heading','quote','note')})
-    write_json(book_dir/'V1/C001.json',trans)
+    write_json(book_dir/'译文/zh/V1/C001.json',trans)
     with server(root,data,binary) as port:
         origin=f'http://127.0.0.1:{port}'
         browser=automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'),args=['--no-sandbox'])
@@ -212,8 +212,8 @@ def local_editions(binary,automation,root):
     write_json(original,chapter)
     for version,name in [('V1','一版'),('V2','二版')]:
         write_json(book/version/'C002.json',{'a':'I','b':name+'分部','c':name+'章名','d':name+'正文'})
-    write_json(book/'V1/C001.json',{'intro':'一版前言'})
-    write_json(book/'V2/C001.json',{'intro':'二版前言'})
+    write_json(book/'译文/zh/V1/C001.json',{'intro':'一版前言'})
+    write_json(book/'译文/zh/V2/C001.json',{'intro':'二版前言'})
     with server(root,data,binary,workspace=direct) as port:
         origin=f'http://127.0.0.1:{port}'
         browser=automation.chromium.launch(executable_path=os.getenv('OPENBOOK_CHROMIUM'),args=['--no-sandbox'])

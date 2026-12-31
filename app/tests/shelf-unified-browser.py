@@ -62,8 +62,8 @@ def sources():
             routes[meta_path]=encode(meta)
             block="C002-B0001"
             routes[prefix+"数据/原文/C002.json"]=encode([{"id":block,"kind":"paragraph","text":f"{key} second chapter"}])
-            routes[prefix+"数据/V1/C002.json"]=encode({block:f"{key} 的第二章"})
-            routes[prefix+"数据/JA/C002.json"]=encode({block:f"{key} 第二章"})
+            routes[prefix+"数据/译文/zh/V1/C002.json"]=encode({block:f"{key} 的第二章"})
+            routes[prefix+"数据/译文/ja/JA/C002.json"]=encode({block:f"{key} 第二章"})
             manifest["chapters"].append("C002")
             entry.update(author=f"作者{key}",tags=[f"标签{key}"],chapter_count=2)
             if entry["id"]=="shared":

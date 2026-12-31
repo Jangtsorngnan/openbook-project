@@ -1,3 +1,4 @@
+import '../data/edition_layout.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -988,13 +989,13 @@ class CatalogService {
       for (final path in paths.where((file) => file.endsWith('.json'))) {
         final parts = path.split('/');
         final chapter = p.basenameWithoutExtension(path);
-        final isChapter = parts.length == 3 && chapters.contains(chapter);
+        final isChapter = ((parts.length == 3 && parts[1] == '原文') || nestedEditionPath(parts)) && chapters.contains(chapter);
         if (isChapter && parts[1] == '原文') continue;
         final content = jsonDecode(
           await File(p.join(book.path, path)).readAsString(),
         );
         if (isChapter &&
-            summary.editions.contains(parts[1]) &&
+            summary.editions.contains(parts[parts.length - 2]) &&
             (content is! Map ||
                 content.values.any((value) => value is! String))) {
           _invalid('译文章节格式无效');

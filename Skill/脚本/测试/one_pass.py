@@ -76,7 +76,7 @@ class OnePass(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.cli("api_batch_translator.py", "--project", self.book, "--api-key", "test-key")
         request.post.assert_not_called()
-        self.assertFalse((self.book / "数据/V1/C001.json").exists())
+        self.assertFalse((self.book / "数据/译文/zh/V1/C001.json").exists())
 
     def test_retry_only_failed_batch_then_no_repeat(self):
         calls = []
@@ -97,7 +97,7 @@ class OnePass(unittest.TestCase):
         args = ["--project", self.book, "--batch-size", 2]
         env = {"LLM_BASE_URL":"https://example.invalid/api","LLM_MODEL_NAME":"mock","LLM_API_KEY":"test-key"}
         with patch.dict("os.environ", env, clear=True), patch.dict(sys.modules, {"requests":request}), patch("time.sleep"):
-            target = self.book / "数据/V1/C001.json"
+            target = self.book / "数据/译文/zh/V1/C001.json"
             with self.assertRaisesRegex(ValueError, "未返回完整批次"):
                 self.cli("api_batch_translator.py", *args)
             self.assertEqual(set(json.loads(target.read_bytes())), {"0", "1"})

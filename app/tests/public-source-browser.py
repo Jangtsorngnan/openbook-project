@@ -14,8 +14,8 @@ def digest(b): return hashlib.sha256(b).hexdigest()
 def fixture(title):
     paragraphs=[{'id':f'C001-B{i}','kind':'paragraph','text':f'Original passage {i}. '+('The paragraph continues. '*80)} for i in (2,3)]
     data={'数据/原文/C001.json':raw([{'id':'C001-B1','kind':'heading','level':1,'text':'An independent book'},*paragraphs]),
-          '数据/V1/C001.json':raw({'C001-B1':title+'译文',**{f'C001-B{i}':f'译文第{i}段。'+('以下是续文。'*100) for i in (2,3)}}),
-          '数据/JA/C001.json':raw({'C001-B1':'別の翻訳',**{f'C001-B{i}':f'日本語の段落{i}。'+('本文は続きます。'*220) for i in (2,3)}}),
+          '数据/译文/zh/V1/C001.json':raw({'C001-B1':title+'译文',**{f'C001-B{i}':f'译文第{i}段。'+('以下是续文。'*100) for i in (2,3)}}),
+          '数据/译文/ja/JA/C001.json':raw({'C001-B1':'別の翻訳',**{f'C001-B{i}':f'日本語の段落{i}。'+('本文は続きます。'*220) for i in (2,3)}}),
           '数据/项目.json':raw({'title':title,'source_language':'en','target_language':'zh','edition_languages':{'V1':'zh','JA':'ja'},**({'description':'作品介绍 <script>恶意文本</script>', 'source_edition':{'title':'原作版','isbn':'978-0-306-40615-7'}, 'edition_metadata':{'V1':{'description':'中文译本说明'},'JA':{'description':'日译版独立说明'}},'reference_editions':[{'title':'参考书','isbn':'0306406152'}]} if title=='甲书' else {})})}
     size=sum(map(len,data.values()))
     manifest=raw(dict(schema=1,id='same-id',edition='V1',bytes=size,chapters=['C001'],files=[dict(path=k,bytes=len(v),sha256=digest(v)) for k,v in data.items()]))

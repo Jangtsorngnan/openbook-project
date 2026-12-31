@@ -3,7 +3,7 @@ use std::fs;
 
 fn setup(root: &std::path::Path) -> Arc<AppState> {
     let book = root.join("books/demo");
-    for part in ["原文", "V1"] {
+    for part in ["原文", "译文/zh/V1"] {
         fs::create_dir_all(book.join("数据").join(part)).unwrap();
     }
     fs::write(book.join("book.json"),json!({"id":"demo","title":"示例","author":"A","color":0,"start":"C001","count":1,"edition":"V1","public":true,"toc":[{"id":"C001","title":"一"}]}).to_string()).unwrap();
@@ -12,7 +12,7 @@ fn setup(root: &std::path::Path) -> Arc<AppState> {
         r#"[{"kind":"paragraph","id":"p","text":"Source[^1]"}]"#,
     )
     .unwrap();
-    fs::write(book.join("数据/V1/C001.json"), r#"{"p":"旧[^1]"}"#).unwrap();
+    fs::write(book.join("数据/译文/zh/V1/C001.json"), r#"{"p":"旧[^1]"}"#).unwrap();
     AppState::from_config(crate::AppConfig {
         data_dir: root.into(),
         books_dir: root.join("books"),
@@ -74,7 +74,7 @@ fn scoped_upload_return_conflict_and_withdrawal() {
     user("upload", retry).unwrap();
     let v = json!({"id":id,"version":5,"confirm":true,"selected":["p"]});
     assert!(user("prepare", v.clone()).is_err());
-    let path = dir.path().join("books/demo/数据/V1/C001.json");
+    let path = dir.path().join("books/demo/数据/译文/zh/V1/C001.json");
     let old = fs::read(&path).unwrap();
     fs::write(&path, r#"{"p":"修改[^1]"}"#).unwrap();
     assert!(admin("prepare", v.clone()).is_err());
@@ -190,7 +190,7 @@ fn prepared_stale_bundle_is_invalidated_and_cannot_reappear() {
     // Simulate a lost HTTP response / reopening database: re-export exact candidate.
     let export = json!({"id":a["id"],"version":4});
     assert_eq!(admin("reexport", export.clone()).unwrap(), exported);
-    let path = dir.path().join("books/demo/数据/V1/C001.json");
+    let path = dir.path().join("books/demo/数据/译文/zh/V1/C001.json");
     let old = fs::read(&path).unwrap();
     fs::write(&path, r#"{"p":"新底本[^1]"}"#).unwrap();
     assert!(admin("reexport", export.clone()).is_err());

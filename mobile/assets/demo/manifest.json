@@ -11,7 +11,7 @@
     },
     {
       "asset": "assets/demo/v1_C001.json",
-      "target": "数据/V1/C001.json"
+      "target": "数据/译文/zh/V1/C001.json"
     }
   ]
 }

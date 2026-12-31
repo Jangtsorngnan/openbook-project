@@ -884,10 +884,10 @@ pub fn compute_book_content_sig(folder: &Path, edition: &str, local: bool) -> St
     scan_dir("原文", &data_dir.join("原文"));
     if local {
         for ed in version_chain(&data_dir, edition) {
-            scan_dir(&ed, &data_dir.join(&ed));
+            scan_dir(&ed, &crate::store::edition_dir(&data_dir,&ed));
         }
     } else {
-        scan_dir(edition, &data_dir.join(edition));
+        scan_dir(edition, &crate::store::edition_dir(&data_dir,edition));
     }
     records.sort();
 
@@ -1000,7 +1000,7 @@ fn build_book_chunks_with_scope(folder: &Path, book: &BookSummary, allowed: Opti
         let tr = if book.local {
             edition_text(&data_dir, &book.edition, fname, &mut tr_cache).unwrap_or_default()
         } else {
-            let dst = data_dir.join(&book.edition).join(fname);
+            let dst = crate::store::edition_dir(&data_dir,&book.edition).join(fname);
             if dst.is_file() && !is_symlink(&dst) {
                 load_json_typed::<BTreeMap<String, String>>(&dst).unwrap_or_default()
             } else {
@@ -1345,7 +1345,7 @@ fn public_site_chapters(root: &Path, folder: &Path, book: &BookSummary) -> Optio
     let current = crate::store::site_summary_from_stored(&real_folder, &stored);
     if current.title != book.title || current.author != book.author || current.public_tags != book.public_tags { return None; }
     let original = real_folder.join("数据/原文");
-    let translated = real_folder.join("数据").join(&stored.edition);
+    let translated = crate::store::edition_dir(&real_folder.join("数据"),&stored.edition);
     if original.canonicalize().ok().as_ref() != Some(&original) ||
         (translated.exists() && translated.canonicalize().ok().as_ref() != Some(&translated)) {
         return None;

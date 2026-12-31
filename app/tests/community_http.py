@@ -82,7 +82,7 @@ def setup(data):
       "edition":EDITION,"public":False,"start":CHAPTER,"color":1,"count":1,
       "toc":[{"id":CHAPTER,"title":CHAPTER,"order":1}]})
     write_json(data/"books"/OTHER/"数据/原文/C001.json",[{"id":FIRST,"kind":"paragraph","text":PRIVATE}])
-    write_json(data/"books"/OTHER/"数据/V1/C001.json",{FIRST:PRIVATE})
+    write_json(data/"books"/OTHER/"数据/译文/zh/V1/C001.json",{FIRST:PRIVATE})
 
 class Client:
     def __init__(self,port):
@@ -318,7 +318,7 @@ def test_version_race(binary,data):
         assert_denied(c.admin("prepare",{"id":a["id"],"version":a["version"],"confirm":True,"selected":[FIRST]}),"stale base prepare")
         check(trees(data)==updated,"stale review overwrote manual edit")
         assert_ok(patch(data,c,BEFORE[SECOND],previous="人工修改[^A]"))
-        check(json.loads((data/"books"/KEY/"数据/V1/C001.json").read_bytes())==BEFORE,
+        check(json.loads((data/"books"/KEY/"数据/译文/zh/V1/C001.json").read_bytes())==BEFORE,
               "manual restore did not restore exact values")
         restored=trees(data)
         # New reviewed submission, concurrent same-version human prepare.
@@ -720,7 +720,7 @@ def test_manuscript(binary,data):
     folder=data/"books"/KEY/"数据"
     write_json(folder/"原文/C001.json",[dict(id=r["id"],text=r["source"],kind="paragraph") for r in rows])
     tr={r["id"]:r["draft"] for r in rows}
-    write_json(folder/"V1/C001.json",tr)
+    write_json(folder/"译文/zh/V1/C001.json",tr)
     before=trees(data)
     replies=[(200,provider_response(edits=[],reviewed=ids[n:n+6])) for n in range(0,48,6)]
     replies[1]=(200,provider_response(edits=[],reviewed=ids[6:10]))
@@ -759,7 +759,7 @@ def test_manuscript(binary,data):
         with server(data,binary,recipients=[profile]) as c:
             assert c.ok("proof_plan",sample)["completed"]+c.ok("proof_plan",sample)["failed"]==10
             assert_denied(c.admin("proof_run",args),"restart replay")
-            write_json(folder/"V1/C001.json",dict(tr,**{ids[0]:"新译"}))
+            write_json(folder/"译文/zh/V1/C001.json",dict(tr,**{ids[0]:"新译"}))
             assert_denied(c.admin("proof_run",args),"old revision")
             assert len(calls)==8
             assert c.ok("list",{})["items"]==[]
@@ -781,10 +781,10 @@ def test_manuscript_edges(binary,data):
     ]
     targets={p1:"守门人开了门。",p2:"三盏灯仍亮着。",note:"白蜡木制的门。",long:"很长",last:"请阅读注释。[^"+note+"]"}
     write_json(folder/"原文/C001.json",rows)
-    write_json(folder/"V1/C001.json",targets)
-    write_json(folder/"V2/C001.json",{r["id"]:"OTHER_EDITION_SENTINEL" for r in rows})
+    write_json(folder/"译文/zh/V1/C001.json",targets)
+    write_json(folder/"译文/zh/V2/C001.json",{r["id"]:"OTHER_EDITION_SENTINEL" for r in rows})
     write_json(folder/"原文/C002.json",[{"id":"C002-P001","kind":"paragraph","text":"OUTSIDE_CHAPTER_SENTINEL"}])
-    write_json(folder/"V1/C002.json",{"C002-P001":"OUTSIDE_CHAPTER_SENTINEL"})
+    write_json(folder/"译文/zh/V1/C002.json",{"C002-P001":"OUTSIDE_CHAPTER_SENTINEL"})
     before=trees(data)
     corrected="守门人没有开门。"
     good=provider_response(edits=[{"id":p1,"text":corrected}],reviewed=[p1,p2])
@@ -868,7 +868,7 @@ def test_manuscript_edges(binary,data):
             states={r["id"]:r["status"] for b in stranded["batches"] for r in b}
             check(states[note]=="unknown" and stranded["completed"]==2 and stranded["failed"]==2,"stranded attempt counted checked")
             assert_denied(c.admin("proof_run",dict(args2,ids=[note])),"unknown claim cannot silently spend twice")
-            write_json(folder/"V1/C001.json",dict(targets,**{p1:corrected}))
+            write_json(folder/"译文/zh/V1/C001.json",dict(targets,**{p1:corrected}))
             assert_denied(c.admin("proof_run",args),"stale content revision")
             check(len(calls)==2,"restart or stale proof sent again")
             check(c.ok("list")["items"]==[],"manuscript review created a fake submission")

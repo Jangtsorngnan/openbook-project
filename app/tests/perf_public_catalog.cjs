@@ -7,7 +7,7 @@ const enc=o=>Buffer.from(JSON.stringify(o));
 const count=8000, rows=Array.from({length:count},(_,i)=>({id:'book-'+i,path:'OpenBook-'+i,title:'测试书 '+i,author:'作者',edition:'V1',bytes:10,tags:['哲学','文学'],locator:{kind:'repo-relative',manifest:'OpenBook-'+i+'/manifest.json',sha256:'a'.repeat(64)}}));
 const catalog=enc({schema:1,books:rows});assert(catalog.length<4*1024*1024);
 const chapters=Array.from({length:1200},(_,i)=>'C'+String(i+1).padStart(4,'0'));
-const files=new Map();for(const c of chapters){files.set('数据/原文/'+c+'.json',enc([{id:'B1',kind:'paragraph',text:c}]));files.set('数据/V1/'+c+'.json',enc({B1:'译文'+c}));}
+const files=new Map();for(const c of chapters){files.set('数据/原文/'+c+'.json',enc([{id:'B1',kind:'paragraph',text:c}]));files.set('数据/译文/zh/V1/'+c+'.json',enc({B1:'译文'+c}));}
 files.set('数据/项目.json',enc({start:chapters.at(-1),edition_languages:{V1:'zh'}}));
 const manifests=[...files].map(([path,b])=>({path,bytes:b.length,sha256:hash(b)}));const bytes=manifests.reduce((a,b)=>a+b.bytes,0),m={id:'book',schema:1,edition:'V1',chapters,files:manifests,bytes};
 const source={id:'a'.repeat(64),url:'https://example.invalid/catalog.json',kind:'custom'};

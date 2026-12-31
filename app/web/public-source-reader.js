@@ -53,15 +53,23 @@ const previewType=path=>{
   const match=typeof path==='string'&&/^数据\/资源\/封面\.(svg|png|jpe?g|webp)$/.exec(path);
   return match&&(match[1]==='svg'?'image/svg+xml':raster[match[1]]);
 };
-const reserved=new Set(['原文','参考','资源','术语','__proto__','constructor','prototype']);
+const reserved=new Set(['译文','原文','参考','资源','术语','__proto__','constructor','prototype']);
 async function openBook(source,b,summary,local){
   const m=local?.m||json(await sourceRead(source,b.locator.manifest,MiB,b.locator.sha256));
   const direct=local?.readFile,files=direct?null:filesFor(m,b);
   const temp=new Map(),images=new Map(),chapters=new Map(),editions=new Set([m.edition]),chapterIds=new Set(m.chapters);
-  if(direct){for(const e of summary.editions||[])if(safePart(e)&&!reserved.has(e))editions.add(e);}
-  else for(const f of files.keys()){
-    const parts=f.split('/');
-    if(parts.length===3&&!reserved.has(parts[1])&&parts[2].endsWith('.json')&&chapterIds.has(parts[2].slice(0,-5)))editions.add(parts[1]);
+  const folders=new Map();
+  function register(id,lang){
+    valid(safePart(id)&&!reserved.has(id)&&(typeof lang==='string'&&lang.length<=35&&/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(lang)));
+    valid(!folders.has(id)||folders.get(id)===lang,'译本 ID 重复');
+    folders.set(id,lang);editions.add(id);
+  }
+  if(direct){
+    for(const [id,lang] of Object.entries(m.editionFolders||{}))register(id,lang);
+  }else for(const f of files.keys()){
+    const parts=f.split('/'),file=parts.at(-1);
+    if(!file.endsWith('.json')||!chapterIds.has(file.slice(0,-5)))continue;
+    if(parts.length===5&&parts[1]==='译文')register(parts[3],parts[2]);
   }
   valid(!reserved.has(m.edition));
   async function bytes(path){
@@ -76,6 +84,7 @@ async function openBook(source,b,summary,local){
   const projectPath='数据/项目.json';
   const project=(direct||files.has(projectPath)?await get(projectPath):null)||{};
   valid(plain(project));const langs=languageMap(plain(project.edition_languages)?project.edition_languages:m.edition_languages);
+  for(const [id,lang] of folders)if(lang)langs[id]=lang;
   const language=e=>BookLanguages.code(Object.hasOwn(langs,e)?langs[e]:languageTag(project.target_language));
   const chain=async e=>{
     const n=/^V(\d+)$/.exec(e),path='数据/参考/版本继承/'+e+'.json';
@@ -94,7 +103,8 @@ async function openBook(source,b,summary,local){
     valid(Array.isArray(blocks)&&blocks.length>0);
     const translation=Object.create(null),ids=new Set();
     for(const v of await chain(edition)){
-      const path='数据/'+v+'/'+code+'.json';
+      const lang=folders.get(v);if(!lang)continue;
+      const path='数据/译文/'+lang+'/'+v+'/'+code+'.json';
       const map=direct||files.has(path)?await get(path):null;if(!map)continue;
       for(const [id,s] of Object.entries(mapOf(map)))if(!translation[id]?.trim())translation[id]=s;
     }

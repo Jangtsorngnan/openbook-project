@@ -139,7 +139,7 @@ fn prevalidate(job: &Job) -> Result<()> {
     }
     let data=job.source.join("数据");
     let original=chapter_names(&data.join("原文"))?;
-    let translated=chapter_names(&data.join(&job.edition))?;
+    let translated=chapter_names(&openbook_server::store::edition_dir(&data,&job.edition))?;
     if original.is_empty() {return Err("没有原文章节".into());}
     if translated.is_empty() {return Err("找不到指定译本".into());}
     let mut wanted = translated;
@@ -206,7 +206,7 @@ fn prepare_report(folder:&Path, job:&Job, meta:&Map<String,Value>, cover:Value)-
     for chapter in toc {
         let cid=chapter["id"].as_str().ok_or("无效章号")?;
         let rows=read_value(&folder.join("数据/原文").join(format!("{}.json",cid)))?;
-        let tr=read_value(&folder.join("数据").join(&job.edition).join(format!("{}.json",cid)))?;
+        let tr=read_value(&openbook_server::store::edition_dir(&folder.join("数据"),&job.edition).join(format!("{}.json",cid)))?;
         let (_,notes)=validate_chapter(&rows,&tr,true);
         warnings.extend(notes.into_iter().map(|n|format!("{}：{}",cid,n)));
         let mut missing=0;
@@ -344,12 +344,11 @@ pub fn import_interactive(data: &Path) -> Result<bool> {
     if raw.is_empty(){return Err("请填写书籍文件夹路径".into());}
     let source=expand(Path::new(raw)).canonicalize().map_err(path_error)?;
     let mut versions=Vec::new();
-    for item in fs::read_dir(source.join("数据")).map_err(path_error)? {
-        let item=item.map_err(path_error)?;
-        let name=item.file_name().to_string_lossy().into_owned();
-        if item.file_type().map_err(path_error)?.is_dir() && re_chapter_id().is_match(&name)
+    for item in openbook_server::store::edition_dirs(&source.join("数据")) {
+        let name=item.file_name().unwrap().to_string_lossy().into_owned();
+        if re_chapter_id().is_match(&name)
             && !RESERVED_DATA_DIRS.contains(&name.as_str())
-            && chapter_names(&item.path()).is_ok_and(|names|!names.is_empty()) {
+            && chapter_names(&item).is_ok_and(|names|!names.is_empty()) {
             versions.push(name);
         }
     }
@@ -390,9 +389,9 @@ mod tests {
         let root=tempfile::tempdir().unwrap();
         let source=root.path().join("source");
         fs::create_dir_all(source.join("数据/原文")).unwrap();
-        fs::create_dir_all(source.join("数据/V1")).unwrap();
+        fs::create_dir_all(source.join("数据/译文/ja/V1")).unwrap();
         let orig=source.join("数据/原文/C001.json");
-        let tr=source.join("数据/V1/C001.json");
+        let tr=source.join("数据/译文/ja/V1/C001.json");
         let original=br#"{"blocks":[{"id":"P001","kind":"paragraph","text":"Original"}]}"#;
         fs::write(&orig,original).unwrap();fs::write(&tr,br#"{"P001":"Translated"}"#).unwrap();
         openbook_server::store::atomic_write_json(&source.join("数据/项目.json"), &json!({"source_language":"en","target_language":"zh","edition_languages":{"V1":"ja","V2":"fr"},"private":"secret"})).unwrap();

@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from book_records import read_chapters, read_json, unique_object, NOTE_REF, TRANSLATABLE
-from book_layout import normalize_language, edition_language, versions
+from book_layout import normalize_language, edition_language, versions, version_dir
 from publish_book import export
 from book_metadata import catalog_description
 
@@ -172,7 +172,7 @@ def append_edition(folder, draft, edition, notice, tree, default):
     if (not safe_path(edition) or edition.casefold() in previous
             or any(edition.casefold() == k.casefold() for k in (*existing, *old_details))
             or any(n.casefold() in ("rights", rights_name.casefold())
-                   or n.casefold().startswith(f"数据/{edition}/".casefold())
+                   or (n.startswith("数据/译文/") and n.split("/")[3:4] == [edition])
                    or n.casefold() == marker.relative_to(folder).as_posix().casefold()
                    for n in tree)):
         raise ValueError("译本或版次授权路径已存在；不得覆盖")
@@ -202,7 +202,7 @@ def append_edition(folder, draft, edition, notice, tree, default):
             if asset := row.get("asset"):
                 if not safe_path(asset) or (folder / asset).read_bytes() != (draft / asset).read_bytes():
                     raise ValueError("新译本图片与原书不符：" + asset)
-        translation = read_json(new_data / edition / (chapter + ".json"))
+        translation = read_json(version_dir(draft, edition) / (chapter + ".json"))
         needed = {b["id"]: b["text"] for b in rows if b["kind"] in TRANSLATABLE}
         if (not isinstance(translation, dict) or any(
                 not isinstance(translation.get(bid), str) or not translation[bid].strip()
@@ -211,7 +211,7 @@ def append_edition(folder, draft, edition, notice, tree, default):
         )):
             raise ValueError("完整译本含未译或注码不匹配段落：" + chapter)
     # 完整译本是独立快照，之后清空某段不得从旧译本回退。
-    shutil.copytree(new_data / edition, old_data / edition)
+    shutil.copytree(version_dir(draft, edition), old_data / "译文" / language / edition)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_bytes(encode({"base": "source", "pending": {}}))
     old_meta["edition_languages"] = dict(existing, **{edition: language})
@@ -308,13 +308,13 @@ def prepare(book, repo, key, edition, rights, patch, append=False):
         else:
             # 原已发布文件不重新暂存；只更新清单、元数据及明确追加的版次。
             git(stage, "add", "-f", "--", "catalog.json", f"{book_path}/manifest.json",
-                f"{book_path}/数据/项目.json", f"{book_path}/数据/{edition}",
+                f"{book_path}/数据/项目.json", version_dir(folder, edition).relative_to(stage).as_posix(),
                 f"{book_path}/数据/参考/版本继承/{edition}.json", f"{book_path}/RIGHTS/{edition}.md")
         if append:
             # 校验 Git 索引里即将提交的字节与清单声明一致，而非只查工作区。
             for name in ("catalog.json", f"{book_path}/manifest.json", f"{book_path}/数据/项目.json",
                          f"{book_path}/数据/参考/版本继承/{edition}.json",
-                         *[f"{book_path}/数据/{edition}/{f.name}" for f in (folder / "数据" / edition).glob("*.json")]):
+                         *[f.relative_to(stage).as_posix() for f in version_dir(folder, edition).glob("*.json")]):
                 if git(stage, "show", ":" + name) != (stage / name).read_bytes():
                     raise ValueError("Git 属性转换将破坏清单校验：" + name)
         diff = stage / "prepared.patch"
