@@ -131,9 +131,14 @@ def exercise(browser, enabled):
     # Reload simulates a new UI session sharing the mock Rust disk store.
     page.reload()
     expect(page.locator(f"#grid [data-book-id='{downloaded_id}']")).to_be_visible()
+    read_log_start = len(fixture.api_log)
     page.locator(f"#grid [data-book-id='{downloaded_id}'] .book-link").click()
-    expect(page.locator("#reader")).to_be_visible()
-    assert any("/chapter/C001" in p for _,p in fixture.api_log)
+    # The reader wrapper has fixed-position children, so its own bounding box
+    # may be empty even while the chapter is visibly rendered.
+    expect(page.locator("#reader-wrap #content").get_by_text("B 的第一章", exact=True)).to_be_visible()
+    assert not page.locator("#reader").evaluate("(el)=>el.hidden")
+    assert urlsplit(page.url).fragment == f"/read/{downloaded_id}/C001/~private"
+    assert ("GET", f"/api/book/{downloaded_id}/chapter/C001") in fixture.api_log[read_log_start:]
     # No direct fallback to remote browser-side fetch.
     assert not external, external
     page.close()
