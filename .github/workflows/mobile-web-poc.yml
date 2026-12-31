@@ -55,14 +55,18 @@ jobs:
       - name: Stage shared Web assets and build Rust JNI libraries
         run: |
           python3 mobile/tool/stage_web_poc.py
-          flutter_path="$(dirname "$(dirname "$(command -v flutter)")")"
-          ndk_version=$(grep -RhoE 'ndkVersion[^"0-9]*"[0-9]+\.[0-9]+\.[0-9]+"' "$flutter_path/packages/flutter_tools/gradle" | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)
-          if [ -z "$ndk_version" ]; then
-            ndk_version=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)
-          fi
+          ndk_version=$(sed -nE 's/^[[:space:]]*val ndkVersion: String = "([0-9.]+)".*/\1/p' "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt")
           test -n "$ndk_version"
-          sdkmanager "ndk;$ndk_version" "cmake;3.22.1"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager=$(find -L "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          fi
+          test -x "$sdkmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;$ndk_version" "cmake;3.22.1"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk_version"
+          export ANDROID_NDK="$ANDROID_NDK_HOME" ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          test -f "$ANDROID_NDK_HOME/source.properties"
+          test -d "$ANDROID_NDK_HOME/toolchains/llvm"
           cargo install cargo-ndk --locked
           bash mobile/tool/build_android_ipc.sh
       - name: Build separate experimental APK
