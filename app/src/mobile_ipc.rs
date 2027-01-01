@@ -6,7 +6,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http_body_util::{BodyExt, Limited};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path, sync::{Mutex, OnceLock}, net::SocketAddr, time::Duration, ffi::{CStr, CString, c_char}};
+use std::{collections::BTreeMap, path::Path, sync::{Mutex, OnceLock, RwLock}, net::SocketAddr, time::Duration, ffi::{CStr, CString, c_char}};
 use tower::ServiceExt;
 use tokio::runtime::Runtime;
 
@@ -160,9 +160,10 @@ pub(crate) async fn test_catalog_json(router: Router, input: serde_json::Value, 
     Ok((response.status, json))
 }
 
-struct Running { rt: Runtime, router: Router, mode: Mode }
-static RUNNING: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
-fn running() -> &'static Mutex<Option<Running>> { RUNNING.get_or_init(|| Mutex::new(None)) }
+mod transfer;
+struct Running { rt: Runtime, router: Router, mode: Mode, transfer: Option<Mutex<transfer::Transfer>> }
+static RUNNING: OnceLock<RwLock<Option<Running>>> = OnceLock::new();
+fn running() -> &'static RwLock<Option<Running>> { RUNNING.get_or_init(|| RwLock::new(None)) }
 fn c_json(value: serde_json::Value) -> *mut c_char { CString::new(value.to_string()).expect("JSON escapes NUL").into_raw() }
 fn ffi_result(result: Result<Result<serde_json::Value, String>, Box<dyn std::any::Any + Send>>) -> *mut c_char {
     c_json(match result {
@@ -186,12 +187,13 @@ fn start(root: *const c_char, mode: Mode) -> *mut c_char {
         if root.is_null() { return Err("missing sandbox".into()) }
         let root = Path::new(unsafe { CStr::from_ptr(root) }.to_str().map_err(|_| "invalid UTF8 sandbox")?);
         if !root.is_absolute() { return Err("sandbox must be absolute".into()) }
-        let mut slot = running().lock().map_err(|_| "adapter unavailable")?;
+        let mut slot = running().write().map_err(|_| "adapter unavailable")?;
         if slot.is_some() { return Err("adapter already started".into()) }
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().map_err(|_| "runtime startup failed")?;
         if mode == Mode::Catalog { crate::mobile_sandbox::install_web(root).map_err(|_| "bundled UI unavailable")?; }
         let state = (if mode == Mode::Catalog { make_catalog_state(root) } else { make_state(root) }).map_err(|_| "sandbox init failed")?;
-        *slot = Some(Running { rt, router: build_router(state), mode });
+        let transfer = if mode==Mode::Catalog {Some(Mutex::new(transfer::Transfer::new(root).map_err(|_| "staging unavailable")?))} else {None};
+        *slot = Some(Running { rt, router: build_router(state), mode, transfer });
         Ok(serde_json::json!({"transport":"native-ipc","protocol":1,"catalog":mode == Mode::Catalog}))
     }))
 }
@@ -209,20 +211,27 @@ fn request(ptr: *const u8, len: usize, allow_mutation: bool) -> *mut c_char {
     ffi_result(std::panic::catch_unwind(|| {
         if ptr.is_null() || len > MAX_INPUT { return Err("request too large or missing".into()) }
         let input = unsafe { std::slice::from_raw_parts(ptr, len) };
-        let slot = running().lock().map_err(|_| "adapter unavailable")?;
+        let slot = running().read().map_err(|_| "adapter unavailable")?;
         let r = slot.as_ref().ok_or("adapter not started")?;
+        if allow_mutation && let Some(transfer) = &r.transfer {
+            let v: IpcRequest = serde_json::from_slice(input).map_err(|_| "invalid request")?;
+            if v.path.get(1).is_some_and(|s|s=="transfer") {
+                let out = transfer.lock().map_err(|_| "transfer unavailable")?.handle(v);
+                return serde_json::to_value(out).map_err(|_| "response serialization failed".into());
+            }
+        }
         let out = r.rt.block_on(dispatch(r.router.clone(), input, r.mode, allow_mutation))?;
         serde_json::to_value(out).map_err(|_| "response serialization failed".into())
     }))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn ob_ipc_health() -> bool {
-    std::panic::catch_unwind(|| running().lock().map(|s| s.is_some()).unwrap_or(false)).unwrap_or(false)
+    std::panic::catch_unwind(|| running().read().map(|s| s.is_some()).unwrap_or(false)).unwrap_or(false)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn ob_ipc_stop() -> bool {
     std::panic::catch_unwind(|| {
-        let Ok(mut slot) = running().lock() else { return false };
+        let Ok(mut slot) = running().write() else { return false };
         if let Some(Running { rt, router, .. }) = slot.take() { drop(router); rt.shutdown_timeout(Duration::from_secs(2)); }
         true
     }).unwrap_or(false)

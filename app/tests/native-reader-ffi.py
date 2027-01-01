@@ -1,0 +1,169 @@
+"""Chromium plus actual bundled Rust CDylib. Only OS dispatch and pickers are simulated."""
+
+import zipfile
+import base64, ctypes as c, json, os, tempfile, urllib.parse as u, shutil
+from pathlib import Path
+from playwright.sync_api import sync_playwright, expect
+
+lib = c.CDLL(os.environ["OPENBOOK_NATIVE_LIB"])
+
+
+def call(fn, *args):
+    fn.restype = c.c_void_p
+    ptr = fn(*args)
+    try:
+        d = json.loads(c.string_at(ptr))
+        assert d["ok"], d
+        return d["result"]
+    finally:
+        lib.ob_ipc_string_free(c.c_void_p(ptr))
+
+
+def request(path):
+    url = u.urlsplit(path)
+    parts = [u.unquote(i) for i in url.path.split("/") if i]
+    q = dict(u.parse_qsl(url.query, keep_blank_values=True))
+    q.pop("v", None)
+    b = json.dumps(dict(method="GET", path=parts, query=q)).encode()
+    return call(lib.ob_ipc_request, b, c.c_size_t(len(b)))
+
+
+with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
+    root = Path(td)
+    book = root / "fixture/数据"
+    for path, data in [
+        (
+            "项目.json",
+            dict(
+                schema=2,
+                title="Runtime fixture",
+                author="Test",
+                edition="V1",
+                source_language="en",
+                target_language="zh",
+                start="C001",
+                tags=["文学"],
+            ),
+        ),
+        (
+            "原文/C001.json",
+            [
+                dict(id="C001-B0001", kind="heading", level=1, text="Runtime fixture"),
+                dict(
+                    id="C001-B0002",
+                    kind="paragraph",
+                    text="Runtime WebView cold-start content",
+                ),
+            ],
+        ),
+        (
+            "译文/zh/V1/C001.json",
+            {"C001-B0001": "Runtime fixture", "C001-B0002": "真实 WebView 冷启动正文"},
+        ),
+    ]:
+        file = book / path
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_text(json.dumps(data))
+    assert call(lib.ob_ipc_start_catalog, td.encode())["catalog"]
+    origin = "https://appassets.androidplatform.net"
+    package = root / "book.zip"
+    with zipfile.ZipFile(package, "w") as z:
+        for f in book.rglob("*.json"):
+            z.write(f, str(f.relative_to(root)))
+        z.writestr("fixture/数据/资源/extra.txt", b"x" * 100000)
+    browser = p.chromium.launch(
+        executable_path=os.environ.get("OPENBOOK_TEST_CHROMIUM")
+        or shutil.which("chromium"),
+        args=["--no-sandbox"],
+    )
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+
+    def assets(route):
+        if not route.request.url.startswith(origin + "/"):
+            raise Exception(route.request.url)
+        r = request(route.request.url)
+        route.fulfill(
+            status=r["status"],
+            headers=r["headers"],
+            body=base64.b64decode(r["body_b64"]),
+        )
+
+    def bridge(source, req):
+        if req["method"] != "GET":
+            assert req["method"] == "POST" and req["path"].startswith("/api/transfer/")
+            packet = dict(method="POST", path=req["path"][1:].split("/"))
+            if "body" in req:
+                packet["body_b64"] = req["body"]
+            b = json.dumps(packet).encode()
+            return {
+                "id": req["id"],
+                "result": call(lib.ob_ipc_mutation, b, c.c_size_t(len(b))),
+            }
+        return {"id": req["id"], "result": request(req["path"])}
+
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda m: print(m.text[:150]) if m.type == "error" else None)
+    page.route("**/*", assets)
+    page.expose_binding("nativeMessage", bridge)
+    page.add_init_script(
+        """window.openBookRead={postMessage(raw){window.nativeMessage(JSON.parse(raw)).then(r=>this.onmessage({data:JSON.stringify(r)}))}}"""
+    )
+    page.goto(origin)
+    page.set_default_timeout(10000)
+    page.locator("#shelves [data-shelf=local]").click()
+    page.locator("#advancedSearch>summary").click()
+    page.locator("#sourcesButton").click()
+    expect(page.locator("#nativeImport")).to_be_visible()
+    expect(page.locator("#publicCatalog")).not_to_have_attribute("aria-busy", "true")
+    page.locator("#nativeZip").set_input_files(package)
+    expect(page.locator("#copiesStatus")).to_have_text("已导入私人书架", timeout=10000)
+    page.locator("#closeSources").click()
+    page.locator("#grid .book-link").first.click()
+    expect(page.locator("#content")).to_contain_text("真实 WebView 冷启动正文")
+    page.locator("#mode-en").click()
+    expect(page.locator("#content")).to_contain_text(
+        "Runtime WebView cold-start content"
+    )
+    page.locator("#mode-zh").click()
+    page.locator("#size").click()
+    page.locator("#preferences button[data-view=desk]").click()
+    page.locator("#preferences button[aria-label=关闭]").click()
+    editor = page.locator("#content [contenteditable=true]").last
+    editor.fill("独立草稿")
+    editor.blur()
+    page.wait_for_function(
+        "Object.entries(localStorage).some(([k,v])=>k.startsWith('obl.edits.')&&v.includes('独立草稿'))"
+    )
+    page.goto("about:blank")
+    assert lib.ob_ipc_stop()
+    assert call(lib.ob_ipc_start_catalog, td.encode())["catalog"]
+    page.goto(origin)
+    page.locator("#grid .book-link").first.click()
+    expect(page.locator("#content")).to_contain_text("独立草稿")
+    page.locator("#exportDraft").evaluate("el=>el.click()")
+
+    def exported(ext):
+        for _ in range(100):
+            files = list((root / "transfer").glob("*." + ext))
+            if files:
+                return files[0]
+            page.wait_for_timeout(100)
+        raise AssertionError("no " + ext + " export")
+
+    assert "独立草稿" in exported("json").read_text()
+    page.locator("#exportWord").evaluate("el=>el.click()")
+    page.locator("#word-translation").click()
+    with zipfile.ZipFile(exported("docx")) as z:
+        assert "独立草稿" in z.read("word/document.xml").decode()
+    book = next((root / "books").glob("import-*")) / "数据"
+    assert (
+        json.loads((book / "译文/zh/V1/C001.json").read_text())["C001-B0002"]
+        == "真实 WebView 冷启动正文"
+    )
+    print(
+        "PASS Rust + Chromium ZIP import, reading, reference, private draft reload, JSON and DOCX staged"
+    )
+    assert not errors, errors
+    browser.close()
+    lib.ob_ipc_stop()

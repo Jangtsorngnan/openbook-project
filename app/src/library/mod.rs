@@ -1,3 +1,5 @@
+#[cfg(feature = "mobile-ipc")]
+pub(crate) mod package;
 mod protocol;
 #[cfg(test)]
 mod tests;

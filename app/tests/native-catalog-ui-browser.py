@@ -93,6 +93,9 @@ def exercise(browser, enabled):
 
     page.route("**/*",reply)
     page.goto(ORIGIN+"/")
+    if enabled:
+        expect(page.locator("#shelves [data-shelf=local]")).to_have_attribute("aria-pressed","true")
+        page.locator("#shelves [data-shelf=catalog]").click()
     expect(page.locator("#grid")).to_be_visible() if not enabled else expect(page.locator("#publicCatalog")).to_be_visible()
     if not enabled:
         expect(page.locator("#shelves [data-shelf=local]")).to_be_visible()

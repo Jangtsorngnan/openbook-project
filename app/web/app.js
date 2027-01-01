@@ -6,13 +6,13 @@ const ipcLab = (location.protocol === 'openbook-app:' && location.hostname === '
 let nativeCatalogEnabled = false;
 if (ipcLab) {
   document.documentElement.classList.add('ipc-lab');
-  // Do not ask for real files, bookmarks, external sources or model credentials.
-  document.querySelectorAll('input[type=file]').forEach(input=>{input.disabled=true;});
+  // Only the ZIP picker is wired to a user-authorized system action.
+  document.querySelectorAll('input[type=file]:not(#nativeZip)').forEach(input=>{input.disabled=true;});
   document.addEventListener('click',event=>{
     if(event.target instanceof Element&&!nativeCatalogEnabled&&event.target.closest('#sourcesButton,#sourcesDialog')){
       event.preventDefault();event.stopImmediatePropagation();
     }
-    if(event.target instanceof Element&&event.target.closest('input[type=file],#account,#reviewButton,#aiEnabled,#aiOpenShortcut,#aiToggleShelf,#aiToggleReader,#selection-ask-ai,#blk-ask-ai')) {
+    if(event.target instanceof Element&&event.target.closest('input[type=file]:not(#nativeZip),#account,#reviewButton,#aiEnabled,#aiOpenShortcut,#aiToggleShelf,#aiToggleReader,#selection-ask-ai,#blk-ask-ai')) {
       event.preventDefault();event.stopImmediatePropagation();
     }
   },true);
@@ -804,7 +804,7 @@ function drawShelf(){
   }
   $('#shelfName').textContent=shelf==='local'?'私人书架':'公共书架';
   $('#sourcesButton').hidden=ipcLab&&!nativeCatalogEnabled;
-  $('#sourcesButton').textContent=shelf==='local'?(ipcLab?'订阅与副本':'导入与订阅'):'添加订阅';
+  $('#sourcesButton').textContent=shelf==='local'?'导入与订阅':'添加订阅';
   $('#sourceBrowse').hidden=!catalogView;
   $('#publicSourcePicker').hidden=shelf!=='catalog'||!browserMode||$('#publicSourcePicker').options.length<2;
   const sourceAvailability=$('#sourceAvailability');

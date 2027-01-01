@@ -1,7 +1,8 @@
 package dev.openbook.openbook_mobile
 
 import android.app.AlertDialog
-import android.content.Context
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -29,6 +30,7 @@ import java.util.Locale
 
 // Origin-scoped typed bridge, no TCP listener. The gate has one active isolated root.
 internal object IpcNative {
+    private val access = java.util.concurrent.locks.ReentrantReadWriteLock()
     private var active = false
     private var loaded = false
     private var owner: Any? = null
@@ -38,10 +40,9 @@ internal object IpcNative {
     private external fun healthCore(): Boolean
     private external fun stopCore(): Boolean
 
-    @Synchronized
-    fun start(root: File, token: Any, catalog: Boolean): Boolean {
-        if (active) return false
-        return try {
+    fun start(root: File, token: Any, catalog: Boolean): Boolean = access.write {
+        if (active) return@write false
+        try {
             if (!loaded) {
                 System.loadLibrary("openbook_ipc_jni")
                 loaded = true
@@ -62,10 +63,9 @@ internal object IpcNative {
         }
     }
 
-    @Synchronized
-    fun request(payload: JSONObject, token: Any, mutation: Boolean = false): JSONObject? {
-        if (!active || owner !== token) return null
-        return try {
+    fun request(payload: JSONObject, token: Any, mutation: Boolean = false): JSONObject? = access.read {
+        if (!active || owner !== token) return@read null
+        try {
             val bytes = requestCore(payload.toString().toByteArray(Charsets.UTF_8), mutation)
                 ?: return null
             if (bytes.size > 6 * 1024 * 1024) return null
@@ -75,11 +75,11 @@ internal object IpcNative {
         }
     }
 
-    @Synchronized
-    fun stop(token: Any) {
-        if (!active || owner !== token) return
+    fun stop(token: Any): Unit = access.write {
+        if (!active || owner !== token) return@write
         try {
             stopCore()
+            Unit
         } finally {
             active = false
             owner = null
@@ -133,7 +133,7 @@ internal object IpcWebGate {
         return payload
     }
 
-    data class BridgeCall(val id: String, val payload: JSONObject, val summary: String?)
+    data class BridgeCall(val id: String, val payload: JSONObject, val summary: String?, val export: String? = null)
 
     // Only the main document may request typed /api reads. Native confirmation
     // uses the exact validated path/body before it calls the mutation ABI.
@@ -162,6 +162,20 @@ internal object IpcWebGate {
             if (names.any { uri.getQueryParameters(it).size != 1 }) return null
             if (mutation) {
                 if (names.isNotEmpty()) return null
+                if (method == "POST" && parts.size == 6 && parts[1] == "transfer") {
+                    val ext = parts[2]
+                    if (ext !in setOf("zip", "json", "docx") || !parts[3].matches(Regex("[a-f0-9]{32}")) ||
+                        (parts[4].toLongOrNull() ?: return null) !in 1L..167772160L) return null
+                    if (parts[5] == "finish") {
+                        if (envelope.has("body")) return null
+                        return if (ext == "zip") BridgeCall(id, out, "将所选书籍包导入私人书架？")
+                        else BridgeCall(id, out, null, parts[3] + "." + ext)
+                    }
+                    if ((parts[5].toLongOrNull() ?: return null) !in 0L..167772160L) return null
+                    val data = envelope.get("body") as? String ?: return null
+                    if (data.length !in 1..65536) return null
+                    return BridgeCall(id, out.put("body_b64", data), null)
+                }
                 val source = Regex("[a-f0-9]{64}")
                 val validSource = parts.getOrNull(2)?.matches(source) == true
                 val validCopy = parts.getOrNull(3)?.matches(Regex("r[a-f0-9]{64}")) == true
@@ -276,11 +290,13 @@ internal object IpcWebGate {
 
 
 @Suppress("DEPRECATION")
-internal class IpcWebView(private val context: Context, root: File, private val catalog: Boolean) {
+internal class IpcWebView(private val context: android.app.Activity, private val root: File, private val catalog: Boolean) {
     companion object {
         // One ordered lifecycle worker owns Rust start/stop, neither blocks UI.
         private val lifecycle = Executors.newSingleThreadExecutor()
+        private val readers = Executors.newFixedThreadPool(3)
     }
+    val documents = DocumentAccess(context, lifecycle)
     private val rootView = FrameLayout(context)
     private val status = TextView(context).apply { text = "正在打开书架…" }
     private val main = Handler(Looper.getMainLooper())
@@ -343,7 +359,11 @@ internal class IpcWebView(private val context: Context, root: File, private val 
                 filePathCallback: ValueCallback<Array<Uri>>?,
                 fileChooserParams: FileChooserParams?
             ): Boolean {
-                filePathCallback?.onReceiveValue(null)
+                if (filePathCallback != null && webView === web && !disposed && catalog &&
+                    webView?.url?.let { IpcWebGate.isNavigation(Uri.parse(it)) } == true &&
+                    fileChooserParams?.acceptTypes?.any { it == ".zip" || it == "application/zip" } == true
+                ) documents.open(filePathCallback)
+                else filePathCallback?.onReceiveValue(null)
                 return true
             }
         }
@@ -421,11 +441,17 @@ internal class IpcWebView(private val context: Context, root: File, private val 
 
     private fun dispatchBridge(call: IpcWebGate.BridgeCall, reply: JavaScriptReplyProxy) {
         bridgePending++
-        lifecycle.execute {
-            val output = if (disposed) null else IpcNative.request(call.payload, ownerToken, call.summary != null)
+        val mutation = call.payload.getString("method") in setOf("POST", "DELETE")
+        val worker = if (mutation) lifecycle else readers
+        worker.execute {
+            val output = if (disposed) null else IpcNative.request(call.payload, ownerToken, mutation)
             main.post {
                 bridgePending--
-                if (!disposed) sendBridge(reply, call.id, output, "IPC request failed")
+                if (!disposed && call.export != null && output?.optJSONObject("result")?.optInt("status") == 200) {
+                    documents.save(File(root, "transfer/" + call.export)) { saved ->
+                        sendBridge(reply, call.id, if (saved) output else null, "已取消或无法保存文件")
+                    }
+                } else if (!disposed) sendBridge(reply, call.id, output, "IPC request failed")
             }
         }
     }
@@ -444,6 +470,7 @@ internal class IpcWebView(private val context: Context, root: File, private val 
     private fun detachWebView() {
         val view = web ?: return
         web = null
+        documents.cancel()
         consent?.dismiss()
         consent = null
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))

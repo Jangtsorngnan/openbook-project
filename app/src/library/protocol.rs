@@ -124,7 +124,7 @@ pub(super) fn safe_root_revision(revision: &str) -> bool {
     revision.chars().count() <= 120 && safe_part(revision)
 }
 
-fn safe_path(path: &str) -> bool {
+pub(super) fn safe_path(path: &str) -> bool {
     path.len() <= 600 && path.split('/').count() <= 12 && path.split('/').all(safe_part)
 }
 
@@ -206,8 +206,8 @@ pub fn parse_catalog(data: &[u8]) -> Result<Catalog, ApiError> {
 
 #[derive(Deserialize, Serialize)]
 pub struct Manifest {
-    schema: u32,
-    id: String,
+    pub(super) schema: u32,
+    pub(super) id: String,
     pub edition: String,
     pub chapters: Vec<String>,
     pub bytes: u64,
@@ -223,10 +223,15 @@ pub struct ManifestFile {
 
 impl Manifest {
     pub fn validate(&self, book: &Entry) -> Result<(), ApiError> {
+        if self.id != book.id || self.bytes != book.bytes {
+            return Err(ApiError::bad_request("清单与目录不符"));
+        }
+        self.validate_files()
+    }
+
+    pub(super) fn validate_files(&self) -> Result<(), ApiError> {
         let invalid = || ApiError::bad_request("书籍清单与目录或文件规范不符");
         if self.schema != 1
-            || self.id != book.id
-            || self.bytes != book.bytes
             || !safe_part(&self.edition)
             || self.chapters.is_empty()
             || self.chapters.len() > OFFLINE_MAX_FILES

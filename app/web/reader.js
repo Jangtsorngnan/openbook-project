@@ -1277,9 +1277,8 @@ const Reader=(() => {
       const {blob,missing}=await makeWord({title:book.name,author:book.author,chapters,bilingual,image,dedication});
       check();
       if(missing&&!confirm(missing+' 处缺译，将保留原文。继续导出？'))return;
-      const a=document.createElement('a');
-      a.download=book.name+'_'+(bilingual?'双语对照':'当前译本')+'_'+book.edition+(missing?'_部分未译':'')+'.docx';
-      a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      const filename=book.name+'_'+(bilingual?'双语对照':'当前译本')+'_'+book.edition+(missing?'_部分未译':'')+'.docx';
+      await OpenBookTransport.save(blob,filename);
       dialog.close();
     }catch(err){if(isOpen()){dialog.close();toast(err.message||'无法导出 Word',true)}}
     finally{if(session===wordSession)wordBusy(false)}
@@ -1375,8 +1374,8 @@ const Reader=(() => {
       }
       const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
       if(blob.size>16*1024*1024)throw Error('改稿包超过 16 MiB，请减少修改后重试');
-      const a=document.createElement('a');a.download=book.name+'-'+target+'.json';
-      a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+      const filename=book.name+'-'+target+'.json';
+      await OpenBookTransport.save(blob,filename);
     }catch(err){if(mode)throw err;toast(err.message||'无法导出修改',true)}
     finally{button.disabled=false}
   }

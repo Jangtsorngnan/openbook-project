@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=30"><link rel="stylesheet" href="/web/reader.css?v=44"><link rel="stylesheet" href="/web/ai.css?v=9"><script defer src="/web/server-transport.js?v=1"></script><script defer src="/web/reader.js?v=65m10"></script>
-<script defer src="/web/offline-client.js?v=2"></script><script defer src="/web/app.js?v=82"></script><script defer src="/web/library-sources.js?v=34"></script><script defer src="/web/ai.js?v=14"></script></head>
+<link rel="icon" href="/web/icon.svg"><title>OpenBook Project</title><link rel="stylesheet" href="/web/style.css?v=30"><link rel="stylesheet" href="/web/reader.css?v=44"><link rel="stylesheet" href="/web/ai.css?v=9"><script defer src="/web/server-transport.js?v=2"></script><script defer src="/web/reader.js?v=65m11"></script>
+<script defer src="/web/offline-client.js?v=3"></script><script defer src="/web/app.js?v=83"></script><script defer src="/web/library-sources.js?v=35"></script><script defer src="/web/ai.js?v=14"></script></head>
 <body>
 <header id="shelfBar"><div class="bar">
 <a href="#/" class="logo" aria-label="返回书架"><svg width="32" height="28" viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M18 7Q11 2 2 4v18q9-2 16 3 7-5 16-3V4Q25 2 18 7v18M6 8q5-1 9 2m6 0q4-3 9-2"/></svg><b>开放书库</b></a>
@@ -59,6 +59,7 @@
 <dialog id="sourcesDialog" aria-labelledby="sourcesTitle">
   <div class="dlgTitle"><b id="sourcesTitle">导入与订阅</b><button type="button" id="closeSources" aria-label="关闭">×</button></div>
   <div class="sources-body">
+    <label id="nativeImport" class="source-button" hidden>导入书籍包<input class="source-file" id="nativeZip" type="file" accept=".zip,application/zip"></label>
     <section id="browserImport" hidden aria-labelledby="privateImportTitle">
       <h3 id="privateImportTitle">本地书库</h3>
       <div id="privateDirectory" hidden>

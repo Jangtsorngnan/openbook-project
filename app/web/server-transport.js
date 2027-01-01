@@ -71,7 +71,38 @@
       return new Response(body, {status:result.status, headers:result.headers});
     } finally { removeAbort(); if (id !== undefined) androidPending.delete(id); }
   }
+  let transferring = false;
+  async function transfer(blob, ext) {
+    if (!(isIOS || isAndroid) || !['json','docx','zip'].includes(ext)) throw unavailable();
+    if (transferring) throw Error('已有文件正在传输');
+    if (!blob.size || blob.size > 160 * 1024 * 1024) throw Error('请提供 160 MiB 以内的非空文件');
+    transferring = true;
+    try {
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n=>n.toString(16).padStart(2,'0')).join('');
+      const prefix = '/api/transfer/'+ext+'/'+id+'/'+blob.size+'/';
+      async function send(offset, body) {
+        const response = await nativeRequest(prefix+offset, {method:'POST', body});
+        if (!response.ok) throw Error((await response.json()).detail || '文件传输失败');
+      }
+      for (let at=0; at<blob.size; at+=49152) {
+        const bytes = new Uint8Array(await blob.slice(at,at+49152).arrayBuffer());
+        let raw = '';
+        for(let n=0; n<bytes.length; n+=4096) raw += String.fromCharCode(...bytes.subarray(n,n+4096));
+        await send(at,btoa(raw));
+      }
+      await send('finish');
+    } finally { transferring = false; }
+  }
+  async function save(blob, name) {
+    if (isIOS || isAndroid) return transfer(blob, name.endsWith('.docx') ? 'docx' : 'json');
+    const a=document.createElement('a');
+    a.download=name;
+    a.href=URL.createObjectURL(blob);
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  }
   window.OpenBookTransport = Object.freeze({
+    save, importPackage: file=>transfer(file,'zip'),
     native: isIOS || isAndroid,
     request: (path, options) => (isIOS || isAndroid) ? nativeRequest(path, options) : fetch(path, options)
   });

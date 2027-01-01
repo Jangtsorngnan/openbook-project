@@ -356,14 +356,24 @@
     }catch(e){workStatus.textContent=e.message}
     finally{btn.disabled=false}
   };
+  $('#nativeZip').onchange=event=>{
+    const input=event.target,file=input.files[0];
+    input.value='';
+    if(!ipcLab||!nativeCatalogEnabled||!file||busy)return;
+    mutate('正在校验书籍包…',async()=>{
+      await OpenBookTransport.importPackage(file);
+      await route();
+    },'已导入私人书架');
+  };
   $('#importLocalBooks').onchange=e=>browserImport(e.target);
   $('#importLocalFiles').onchange=e=>browserImport(e.target);
   $('#sourcesButton').onclick=()=>{
     $('#copiesStatus').textContent='';
     const personal=shelf==='local';
     if(ipcLab&&!nativeCatalogEnabled)return;
-    $('#sourcesTitle').textContent=personal?(ipcLab?'订阅与副本':'导入与订阅'):'添加订阅';
+    $('#sourcesTitle').textContent=personal?'导入与订阅':'添加订阅';
     $('#sourceCopies').hidden=!personal;
+    $('#nativeImport').hidden=!ipcLab||!nativeCatalogEnabled||!personal;
     $('#browserImport').hidden=ipcLab||!personal;
     $('#sourceOptions').open=!personal;
     $('#clearCatalog').hidden=browserMode;

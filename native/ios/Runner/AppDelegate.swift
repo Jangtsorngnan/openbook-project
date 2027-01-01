@@ -167,6 +167,18 @@ enum IPCRoute {
     func source(_ value: String) -> Bool { value.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil }
     func book(_ value: String) -> Bool { value.range(of: "^[A-Za-z0-9._-]{1,120}$", options: .regularExpression) != nil }
     let read = ["GET", "HEAD"].contains(method)
+    if method == "POST", segments.count == 6, segments[0] == "api", segments[1] == "transfer",
+       parts.percentEncodedQuery == nil, ["zip","json","docx"].contains(segments[2]),
+       segments[3].utf8.count == 32, segments[3].allSatisfy({ $0.isASCII && $0.isHexDigit }),
+       let size = Int(segments[4]), (1...167772160).contains(size) {
+      var packet: [String: Any] = ["method": method, "path": segments]
+      if segments[5] == "finish", body["body"] == nil { return packet }
+      guard let offset = Int(segments[5]), (0..<size).contains(offset),
+            let data = body["body"] as? String, (1...65536).contains(data.utf8.count)
+        else { throw IPCFailure.invalidRequest }
+      packet["body_b64"] = data
+      return packet
+    }
     let libraries = segments.count >= 2 && segments[0] == "api" && segments[1] == "libraries"
     let catalogRoute = libraries && segments.count == 4 && source(segments[2]) && segments[3] == "catalog"
     let copyBook = libraries && segments.count >= 5 && source(segments[2]) && segments[3] == "books" && book(segments[4])
@@ -257,8 +269,39 @@ enum IPCRoute {
   }
 }
 
-private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithReply {
-  private let queue = DispatchQueue(label: "dev.openbook.ipc.rust")
+private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithReply, UIDocumentPickerDelegate {
+  private var sandbox: URL?
+  private var exportCompletion: ((Bool) -> Void)?
+
+  private func export(_ name: String, from controller: UIViewController?,
+                      completion: @escaping (Bool) -> Void) {
+    guard let sandbox else { completion(false); return }
+    let source = sandbox.appendingPathComponent("transfer").appendingPathComponent(name)
+    let cleanup = { (ok: Bool) in
+      try? FileManager.default.removeItem(at: source)
+      completion(ok)
+    }
+    guard let controller, controller.presentedViewController == nil, exportCompletion == nil
+      else { cleanup(false); return }
+    let picker = UIDocumentPickerViewController(forExporting: [source], asCopy: true)
+    exportCompletion = cleanup
+    picker.delegate = self
+    controller.present(picker, animated: true)
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    let done = exportCompletion
+    exportCompletion = nil
+    done?(false)
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    let done = exportCompletion
+    exportCompletion = nil
+    done?(!urls.isEmpty)
+  }
+
+  private let queue = DispatchQueue(label: "dev.openbook.ipc.rust", attributes: .concurrent)
   private var rust: RustIPC? // Accessed on queue only.
   private var tasks = Set<ObjectIdentifier>() // Accessed on main only.
   private var closed = false // Accessed on main only.
@@ -268,7 +311,8 @@ private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler, WKScriptMess
 
   func start(root: URL, catalog: Bool, completion: @escaping (Bool) -> Void) {
     self.catalog = catalog
-    queue.async {
+    self.sandbox = root
+    queue.async(flags: .barrier) {
       do {
         let service = try RustIPC()
         try service.start(root: root, catalog: catalog)
@@ -284,7 +328,7 @@ private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler, WKScriptMess
     guard !closed else { return }
     closed = true
     tasks.removeAll()
-    queue.async {
+    queue.async(flags: .barrier) {
       self.rust?.stop()
       self.rust = nil
     }
@@ -292,7 +336,7 @@ private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler, WKScriptMess
 
   // Native read transport for WebKit custom-scheme pages. Only the main
   // bundled document may invoke it, and the scheme task and script bridge
-  // share the same strict Rust route validation and serial service.
+  // share the same Rust route validation and lifetime barriers.
   func userContentController(_ userContentController: WKUserContentController,
       didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
     guard !closed, pendingReads < 8, message.name == "openBookRead",
@@ -310,6 +354,18 @@ private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler, WKScriptMess
             let method = payload["method"] as? String else {
         replyHandler(nil, "已有操作等待确认"); return
       }
+      let transfer = segments.count == 6 && segments[1] == "transfer"
+      if transfer && (segments[5] != "finish" || segments[2] != "zip") {
+        mutationPending = true
+        dispatchScript(payload, mutation: true) { response, error in
+          guard segments[5] == "finish", let reply = response as? [String: Any],
+                reply["status"] as? Int == 200 else { replyHandler(response, error); return }
+          self.export(segments[3] + "." + segments[2], from: controller) { saved in
+            if saved { replyHandler(response, nil) } else { replyHandler(nil, "已取消或无法保存文件") }
+          }
+        }
+        return
+      }
       var presenter = controller
       while let presented = presenter.presentedViewController { presenter = presented }
       mutationPending = true
@@ -318,6 +374,7 @@ private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler, WKScriptMess
          let bytes = Data(base64Encoded: encoded),
          let json = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: String],
          let url = json["url"], let name = json["name"] { detail = "添加订阅：" + name + "\n" + url }
+      if transfer { detail = "将所选书籍包导入私人书架？" }
       let alert = UIAlertController(title: "确认书库操作", message: detail, preferredStyle: .alert)
       alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
         self.mutationPending = false; replyHandler(nil, "已取消")

@@ -18,6 +18,11 @@ class MainActivity : Activity() {
         reader = IpcWebView(this, root, true).also { setContentView(it.getView()) }
     }
 
+    override fun onActivityResult(code: Int, result: Int, data: android.content.Intent?) {
+        super.onActivityResult(code, result, data)
+        reader?.documents?.result(code, result, data)
+    }
+
     override fun onDestroy() {
         reader?.dispose()
         reader = null
