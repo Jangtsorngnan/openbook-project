@@ -382,4 +382,49 @@ class IpcWebRuntimeTest {
         assertEquals(1, originals.size)
         assertFalse(originals.single().contains(editMarker))
     }
+
+    @Test fun systemTxtImport() {
+        val w=web(launch()); ready(w)
+        val title="OpenBook-plain-${nonce}"
+        val file="$title.txt"
+        val marker="离线TXT正文验证"
+        js(w,"""document.querySelector('#shelves [data-shelf=local]').click();
+            document.querySelector('#advancedSearch').open=true;
+            document.querySelector('#sourcesButton').click();true""")
+        waitFor("TXT panel") { js(w,"""document.querySelector('#sourcesDialog').open &&
+            !document.querySelector('#importWork').hidden &&
+            !document.querySelector('#publicCatalog').hasAttribute('aria-busy')""") == true }
+        js(w,"document.querySelector('#importWork').open=true;true")
+        fun count() = async(w,"""return (await (await OpenBookTransport.request('/api/books')).json())
+            .books.filter(x=>x.title===${JSONObject.quote(title)}).length;""").getInt("value")
+        assertEquals(0,count())
+        physicalTap(w,"#importWork .work-local label")
+        val cancelled=documentPicker(); cancelled.pressBack()
+        waitFor("cancelled TXT picker") { cancelled.currentPackageName == ctx.packageName }
+        assertEquals(0,count())
+        physicalTap(w,"#importWork .work-local label")
+        val picker=documentPicker(); downloads(picker)
+        pickerAction(picker,"synthetic TXT",By.text(file),By.text(title)){it.click()}
+        waitFor("plain text preview") { js(w,"""!document.querySelector('#workPreview').hidden &&
+            document.querySelector('#workPreview p').textContent.includes('$marker')""") == true }
+        assertEquals(0,count())
+        physicalTap(w,"#saveWork")
+        val device=UiDevice.getInstance(inst)
+        pickerAction(device,"actual native refusal",By.res("android","button2")) {
+            assertEquals("取消",it.text);it.click()
+        }
+        waitFor("cancelled TXT import left preview usable") { js(w,"""!document.querySelector('#saveWork').disabled &&
+            document.querySelector('#workStatus').textContent==='Cancelled'""") == true }
+        assertEquals(0,count())
+        physicalTap(w,"#saveWork"); confirm()
+        waitFor("imported plaintext") { js(w,"document.querySelector('#workStatus').textContent==='已导入私人书架'") == true }
+        assertEquals(1,count())
+        js(w,"""document.querySelector('#closeSources').click();
+            document.querySelector('#shelves [data-shelf=local]').click();true""")
+        waitFor("TXT private card") { js(w,"""[...document.querySelectorAll('#grid .book-link')]
+            .some(e=>e.textContent.includes('$title'))""") == true }
+        js(w,"""[...document.querySelectorAll('#grid .book-link')].find(e=>e.textContent.includes('$title')).click();true""")
+        waitFor("TXT chapter offline") { js(w,"""!document.querySelector('#reader').hidden &&
+            document.querySelector('#content').innerText.includes('$marker') && location.hash.includes('~private')""") == true }
+    }
 }

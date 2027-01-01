@@ -72,3 +72,9 @@ PY
 "${ADB[@]}" shell am force-stop "$PKG"
 phase systemImportColdStartKeepsDraft
 echo "PASS Android real system document picker, ZIP import, reference, draft cold-start, JSON and DOCX export"
+
+printf '离线TXT正文验证\n\n第二段\n' > "$files/fixture.txt"
+"${ADB[@]}" push "$files/fixture.txt" "/sdcard/Download/OpenBook-plain-$nonce.txt"
+"${ADB[@]}" shell am force-stop "$PKG"
+phase systemTxtImport
+echo "PASS Android actual local TXT picker, explicit import and offline private chapter"

@@ -315,6 +315,9 @@
   };
   async function previewWork(input){
     resetWork();
+    if(ipcLab&&(!nativeCatalogEnabled||shelf!=='local'||typeof input==='string'||!input||!/\.txt$/i.test(input.name))){
+      workStatus.textContent='仅支持私人书架的本地 TXT 文件';return;
+    }
     const controller=request=new AbortController();
     const timer=setTimeout(()=>controller.abort(),16000);
     $('#workForm button').disabled=true;workStatus.textContent='正在读取…';
@@ -322,6 +325,10 @@
       const {readWork}=await import('./text-sources.js?v=9');
       const result=await readWork(input,controller.signal);
       if(request!==controller)return;
+      // The native IPC body limit is 4 MiB. Reserve room for reader metadata
+      // and reject pathological single-paragraph chapters before packaging.
+      if(ipcLab&&[...result.files].some(([path,bytes])=>path.startsWith('数据/原文/')&&bytes.byteLength>1024*1024))
+        throw Error('单章内容超过移动端上限，请按段落或章节拆分 TXT 再导入');
       work=result;
       workPreview.querySelector('strong').textContent=[work.summary.title,work.summary.author].filter(Boolean).join(' · ');
       workPreview.querySelector('p').textContent=work.preview;
@@ -331,6 +338,7 @@
     finally{clearTimeout(timer);if(request===controller)$('#workForm button').disabled=false;}
   }
   $('#zipWork').onclick=async()=>{
+    if(ipcLab)return;
     const item=work;if(!item)return;
     try{
       const {portableBook}=await import('./browser-library.js?v=15');
@@ -343,7 +351,18 @@
   $('#saveWork').onclick=async()=>{
     const item=work;if(!item)return;
     const btn=$('#saveWork');btn.disabled=true;
+    if(ipcLab){$('#workFile').disabled=true;$('#nativeZip').disabled=true;}
     try{
+      if(ipcLab){
+        if(!nativeCatalogEnabled||shelf!=='local'||busy)throw Error('请等待当前书库操作完成');
+        const {portableBook}=await import('./browser-library.js?v=15');
+        const zip=await portableBook(item);
+        if(work!==item||!dialog.open||shelf!=='local')return;
+        await OpenBookTransport.importPackage(zip);
+        await route();
+        if(work===item)workStatus.textContent='已导入私人书架';
+        return;
+      }
       const local=await browserApi();
       if(!local||(await local.directoryStatus()).permission!=='granted')throw Error('请先授权本地书库，或直接下载书籍包');
       if(work!==item)return;
@@ -353,8 +372,11 @@
       await local.saveBook({...item,destination});
       localReader=null;dialog.close();selectShelf('local');folders.local();await route();
       message('已存到本地书库');
-    }catch(e){workStatus.textContent=e.message}
-    finally{btn.disabled=false}
+    }catch(e){if(work===item)workStatus.textContent=e.message}
+    finally{
+      btn.disabled=false;
+      if(ipcLab){$('#workFile').disabled=false;$('#nativeZip').disabled=false;}
+    }
   };
   $('#nativeZip').onchange=event=>{
     const input=event.target,file=input.files[0];
@@ -377,7 +399,14 @@
     $('#browserImport').hidden=ipcLab||!personal;
     $('#sourceOptions').open=!personal;
     $('#clearCatalog').hidden=browserMode;
-    $('#importWork').hidden=ipcLab||!personal;
+    $('#importWork').hidden=!personal||(ipcLab&&!nativeCatalogEnabled);
+    if(ipcLab){
+      $('#importWork summary').textContent='本地 TXT 导入';
+      $('#workFile').accept='.txt,text/plain';
+      $('#importWork .work-local small').textContent='TXT · 8 MiB 以内，过长章节请分拆';
+      $('#workForm').hidden=true;
+      $('#zipWork').hidden=true;
+    }
     dialog.showModal();
     if(personal&&!ipcLab)refreshDirectoryUI().catch(()=>{});
     if(browserMode)browserSources().catch(e=>$('#copiesStatus').textContent=e.message);

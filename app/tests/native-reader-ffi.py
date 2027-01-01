@@ -224,7 +224,41 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
     expect(page.locator("#aiSettingsStatus")).not_to_contain_text("连接成功")
     storage=page.evaluate("JSON.stringify(localStorage)")
     assert "synthetic-session-only" not in storage and "synthetic-connection-test" not in storage
+    page.goto(origin)
+    page.locator("#shelves [data-shelf=local]").click()
+    page.locator("#advancedSearch").evaluate("e=>e.open=true")
+    page.locator("#sourcesButton").click()
+    expect(page.locator("#publicCatalog")).not_to_have_attribute("aria-busy", "true")
+    page.locator("#importWork summary").click()
+    expect(page.locator("#workForm")).to_be_hidden()
+    expect(page.locator("#zipWork")).to_be_hidden()
+    original_count = page.evaluate("async()=> (await (await OpenBookTransport.request('/api/books')).json()).books.length")
+
+    def choose_txt(name, content):
+        page.locator("#workFile").set_input_files(dict(name=name,mimeType="text/plain",buffer=content.encode()))
+
+    choose_txt("not-a-txt.html", "<p>not accepted</p>")
+    expect(page.locator("#workStatus")).to_contain_text("仅支持")
+    choose_txt("huge.txt", "字"*400000)
+    expect(page.locator("#workStatus")).to_contain_text("单章内容超过")
+    choose_txt("escaped.txt", '"' * 600000)
+    expect(page.locator("#workStatus")).to_contain_text("单章内容超过")
+    expect(page.locator("#workPreview")).to_be_hidden()
+    assert page.evaluate("async()=> (await (await OpenBookTransport.request('/api/books')).json()).books.length") == original_count
+
+    choose_txt("Native TXT fixture.txt", "原生本地文本第一段。\n\n第二段。")
+    expect(page.locator("#workPreview p")).to_contain_text("原生本地文本第一段。")
+    assert page.evaluate("async()=> (await (await OpenBookTransport.request('/api/books')).json()).books.length") == original_count
+    page.locator("#saveWork").click()
+    expect(page.locator("#workStatus")).to_have_text("已导入私人书架", timeout=20000)
+    assert page.evaluate("async()=> (await (await OpenBookTransport.request('/api/books')).json()).books.length") == original_count+1
+    page.locator("#saveWork").click()
+    expect(page.locator("#workStatus")).to_contain_text("已存在", timeout=20000)
+    assert page.evaluate("async()=> (await (await OpenBookTransport.request('/api/books')).json()).books.length") == original_count+1
+    page.locator("#closeSources").click()
+    page.locator("#grid .book-link").filter(has_text="Native TXT fixture").click()
+    expect(page.locator("#content")).to_contain_text("原生本地文本第一段。")
     assert not errors, errors
-    print("PASS Rust + Chromium ZIP, reference, draft restart, JSON, DOCX and explicit mock companion reply")
+    print("PASS Rust + Chromium local TXT import, ZIP, reference, draft restart, JSON, DOCX and explicit mock companion reply")
     browser.close()
     lib.ob_ipc_stop()

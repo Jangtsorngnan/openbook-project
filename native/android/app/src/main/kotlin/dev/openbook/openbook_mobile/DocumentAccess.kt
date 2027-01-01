@@ -21,8 +21,9 @@ internal class DocumentAccess(private val activity: Activity, private val worker
         } catch (_: Exception) { cancel() }
     }
 
-    fun open(callback: ValueCallback<Array<Uri>>) {
-        pick(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip")) { uri ->
+    fun open(callback: ValueCallback<Array<Uri>>, mimeType: String) {
+        require(mimeType in setOf("application/zip", "text/plain"))
+        pick(Intent(Intent.ACTION_OPEN_DOCUMENT).setType(mimeType)) { uri ->
             callback.onReceiveValue(uri?.let { arrayOf(it) })
         }
     }

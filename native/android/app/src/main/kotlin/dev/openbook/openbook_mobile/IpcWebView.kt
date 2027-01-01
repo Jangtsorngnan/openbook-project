@@ -413,10 +413,18 @@ internal class IpcWebView(private val context: android.app.Activity, private val
                 filePathCallback: ValueCallback<Array<Uri>>?,
                 fileChooserParams: FileChooserParams?
             ): Boolean {
+                val accepted = fileChooserParams?.acceptTypes.orEmpty().flatMap { it.split(',') }
+                    .map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+                val mimeType = when {
+                    accepted.isNotEmpty() && accepted.all { it in setOf(".zip", "application/zip") } -> "application/zip"
+                    accepted.isNotEmpty() && accepted.all { it in setOf(".txt", "text/plain") } -> "text/plain"
+                    else -> null
+                }
                 if (filePathCallback != null && webView === web && !disposed && catalog &&
                     webView?.url?.let { IpcWebGate.isNavigation(Uri.parse(it)) } == true &&
-                    fileChooserParams?.acceptTypes?.any { it == ".zip" || it == "application/zip" } == true
-                ) documents.open(filePathCallback)
+                    fileChooserParams != null && fileChooserParams.mode == FileChooserParams.MODE_OPEN &&
+                    !fileChooserParams.isCaptureEnabled && mimeType != null
+                ) documents.open(filePathCallback, mimeType)
                 else filePathCallback?.onReceiveValue(null)
                 return true
             }
