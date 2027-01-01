@@ -1,6 +1,6 @@
 # 已完成
 
-Rust 开发版 `0.2.1-dev.25`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长期预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [待办与待验收](TODO.md)
+Rust 开发版 `0.2.1-dev.25`，原生端 `0.2.1-dev.17+33`（[临时双端安装包](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53031462923)，iOS 未签名）。[下载 dev.16 长期预览](https://github.com/Jangtsorngnan/openbook-project/releases/tag/v0.2.1-dev.16) · [待办与待验收](TODO.md)
 
 ## 阅读与工作台
 
@@ -50,6 +50,8 @@ Rust 开发版 `0.2.1-dev.25`，原生端 `0.2.1-dev.16+32`。[下载 dev.16 长
 - Chromium 已验证搜索回退、跳转、刷新恢复及公私书架，语义流程采用测试数据。[搜索基准](app/tests/PERFORMANCE.md) · [历史回归记录](https://github.com/Jangtsorngnan/openbook-project/blob/52fe3ac/DONE.md)
 
 ## Skill、投稿与发布
+
+- 原生语言目录迁移测试修复，85 项 Flutter 测试、目录下载与离线集成检查通过，dev.17+33 APK / arm64 未签名 IPA 构建成功。[PR #45](https://github.com/Jangtsorngnan/openbook-project/pull/45) · [安装包](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53031462923)。未宣称与 Web 功能完全一致，移动真机仍待验。
 
 - 新译本按 `数据/译文/<语言>/<版次ID>/` 归档，平铺目录须先迁移。阅读器、Skill、Word、书籍包、投稿及分仓清单同步适配。迁移保留章节、段号和版次 ID，已验证 Web 私人改稿跨迁移恢复。
 
