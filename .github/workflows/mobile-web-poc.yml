@@ -92,6 +92,11 @@ jobs:
           target: google_apis
           disable-animations: true
           script: bash native/tool/run-android-runtime-gate.sh native/android/app/build/outputs/apk/debug/app-debug.apk native/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-public-offline-screenshot
+          path: public-offline.png
+          if-no-files-found: error
   ios:
     strategy:
       fail-fast: false

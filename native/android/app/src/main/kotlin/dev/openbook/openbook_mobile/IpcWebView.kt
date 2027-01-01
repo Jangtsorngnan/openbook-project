@@ -162,6 +162,16 @@ internal object IpcWebGate {
             if (names.any { uri.getQueryParameters(it).size != 1 }) return null
             if (mutation) {
                 if (names.isNotEmpty()) return null
+                if (method == "POST" && parts.size == 3 && parts[1] == "ai" && parts[2] in setOf("chat", "test")) {
+                    val body = envelope.get("body") as? String ?: return null
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    if (bytes.size > 65536) return null
+                    val url = JSONObject(body).getJSONObject("llm").getString("base_url")
+                    if (!url.matches(Regex("https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?")) || url.length > 500) return null
+                    val scope = if (parts[2] == "test") "测试连接" else "问题、会话历史及勾选的阅读内容"
+                    out.put("body_b64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                    return BridgeCall(id, out, "发送到 $url\n$scope。使用你的 API 密钥，可能产生费用。")
+                }
                 if (method == "POST" && parts.size == 6 && parts[1] == "transfer") {
                     val ext = parts[2]
                     if (ext !in setOf("zip", "json", "docx") || !parts[3].matches(Regex("[a-f0-9]{32}")) ||
@@ -201,7 +211,13 @@ internal object IpcWebGate {
                     body = fields.toString()
                 } else if (body.isNotEmpty()) return null
                 if (body.isNotEmpty()) out.put("body_b64", Base64.encodeToString(body.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
-                BridgeCall(id, out, "$method /" + parts.joinToString("/") + if (body.isNotEmpty()) "\n$body" else "")
+                val notice = when {
+                    add -> JSONObject(body).let { "添加订阅：" + it.getString("name") + "\n" + it.getString("url") }
+                    refresh -> "从订阅源刷新目录？\n" + parts[2]
+                    download -> "获取或更新：" + parts.last() + "\n来源 " + parts[2]
+                    else -> "移除：" + parts.drop(2).joinToString("/")
+                }
+                BridgeCall(id, out, notice)
             } else {
                 if (envelope.has("body") && envelope.opt("body") != "" && !envelope.isNull("body")) return null
                 val source = Regex("[a-f0-9]{64}")
@@ -304,6 +320,28 @@ internal class IpcWebView(private val context: android.app.Activity, private val
     private var web: WebView? = null
     private var consent: AlertDialog? = null
     private var bridgePending = 0
+    private var paging = false
+
+    fun page(next: Boolean): Boolean {
+        val view = web ?: return false
+        if (disposed || !paging || !view.hasWindowFocus()) return false
+        val key = if (next) "PageDown" else "PageUp"
+        view.evaluateJavascript("document.dispatchEvent(new KeyboardEvent('keydown',{key:'$key',cancelable:true}))", null)
+        return true
+    }
+
+    fun back(exit: () -> Unit) {
+        val view = web ?: return exit()
+        view.evaluateJavascript("""
+            (() => {
+              const dialog = document.querySelector('dialog[open]');
+              if (dialog) { dialog.requestClose ? dialog.requestClose() : dialog.close(); return true; }
+              if (!document.querySelector('#aiDrawer')?.hidden) { document.querySelector('#aiClose')?.click(); return true; }
+              if (document.querySelector('#reader')?.hidden === false) { document.querySelector('#btn-library')?.click(); return true; }
+              return false;
+            })()
+        """.trimIndent()) { handled -> if (!disposed && handled != "true") exit() }
+    }
     @Volatile private var disposed = false
 
     init {
@@ -401,6 +439,10 @@ internal class IpcWebView(private val context: android.app.Activity, private val
                 if (disposed || sender !== web || !isMainFrame ||
                     source.toString().trimEnd('/') != IpcWebGate.origin) return@WebMessageListener
                 val raw = try { message.data } catch (_: Exception) { null } ?: return@WebMessageListener
+                if (raw == "paging:on" || raw == "paging:off") {
+                    paging = raw == "paging:on"
+                    return@WebMessageListener
+                }
                 val call = IpcWebGate.bridgeCall(raw, catalog)
                 if (call == null) {
                     if (raw.length > 1024 * 1024) return@WebMessageListener
@@ -418,7 +460,7 @@ internal class IpcWebView(private val context: android.app.Activity, private val
                     // User sees the actual validated request, never hidden JS labels.
                     try {
                         val dialog = AlertDialog.Builder(context)
-                            .setTitle("确认书库操作")
+                            .setTitle(if (call.summary.startsWith("发送到 ")) "确认发送" else "确认书库操作")
                             .setMessage(call.summary)
                             .setPositiveButton("确认") { _, _ ->
                                 if (!disposed && sender === web) dispatchBridge(call, reply)

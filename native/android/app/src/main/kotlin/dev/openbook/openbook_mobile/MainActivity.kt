@@ -2,6 +2,7 @@ package dev.openbook.openbook_mobile
 
 import android.app.Activity
 import android.os.Bundle
+import android.view.KeyEvent
 import java.io.File
 
 class MainActivity : Activity() {
@@ -16,6 +17,26 @@ class MainActivity : Activity() {
             return
         }
         reader = IpcWebView(this, root, true).also { setContentView(it.getView()) }
+    }
+
+    private var pagingKey = 0
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val key = event.keyCode
+        if (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                reader?.page(key == KeyEvent.KEYCODE_VOLUME_DOWN) == true) pagingKey = key
+            if (pagingKey == key) {
+                if (event.action == KeyEvent.ACTION_UP) pagingKey = 0
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    @Deprecated("Android compatibility callback")
+    override fun onBackPressed() {
+        reader?.back { finish() } ?: finish()
     }
 
     override fun onActivityResult(code: Int, result: Int, data: android.content.Intent?) {

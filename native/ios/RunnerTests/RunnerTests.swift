@@ -52,6 +52,18 @@ class RunnerTests: XCTestCase {
     withBody.httpBody = Data([0x41])
     XCTAssertThrowsError(try IPCRoute.request(withBody))
   }
+  func testCompanionAndFileScope() throws {
+    let llm = #"{"llm":{"base_url":"https://example.invalid/v1","api_key":"fixture"}}"#
+    let body = ["method":"POST", "path":"/api/ai/chat", "body":llm]
+    XCTAssertThrowsError(try IPCRoute.scriptRequest(body))
+    XCTAssertNotNil(try IPCRoute.scriptRequest(body, catalog: true)["body_b64"])
+    XCTAssertThrowsError(try IPCRoute.scriptRequest(["method":"POST","path":"/api/ai/deep-research","body":llm], catalog: true))
+    let stream = String(repeating: "a", count: 32)
+    let path = "/api/transfer/zip/" + stream + "/2/finish"
+    XCTAssertThrowsError(try IPCRoute.scriptRequest(["method":"POST","path":path,"body":"body"], catalog: true))
+    XCTAssertNoThrow(try IPCRoute.scriptRequest(["method":"POST","path":path], catalog: true))
+  }
+
   func testScriptBridgeCatalogBoundary() throws {
     let books = try IPCRoute.scriptRequest(["method":"GET", "path":"/api/books"])
     XCTAssertEqual(books["path"] as? [String], ["api", "books"])

@@ -12,7 +12,7 @@ if (ipcLab) {
     if(event.target instanceof Element&&!nativeCatalogEnabled&&event.target.closest('#sourcesButton,#sourcesDialog')){
       event.preventDefault();event.stopImmediatePropagation();
     }
-    if(event.target instanceof Element&&event.target.closest('input[type=file]:not(#nativeZip),#account,#reviewButton,#aiEnabled,#aiOpenShortcut,#aiToggleShelf,#aiToggleReader,#selection-ask-ai,#blk-ask-ai')) {
+    if(event.target instanceof Element&&event.target.closest('input[type=file]:not(#nativeZip),#account,#reviewButton')) {
       event.preventDefault();event.stopImmediatePropagation();
     }
   },true);
@@ -339,8 +339,9 @@ async function getState(privateOnly){
     if(!validShelf(serverState))throw Error('实验书架目录无效');
     nativeCatalogEnabled=serverState.personal_local===true&&serverState.library_downloads===true;
     document.documentElement.classList.toggle('ipc-native-catalog',nativeCatalogEnabled);
+    document.documentElement.classList.toggle('ipc-companion',nativeCatalogEnabled&&serverState.ai_available===true);
     browserMode=false;
-    return {...serverState,admin:false,review_available:false,ai_available:false,library_downloads:nativeCatalogEnabled};
+    return {...serverState,admin:false,review_available:false,library_downloads:nativeCatalogEnabled};
   }
   publicDeferred=privateOnly;
   usingSiteFallback=false;

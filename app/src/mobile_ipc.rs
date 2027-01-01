@@ -57,7 +57,8 @@ fn request_for(v: IpcRequest, mode: Mode, allow_mutation: bool) -> Result<(Reque
         ["api", "libraries", source, "books", id, "cover"] => digest(source) && simple(id),
         _ => false,
     };
-    let catalog_write = match (v.method, path.as_slice()) {
+    let companion = method == Method::POST && matches!(path.as_slice(), ["api","ai","test" | "chat"]);
+    let catalog_write = companion || match (v.method, path.as_slice()) {
         (Verb::Post, ["api", "libraries"]) => true,
         (Verb::Post, ["api", "libraries", source, "catalog"]) => digest(source),
         (Verb::Post, ["api", "libraries", source, "books", id]) => digest(source) && simple(id),
@@ -79,7 +80,20 @@ fn request_for(v: IpcRequest, mode: Mode, allow_mutation: bool) -> Result<(Reque
         }
     };
     let json_body = method == Method::POST && matches!(path.as_slice(), ["api","libraries"] | ["api","libraries",_,"books",_]);
-    if json_body {
+    if companion {
+        // Parse the same typed payload as the handler, including duplicate-key rejection.
+        let llm = if path[2] == "test" {
+            serde_json::from_slice::<crate::ai::AiTestRequest>(&body).map_err(|_|"invalid settings")?.llm
+        } else {
+            serde_json::from_slice::<crate::ai::AiChatRequest>(&body).map_err(|_|"invalid chat")?.llm
+        };
+        let url = reqwest::Url::parse(&llm.base_url).map_err(|_|"invalid provider")?;
+        if url.scheme()!="https" || !url.username().is_empty() || url.password().is_some() ||
+            url.query().is_some() || url.fragment().is_some() || llm.base_url.contains('\\') ||
+            !llm.base_url.is_ascii() || llm.base_url.bytes().any(|b|b<=32) ||
+            llm.extra_body.is_some() || !matches!(llm.native_web_search.as_deref(), None | Some("none")) ||
+            crate::ai::allow_local_llm_env() {return Err("invalid provider".into());}
+    } else if json_body {
         let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "invalid JSON body")?;
         let object = value.as_object().ok_or("invalid JSON body")?;
         let valid = match path.as_slice() {
@@ -122,7 +136,7 @@ fn request_for(v: IpcRequest, mode: Mode, allow_mutation: bool) -> Result<(Reque
         uri.push('?');
         uri.push_str(&query.iter().map(|(key,val)| format!("{}={}", utf8_percent_encode(key, NON_ALPHANUMERIC), utf8_percent_encode(val, NON_ALPHANUMERIC))).collect::<Vec<_>>().join("&"));
     }
-    let timeout = if allow_mutation && matches!(path.as_slice(), ["api","libraries",_,"books",_]) { Duration::from_secs(315) }
+    let timeout = if companion { Duration::from_secs(100) } else if allow_mutation && matches!(path.as_slice(), ["api","libraries",_,"books",_]) { Duration::from_secs(315) }
         else if catalog_read || catalog_write { Duration::from_secs(50) } else { Duration::from_secs(8) };
     // This in-process adapter supplies the authority. JS cannot set the peer,
     // headers, arbitrary URI, or another storage root.
@@ -346,6 +360,35 @@ mod tests {
             (serde_json::json!({"method":"DELETE","path":["api","libraries","copies","book"]}), true),
             (serde_json::json!({"method":"DELETE","path":["api","book","sample"]}), true),
         ] { assert!(request_for(serde_json::from_value(v).unwrap(), Mode::Catalog, mutation).is_err()); }
+    }
+    #[tokio::test]
+    async fn mobile_companion_is_consent_only_and_rejects_tool_inputs_before_network() {
+        use serde_json::json;
+        let payload=|url:&str|json!({
+            "llm":{"base_url":url,"api_key":"fixture","model":"fixture"},
+            "messages":[{"role":"user","content":"question"}]
+        });
+        let packet=|operation:&str, body:serde_json::Value|json!({
+            "method":"POST","path":["api","ai",operation],"body_b64":STANDARD.encode(body.to_string())
+        });
+        let good=payload("https://example.invalid/v1");
+        for (op,body,mode,consent) in [
+            ("chat",good.clone(),Mode::Sample,true),
+            ("chat",good.clone(),Mode::Catalog,false),
+            ("deep-research",good.clone(),Mode::Catalog,true),
+            ("chat",payload("http://localhost"),Mode::Catalog,true),
+            ("test",payload("https://user@example.org"),Mode::Catalog,true),
+            ("test",payload("https://example.org/?token=forbidden"),Mode::Catalog,true),
+        ] {
+            assert!(request_for(serde_json::from_value(packet(op,body)).unwrap(),mode,consent).is_err());
+        }
+        let dir=fixture();
+        let router=build_router(make_catalog_state(dir.path()).unwrap());
+        let mut with_search=good;
+        with_search["search"]=json!({"provider":"fixture","api_key":"fixture"});
+        let (status,data)=test_catalog_json(router,packet("chat",with_search),true).await.unwrap();
+        assert_eq!(status,400);
+        assert!(data["detail"].as_str().unwrap().contains("所选阅读上下文"));
     }
     #[cfg(unix)]
     #[test]

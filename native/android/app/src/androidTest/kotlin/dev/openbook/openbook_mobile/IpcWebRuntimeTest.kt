@@ -155,7 +155,7 @@ class IpcWebRuntimeTest {
                 !document.querySelector('#publicCatalog').hasAttribute('aria-busy')""") == true
         }
         js(w, """document.querySelector('#sourceOptions').open=true;
-            const form=document.querySelector('#addSource');
+            var form=document.querySelector('#addSource');
             form.elements.namedItem('name').value='CI public catalog';
             form.elements.namedItem('url').value='https://raw.githubusercontent.com/Jangtsorngnan/openbook-public-library/e3a91571ed650db0f8e785836c8e8a24d3909f8a/catalog.json';
             form.requestSubmit();true""")
@@ -218,5 +218,10 @@ class IpcWebRuntimeTest {
         storage(w, false)
         readDownloaded(w)
         assertIsolation(w)
+        val shot = requireNotNull(inst.uiAutomation.takeScreenshot())
+        File(ctx.filesDir, "public-offline.png").outputStream().use {
+            assertTrue(shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+        shot.recycle()
     }
 }

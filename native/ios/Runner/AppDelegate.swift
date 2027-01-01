@@ -167,6 +167,15 @@ enum IPCRoute {
     func source(_ value: String) -> Bool { value.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil }
     func book(_ value: String) -> Bool { value.range(of: "^[A-Za-z0-9._-]{1,120}$", options: .regularExpression) != nil }
     let read = ["GET", "HEAD"].contains(method)
+    if method == "POST", segments.count == 3, segments[0] == "api", segments[1] == "ai",
+       ["chat","test"].contains(segments[2]), parts.percentEncodedQuery == nil,
+       let raw = body["body"] as? String, raw.utf8.count <= 65536,
+       let json = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+       let llm = json["llm"] as? [String: Any], let url = llm["base_url"] as? String,
+       url.utf8.count <= 500,
+       url.range(of: "^https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$", options: .regularExpression) != nil {
+      return ["method": method, "path": segments, "body_b64": Data(raw.utf8).base64EncodedString()]
+    }
     if method == "POST", segments.count == 6, segments[0] == "api", segments[1] == "transfer",
        parts.percentEncodedQuery == nil, ["zip","json","docx"].contains(segments[2]),
        segments[3].utf8.count == 32, segments[3].allSatisfy({ $0.isASCII && $0.isHexDigit }),
@@ -375,7 +384,17 @@ private final class IPCSchemeHandler: NSObject, WKURLSchemeHandler, WKScriptMess
          let json = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: String],
          let url = json["url"], let name = json["name"] { detail = "添加订阅：" + name + "\n" + url }
       if transfer { detail = "将所选书籍包导入私人书架？" }
-      let alert = UIAlertController(title: "确认书库操作", message: detail, preferredStyle: .alert)
+      let companion = segments[1] == "ai"
+      if companion {
+        guard let raw = body["body"] as? String,
+              let json = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any],
+              let llm = json["llm"] as? [String: Any], let url = llm["base_url"] as? String else {
+          mutationPending = false; replyHandler(nil, "模型地址无效"); return
+        }
+        let scope = segments[2] == "test" ? "测试连接" : "问题、会话历史及勾选的阅读内容"
+        detail = "发送到 " + url + "\n" + scope + "。使用你的 API 密钥，可能产生费用。"
+      }
+      let alert = UIAlertController(title: companion ? "确认发送" : "确认书库操作", message: detail, preferredStyle: .alert)
       alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
         self.mutationPending = false; replyHandler(nil, "已取消")
       })

@@ -101,6 +101,24 @@
     a.click();
     setTimeout(()=>URL.revokeObjectURL(a.href),30000);
   }
+  // Route hardware keys only while the existing e-ink controls are usable.
+  if (isAndroid && typeof document!=='undefined') document.addEventListener('DOMContentLoaded', () => {
+    const bar=document.querySelector('#einkBar');
+    if(!bar)return;
+    let last;
+    const sync=()=>{
+      const active=!bar.hidden&&!document.hidden&&!document.querySelector('dialog[open]')&&
+        !document.activeElement?.closest('input,textarea,select,[contenteditable=true],#aiDrawer');
+      if(last===active)return;
+      window.openBookRead?.postMessage(active?'paging:on':'paging:off');
+      last=active;
+    };
+    const observer=new MutationObserver(sync);
+    observer.observe(bar,{attributes:true,attributeFilter:['hidden']});
+    document.querySelectorAll('dialog').forEach(d=>observer.observe(d,{attributes:true,attributeFilter:['open']}));
+    for(const event of ['focusin','focusout','visibilitychange'])document.addEventListener(event,()=>queueMicrotask(sync));
+    sync();
+  });
   window.OpenBookTransport = Object.freeze({
     save, importPackage: file=>transfer(file,'zip'),
     native: isIOS || isAndroid,

@@ -72,6 +72,25 @@ class IpcWebGateTest {
         assertNull(IpcWebGate.request(Uri.parse("$origin/api/libraries"), "POST"))
     }
 
+    @Test fun companionAndDocumentBoundaries() {
+        fun post(path: String, body: String? = null): IpcWebGate.BridgeCall? {
+            val packet = JSONObject().put("id", "1").put("method", "POST").put("path", path)
+            body?.let { packet.put("body", it) }
+            return IpcWebGate.bridgeCall(packet.toString(), true)
+        }
+        val settings = """{"llm":{"base_url":"https://example.invalid/v1","api_key":"fixture"}}"""
+        val notice = requireNotNull(post("/api/ai/chat", settings)?.summary)
+        assertTrue(notice.contains("https://example.invalid/v1"))
+        assertFalse(notice.contains("fixture"))
+        assertNull(post("/api/ai/chat", settings.replace("https:", "http:")))
+        assertNull(post("/api/ai/deep-research", settings))
+        val stream = "a".repeat(32)
+        assertNull(post("/api/transfer/json/../2/finish"))
+        assertNull(post("/api/transfer/json/$stream/2/finish", "body"))
+        assertNotNull(post("/api/transfer/zip/$stream/2/finish")?.summary)
+        assertEquals("$stream.json", post("/api/transfer/json/$stream/2/finish")?.export)
+    }
+
     @Test fun replyDoesNotExposeUnsafeHeadersOrRedirects() {
         fun response(status: Int) = JSONObject().put("ok", true)
             .put("result", JSONObject().put("status", status)

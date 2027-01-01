@@ -25,7 +25,8 @@ phase() {
 }
 "${ADB[@]}" shell am force-stop "$PKG"
 "${ADB[@]}" shell am instrument -w -e class dev.openbook.openbook_mobile.IpcWebGateTest "$TEST_PKG/androidx.test.runner.AndroidJUnitRunner" | tee "$out"
-grep -Eq "OK \([0-9]+ tests?\)" "$out"
+gate=0
+grep -Eq "OK \([0-9]+ tests?\)" "$out" || gate=1
 phase firstLaunchWritesStorage
 "${ADB[@]}" shell am force-stop "$PKG"
 # CI emulator is disposable. Disable device network before restarting; do not alter a real device.
@@ -34,4 +35,7 @@ phase firstLaunchWritesStorage
 "${ADB[@]}" shell svc data disable
 [[ "$("${ADB[@]}" shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]
 phase offlineColdStartReadsStorage
-echo "PASS actual System WebView, real IPC books & chapter, blocked external, cold-start Web storage (synthetic local fixture)"
+"${ADB[@]}" exec-out run-as "$PKG" cat files/public-offline.png > public-offline.png
+test -s public-offline.png
+test "$gate" = 0
+echo "PASS Android WebView subscription, acquisition, local book, force-stop, offline storage and public-domain chapter"

@@ -67,6 +67,8 @@ pub struct AppState {
     pub exact_search: Arc<ExactSearchEngine>,
     pub ai_files: Arc<doc_io::GeneratedFileStore>,
     pub ai_rate_limiter: Arc<ai::AiRateLimiter>,
+    #[cfg(feature = "mobile-ipc")]
+    pub(crate) context_only: bool,
     pub ai_enabled: bool,
     pub ai_private_local_mode: bool,
     pub ai_inflight: Arc<tokio::sync::Semaphore>,
@@ -99,6 +101,8 @@ impl AppState {
             exact_search: Arc::new(ExactSearchEngine::new()),
             ai_files: Arc::new(doc_io::GeneratedFileStore::default()),
             ai_rate_limiter: Arc::new(ai::AiRateLimiter::default()),
+            #[cfg(feature = "mobile-ipc")]
+            context_only: false,
             ai_enabled: std::env::var("OBL_ENABLE_AI").is_ok_and(|v| v == "1"),
             ai_private_local_mode: false,
             ai_inflight: Arc::new(tokio::sync::Semaphore::new(4)),

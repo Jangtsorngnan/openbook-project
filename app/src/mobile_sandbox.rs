@@ -46,6 +46,8 @@ pub(crate) fn make_catalog_state(root: &Path) -> io::Result<Arc<AppState>> {
     let library = crate::library::Library::new(&state_mut.data_dir);
     library.recover().map_err(|_| invalid("private catalog recovery failed"))?;
     state_mut.library = Some(library);
+    state_mut.context_only = true;
+    state_mut.ai_enabled = true;
     Ok(state)
 }
 

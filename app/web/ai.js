@@ -1,6 +1,8 @@
 (function(){
   'use strict';
 
+  const companionOnly = window.OpenBookTransport?.native === true;
+  const companionRequest = (url, options) => companionOnly ? OpenBookTransport.request(url, options) : fetch(url, options);
   const STORAGE_KEY = 'obl.ai.config.v1';
   const ENABLE_KEY = 'obl.ai.enabled.v1';
   const DARK_KEY = 'obl.theme.dark.v1';
@@ -121,14 +123,14 @@
 
   function buildLlmPayload(cfg) {
     let extra_body = null;
-    if (cfg.native_web_search === 'custom' && cfg.extra_body_text && cfg.extra_body_text.trim()) {
+    if (!companionOnly && cfg.native_web_search === 'custom' && cfg.extra_body_text && cfg.extra_body_text.trim()) {
       extra_body = JSON.parse(cfg.extra_body_text.trim());
     }
     return {
       base_url: (cfg.base_url || '').trim(),
       api_key: (cfg.api_key || '').trim(),
       model: (cfg.model || '').trim(),
-      native_web_search: cfg.native_web_search || 'none',
+      native_web_search: companionOnly ? 'none' : cfg.native_web_search || 'none',
       extra_body
     };
   }
@@ -335,6 +337,10 @@
 
   const drawer = $('#aiDrawer');
   if (!drawer) return;
+  if (companionOnly) {
+    const privacy=drawer.querySelector('.ai-privacy-note');
+    if(privacy)privacy.textContent='确认后仅发送本次问题、会话历史和勾选的阅读内容。密钥只保留在当前页面，关闭伴读或刷新即清除。';
+  }
 
   const shelfBtn = $('#aiToggleShelf');
   const readerBtn = $('#aiToggleReader');
@@ -443,11 +449,11 @@
     $('#aiSendBtn').disabled = chatBusy||!!unavailable;
     $('#drRunBtn').disabled = researchBusy||!!unavailable;
     $('#aiTestBtn').disabled = !!unavailable||testingConnection;
-    $('#aiFileInput').disabled = $('#drFileInput').disabled = !!unavailable;
+    $('#aiFileInput').disabled = $('#drFileInput').disabled = companionOnly||!!unavailable;
     const cap = $('#aiModelCaption');
     if (cap) {
       if (ok) {
-        const webNote = hasAnyWebSearch(config) ? ' · 联网可用' : ' · 仅书库与附件';
+        const webNote = companionOnly ? ' · 仅所选上下文' : hasAnyWebSearch(config) ? ' · 联网可用' : ' · 仅书库与附件';
         cap.textContent = config.model + webNote;
       } else {
         cap.textContent = '';
@@ -738,7 +744,7 @@
     const quote=config.quote_mode!=='custom'&&context?.selection?
       '选区（仅作引用）：'+JSON.stringify(context.selection)+'\n\n':'';
     if(Array.from(quote+text).length>8000){notify('选区或问题过长，请缩短后重试');return;}
-    if (!window.confirm('确认将问题、聊天历史和当前附带的阅读上下文发给你配置的外部 AI/API？AI 还可能按需查阅书库原文、译文、附件及已配置的搜索服务。')) return;
+    if (!companionOnly && !window.confirm('确认将问题、聊天历史和当前附带的阅读上下文发给你配置的外部 AI/API？AI 还可能按需查阅书库原文、译文、附件及已配置的搜索服务。')) return;
     chatHistory.push({ role: 'user', content: text });
     input.value = '';
     renderChatMessages();
@@ -761,18 +767,18 @@
     sendBtn.disabled = true;
     sendBtn.textContent = '思考中…';
 
-    const loadingNode = el('div', '正在检索书库并生成回答…', 'ai-loading-note');
+    const loadingNode = el('div', companionOnly ? '正在等待回复…' : '正在检索书库并生成回答…', 'ai-loading-note');
     $('#aiMessages').append(loadingNode);
     $('#aiMessages').scrollTop = $('#aiMessages').scrollHeight;
 
     try {
-      const resp = await fetch('/api/ai/chat', {
+      const resp = await companionRequest('/api/ai/chat', {
         method: 'POST',
         signal: request.signal,
         headers: { 'Content-Type': 'application/json', 'X-OBL': '1' },
         body: JSON.stringify({
           llm: llmPayload,
-          search: buildSearchPayload(config),
+          search: companionOnly ? null : buildSearchPayload(config),
           messages: apiMessages,
           book_id: ctx && ctx.book_id ? ctx.book_id : null,
           chapter_id: ctx && ctx.chapter_id ? ctx.chapter_id : null,
@@ -993,7 +999,7 @@
         },
         body: JSON.stringify({
           llm: llmPayload,
-          search: buildSearchPayload(config),
+          search: companionOnly ? null : buildSearchPayload(config),
           topic,
           template: selectedTemplate,
           book_ids: [...selectedResearchBookIds],
@@ -1288,7 +1294,7 @@
     btn.textContent = '测试中…';
     showSettingsStatus('正在向模型接口发起连通性校验…', false);
     try {
-      const resp = await fetch('/api/ai/test', {
+      const resp = await companionRequest('/api/ai/test', {
         method: 'POST',
         signal: request.signal,
         headers: { 'Content-Type': 'application/json', 'X-OBL': '1' },

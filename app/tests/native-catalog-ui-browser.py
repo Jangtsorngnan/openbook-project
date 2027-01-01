@@ -60,6 +60,7 @@ def exercise(browser, enabled):
         window.openBookRead = {
             onmessage: null,
             postMessage(serialized) {
+                if (serialized.startsWith("paging:")) return;
                 const payload = JSON.parse(serialized);
                 window.nativeMessage(payload).then(reply => {
                     this.onmessage?.({data: JSON.stringify(reply)});

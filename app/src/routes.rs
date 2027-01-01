@@ -1248,6 +1248,13 @@ pub async fn post_ai_chat(
         return api_error_response(e);
     }
 
+    #[cfg(feature = "mobile-ipc")]
+    if state.context_only {
+        return match crate::ai::companion_turn(req).await {
+            Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+            Err(e) => api_error_response(e),
+        };
+    }
     let st_vis = state.clone();
     let hdr_vis = headers.clone();
     let visible = match tokio::task::spawn_blocking(move || {

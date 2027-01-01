@@ -88,7 +88,21 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
             body=base64.b64decode(r["body_b64"]),
         )
 
+    messages = []
+
     def bridge(source, req):
+        if req["path"] == "/api/ai/chat":
+            # No model or network in CI. Verify the Web request independently
+            # from the Rust authorization tests.
+            messages.append(json.loads(req["body"]))
+            return {
+                "id": req["id"],
+                "result": {
+                    "status": 200,
+                    "headers": {"content-type": "application/json"},
+                    "body_b64": base64.b64encode(b'{"answer":"mock reply"}').decode(),
+                },
+            }
         if req["method"] != "GET":
             assert req["method"] == "POST" and req["path"].startswith("/api/transfer/")
             packet = dict(method="POST", path=req["path"][1:].split("/"))
@@ -107,7 +121,7 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
     page.route("**/*", assets)
     page.expose_binding("nativeMessage", bridge)
     page.add_init_script(
-        """window.openBookRead={postMessage(raw){window.nativeMessage(JSON.parse(raw)).then(r=>this.onmessage({data:JSON.stringify(r)}))}}"""
+        """window.openBookRead={postMessage(raw){if(raw.startsWith('paging:'))return;window.nativeMessage(JSON.parse(raw)).then(r=>this.onmessage({data:JSON.stringify(r)}))}}"""
     )
     page.goto(origin)
     page.set_default_timeout(10000)
@@ -161,9 +175,31 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
         json.loads((book / "译文/zh/V1/C001.json").read_text())["C001-B0002"]
         == "真实 WebView 冷启动正文"
     )
-    print(
-        "PASS Rust + Chromium ZIP import, reading, reference, private draft reload, JSON and DOCX staged"
+    page.locator("#size").click()
+    page.locator("#advancedPreferences").evaluate("e=>e.open=true")
+    expect(page.locator("#aiEnabled")).not_to_be_checked()
+    page.locator("#aiEnabled").check()
+    expect(page.locator("#preferences")).to_be_hidden()
+    expect(page.locator("#aiDrawer")).to_be_visible()
+    page.locator("#aiTools summary").click()
+    expect(page.locator("[data-ai-tab=research]")).to_be_hidden()
+    page.locator("[data-ai-tab=settings]").click()
+    page.locator("#aiApiKey").fill("synthetic-session-only")
+    page.locator("#aiSaveBtn").click()
+    assert not messages
+    assert "synthetic-session-only" not in page.evaluate("JSON.stringify(localStorage)")
+    page.locator("#aiTools summary").click()
+    page.locator("[data-ai-tab=chat]").click()
+    page.locator("#aiPrompt").fill("解释这段话")
+    page.locator("#aiSendBtn").click()
+    expect(page.locator("#aiMessages")).to_contain_text("mock reply")
+    assert (
+        len(messages) == 1
+        and messages[0]["search"] is None
+        and messages[0]["attachments"] == []
     )
+    assert messages[0]["llm"]["native_web_search"] == "none"
     assert not errors, errors
+    print("PASS Rust + Chromium ZIP, reference, draft restart, JSON, DOCX and explicit mock companion reply")
     browser.close()
     lib.ob_ipc_stop()
