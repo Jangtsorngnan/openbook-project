@@ -21,6 +21,7 @@ Web 是功能与交互的唯一基准。Android、iOS 优先复用随应用打�
 - [无 Flutter 原生预览 CI](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53141355566)（`9b81644`）：五项成功，直接系统 WebView + Rust + 同一 Web。Android x86_64 模拟器真实订阅公版目录、下载书籍、关闭进程、飞行模式重启、可见章节和 Web 存储通过；iOS ARM64 Simulator 真实 WKWebView、IPC、拒绝非法请求、页面重载 localStorage 通过，尚不等于进程冷启/订阅/实际 iPhone 验收。Rust+Chromium 通过 ZIP、参照、草稿重启、JSON、DOCX、明确确认的模拟伴读；不是移动端系统文件选择器或真实 AI 供应商证明。iOS 无签名 IPA 6.1 MB，Android 双 ABI APK 28.9 MB，分别较 Flutter 实验包 15.3/69.5 MB 缩小约 60%/58%；尚未测冷启动及内存。保留独立应用 ID 和旧正式入口。
 - [追加验收](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53147103461)（`687b57c`）：Android 真实模拟器在飞行模式下通过系统 ZIP 选择/取消、私人书架导入、参照、校订草稿、系统 JSON/DOCX 保存及实际导出内容校验、关闭进程重开保留草稿且原文不变；Rust+Chromium 通过模拟伴读关闭清理会话密钥、拒收迟到回复及隐藏不可用导出。iOS 设备构建和五项原有 Simulator XCTest 通过；新增目录界面测试尚因软键盘遮挡输入焦点而未完成。
 - [双端阶段验收](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53150376267)（`7fdc3e3`）：五组成功。iOS 真 Simulator 界面完成固定公版 GitHub 来源订阅与书籍获取，真实 WKWebView 阅读私人副本并写入 IndexedDB/localStorage；明确终止进程后以独立 PID 冷启动，核实同一私架书籍、章内容、两种存储及禁用后台路由。此为模拟器进程重启，不等于 iOS 断网或真机验收。
+- [本地 TXT 导入复验](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53164475371)（`af0b99c`）：Rust + Chromium 通过本地 TXT 预览、超限/非 TXT 拒绝、原子入库、重复拒绝和纯读原文；Android 打包、既有订阅断网冷启、系统 ZIP/校订/导出全部复验通过，但新增 TXT 系统文件选择器未启动（DocumentsUI 超时），未验收；iOS 构建与既有订阅/冷启回归通过，新增 TXT 系统文件选择器未测。保留上轮五组全绿的 `7fdc3e3` 安装包，不以此轮构建替代。
 - 下一关：iOS 真实断网、iOS 系统选文件、校订/导出、双端拒权及目录授权、长书、真实 iPhone/Android 安装、完整 AI 和旧数据复制迁移。旧书库、草稿、密钥不进入测试数据目录；正式应用及主线不切换。
 
 ## 可行性关卡
