@@ -48,3 +48,30 @@ pub(crate) fn make_catalog_state(root: &Path) -> io::Result<Arc<AppState>> {
     state_mut.library = Some(library);
     Ok(state)
 }
+
+const WEB: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/mobile_web.rs"));
+
+pub(crate) fn install_web(root: &Path) -> io::Result<()> {
+    let web = checked_dir(&root.canonicalize()?, "web", true)?;
+    check_tree(&web)?;
+    for &(name, bytes) in WEB {
+        let file = web.join(name);
+        if fs::read(&file).as_deref().ok() != Some(bytes) {
+            crate::store::atomic_write_bytes(&file, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bundled_ui_repairs_stale_assets_without_replacing_books() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    install_web(root).unwrap();
+    make_catalog_state(root).unwrap();
+    fs::write(root.join("books/keep"), b"user").unwrap();
+    fs::write(root.join("web/index.html"), b"old").unwrap();
+    install_web(root).unwrap();
+    assert_eq!(fs::read(root.join("web/index.html")).unwrap(), include_bytes!("../web/index.html"));
+    assert_eq!(fs::read(root.join("books/keep")).unwrap(), b"user");
+}

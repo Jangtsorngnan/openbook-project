@@ -2,11 +2,16 @@ name: Mobile Web shell experiment (not a release)
 
 on:
   push:
-    branches: ['dot/mobile-web-poc']
+    branches: ['dot/native-webview']
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   rust-local-gate:
@@ -16,8 +21,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Test typed IPC, no listening port, read-only synthetic book
         run: |
-          cargo test --manifest-path app/Cargo.toml --locked --features mobile-ipc mobile_ipc::tests
-          cargo test --manifest-path app/Cargo.toml --locked --features mobile-ipc catalog_copy_lifecycle_through_mobile_ipc_without_wan
+          cargo test --manifest-path app/Cargo.toml --locked --features mobile-ipc --lib mobile_
   web-catalog-gate:
     runs-on: ubuntu-latest
     steps:
@@ -31,27 +35,7 @@ jobs:
           export OPENBOOK_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -x "$OPENBOOK_TEST_CHROMIUM"
           python app/tests/native-catalog-ui-browser.py
-  flutter-shell:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: mobile
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: "3.50.4"
-          cache: true
-      - name: Stage only the original Web assets
-        run: python3 tool/stage_web_poc.py
-      - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter test
-      - run: flutter test integration_checks/catalog_sources_test.dart
-
-  android-ipc-lab:
-    needs: [rust-local-gate, flutter-shell, web-catalog-gate]
+  android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,87 +43,79 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
-      - uses: subosito/flutter-action@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          channel: stable
-          flutter-version: "3.50.4"
-          cache: true
-      - name: Stage shared Web assets and build Rust JNI libraries
-        run: |
-          python3 mobile/tool/stage_web_poc.py
-          ndk_version=$(sed -nE 's/^[[:space:]]*val ndkVersion: String = "([0-9.]+)".*/\1/p' "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt")
-          test -n "$ndk_version"
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$sdkmanager" ]; then
-            sdkmanager=$(find -L "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
-          fi
-          test -x "$sdkmanager"
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;$ndk_version" "cmake;3.22.1"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk_version"
-          export ANDROID_NDK="$ANDROID_NDK_HOME" ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-          test -f "$ANDROID_NDK_HOME/source.properties"
-          test -d "$ANDROID_NDK_HOME/toolchains/llvm"
+          workspaces: app
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           cargo install cargo-ndk --version 4.1.2 --locked
-          bash mobile/tool/build_android_ipc.sh
-      - name: Build separate experimental APK
-        working-directory: mobile
-        run: |
-          flutter pub get
-          flutter build apk --release --target-platform android-arm64,android-x64 --android-project-arg=disable-abi-filtering=true --dart-define=OPENBOOK_WEB_SHELL=true --dart-define=OPENBOOK_WEB_CATALOG=true
-          apk=build/app/outputs/flutter-apk/app-release.apk
+          bash native/tool/build_android_ipc.sh
+          gradle -p native/android assembleRelease assembleDebug assembleDebugAndroidTest
+          apk=native/android/app/build/outputs/apk/release/app-release.apk
+          unzip -Z1 "$apk" > /tmp/files
           for abi in arm64-v8a x86_64; do
-            unzip -l "$apk" | grep "lib/$abi/libopenbook_server.so"
-            unzip -l "$apk" | grep "lib/$abi/libopenbook_ipc_jni.so"
+            grep "lib/$abi/libopenbook_server.so" /tmp/files
+            grep "lib/$abi/libopenbook_ipc_jni.so" /tmp/files
           done
-          unzip -Z1 "$apk" > /tmp/openbook-apk-files.txt
-          if grep -q '^lib/armeabi-v7a/' /tmp/openbook-apk-files.txt; then exit 1; fi
-          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
-          "$aapt" dump badging "$apk" | grep "package: name='dev.openbook.openbook_mobile.ipclab'"
+          ! grep 'libflutter.so' /tmp/files
       - uses: actions/upload-artifact@v4
         with:
-          name: openbook-android-catalog-lab-apk
-          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+          name: openbook-native-android-preview
+          path: native/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
-          retention-days: 7
-
-  ios-ipc-lab:
-    needs: [rust-local-gate, flutter-shell, web-catalog-gate]
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash native/tool/run-android-runtime-gate.sh native/android/app/build/outputs/apk/debug/app-debug.apk native/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+  ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-apple-ios, aarch64-apple-ios]
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: subosito/flutter-action@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          channel: stable
-          flutter-version: "3.50.4"
-          cache: true
-      - name: Stage shared Web assets and build Rust device library
+          workspaces: app
+          key: ${{ matrix.target }}
+      - run: |
+          brew install xcodegen
+          bash native/tool/build_ios_ipc.sh "${{ matrix.target }}"
+          cd native/ios
+          xcodegen generate
+      - if: matrix.target == 'x86_64-apple-ios'
+        working-directory: native/ios
         run: |
-          python3 mobile/tool/stage_web_poc.py
-          bash mobile/tool/build_ios_ipc.sh
-      - name: Build separate experimental unsigned IPA
-        working-directory: mobile
+          id=$(xcrun simctl list devices available -j | python3 -c 'import sys,json;print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
+          xcodebuild test -scheme Runner -destination "platform=iOS Simulator,id=$id" -parallel-testing-enabled NO
+      - if: matrix.target == 'aarch64-apple-ios'
+        working-directory: native/ios
         run: |
-          flutter pub get
-          flutter build ios --release --no-codesign --build-name 0.2.1 --build-number 35 --dart-define=OPENBOOK_WEB_SHELL=true --dart-define=OPENBOOK_WEB_CATALOG=true
-          app=build/ios/iphoneos/Runner.app
+          xcodebuild build -scheme Runner -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+          app=build/Build/Products/Release-iphoneos/Runner.app
           lipo "$app/Runner" -verify_arch arm64
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "dev.openbook.openbookMobile.ipclab"
-          nm -gU "$app/Runner" > /tmp/openbook-ipc-symbols.txt
-          for symbol in ob_ipc_start ob_ipc_start_catalog ob_ipc_request ob_ipc_mutation ob_ipc_health ob_ipc_stop ob_ipc_string_free; do
-            grep "_$symbol$" /tmp/openbook-ipc-symbols.txt
-          done
-          mkdir -p build/ios/ipa/Payload
-          ditto "$app" build/ios/ipa/Payload/Runner.app
-          cd build/ios/ipa
-          zip -qry ../OpenBook-iOS-IPC-Lab-unsigned.ipa Payload
-          unzip -tq ../OpenBook-iOS-IPC-Lab-unsigned.ipa
+          mkdir Payload
+          ditto "$app" Payload/Runner.app
+          zip -qry OpenBook-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
+        if: matrix.target == 'aarch64-apple-ios'
         with:
-          name: openbook-ios-catalog-lab-unsigned-ipa
-          path: mobile/build/ios/OpenBook-iOS-IPC-Lab-unsigned.ipa
+          name: openbook-native-ios-unsigned
+          path: native/ios/OpenBook-unsigned.ipa
           if-no-files-found: error
-          retention-days: 7

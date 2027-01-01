@@ -7,5 +7,10 @@ __pycache__/
 .env*
 /开放书库需求清单.md
 
-# Generated only in mobile Web shell experiment
-/mobile/assets/web_poc/
+/native/android/.gradle/
+/native/android/local.properties
+/native/android/app/.cxx/
+/native/android/app/build/
+/native/ios/Rust/
+/native/ios/*.xcodeproj/
+/native/ios/build/

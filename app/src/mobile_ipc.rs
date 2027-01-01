@@ -189,6 +189,7 @@ fn start(root: *const c_char, mode: Mode) -> *mut c_char {
         let mut slot = running().lock().map_err(|_| "adapter unavailable")?;
         if slot.is_some() { return Err("adapter already started".into()) }
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().map_err(|_| "runtime startup failed")?;
+        if mode == Mode::Catalog { crate::mobile_sandbox::install_web(root).map_err(|_| "bundled UI unavailable")?; }
         let state = (if mode == Mode::Catalog { make_catalog_state(root) } else { make_state(root) }).map_err(|_| "sandbox init failed")?;
         *slot = Some(Running { rt, router: build_router(state), mode });
         Ok(serde_json::json!({"transport":"native-ipc","protocol":1,"catalog":mode == Mode::Catalog}))

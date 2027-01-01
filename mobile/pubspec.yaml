@@ -30,7 +30,6 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/web_poc/
     - assets/demo/manifest.json
     - assets/demo/project.json
     - assets/demo/source_C001.json

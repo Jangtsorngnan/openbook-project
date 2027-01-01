@@ -1,0 +1,41 @@
+name: Runner
+options:
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    GENERATE_INFOPLIST_FILE: YES
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: "0.2.1"
+targets:
+  Runner:
+    type: application
+    platform: iOS
+    sources: [Runner]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.openbook.openbookMobile.nativepreview
+        INFOPLIST_KEY_CFBundleDisplayName: 开放书库预览
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        ENABLE_DEBUG_DYLIB: NO
+        STRIP_INSTALLED_PRODUCT: NO
+        OTHER_LDFLAGS: '$(inherited) -force_load "$(SRCROOT)/Rust/libopenbook_server.a" -framework Security -framework SystemConfiguration -framework CoreFoundation -lresolv -liconv -lc++ -Wl,-u,_ob_ipc_start,-u,_ob_ipc_start_catalog,-u,_ob_ipc_mutation,-u,_ob_ipc_request,-u,_ob_ipc_health,-u,_ob_ipc_stop,-u,_ob_ipc_string_free'
+  RunnerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [RunnerTests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.openbook.openbookMobile.nativepreview.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Runner.app/Runner"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Runner
+schemes:
+  Runner:
+    build:
+      targets:
+        Runner: all
+    test:
+      targets: [RunnerTests]

@@ -21,9 +21,6 @@ import android.webkit.WebViewClient
 import android.widget.TextView
 import android.view.View
 import android.util.Base64
-import io.flutter.plugin.common.StandardMessageCodec
-import io.flutter.plugin.platform.PlatformView
-import io.flutter.plugin.platform.PlatformViewFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -277,46 +274,15 @@ internal object IpcWebGate {
     }
 }
 
-internal class IpcWebViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
-    override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
-        // PathProvider getApplicationSupportDirectory maps to filesDir on Android.
-        // A caller cannot point the experiment at old private libraries or arbitrary paths.
-        val params = args as? Map<*, *>
-        val supplied = params?.get("root") as? String
-        val catalog = params?.get("catalog") == true
-        val expected = try {
-            // Android can expose filesDir through a platform-owned alias.
-            // Canonicalize that trusted parent, not a caller-provided path.
-            val dir = File(context.applicationContext.filesDir.canonicalFile, if (catalog) "openbook-ipc-catalog" else "openbook-ipc-poc")
-            dir.takeIf {
-                it.absoluteFile == it.canonicalFile &&
-                    it.isDirectory && supplied != null &&
-                    File(supplied).canonicalFile == it.canonicalFile
-            }
-        } catch (_: Exception) {
-            null
-        }
-        if (expected == null) {
-            return object : PlatformView {
-                private val error = TextView(context).apply {
-                    text = "本机 IPC 实验未启动，请使用普通原生版。"
-                }
-                override fun getView(): View = error
-                override fun dispose() {}
-            }
-        }
-        return IpcWebView(context, expected, catalog)
-    }
-}
 
 @Suppress("DEPRECATION")
-private class IpcWebView(private val context: Context, root: File, private val catalog: Boolean) : PlatformView {
+internal class IpcWebView(private val context: Context, root: File, private val catalog: Boolean) {
     companion object {
         // One ordered lifecycle worker owns Rust start/stop, neither blocks UI.
         private val lifecycle = Executors.newSingleThreadExecutor()
     }
     private val rootView = FrameLayout(context)
-    private val status = TextView(context).apply { text = "正在启动本机网页实验…" }
+    private val status = TextView(context).apply { text = "正在打开书架…" }
     private val main = Handler(Looper.getMainLooper())
     private val ownerToken = Any()
     private var web: WebView? = null
@@ -337,14 +303,14 @@ private class IpcWebView(private val context: Context, root: File, private val c
             main.post {
                 if (disposed) return@post
                 if (!started) {
-                    status.text = "本机 IPC 实验未启动，请使用普通原生版。"
+                    status.text = "本机书库启动失败。"
                     return@post
                 }
                 try {
                     attachWebView()
                 } catch (_: Exception) {
                     detachWebView()
-                    status.text = "本机 IPC 实验页面未启动，请使用普通原生版。"
+                    status.text = "请更新系统 WebView 后重试。"
                     rootView.removeAllViews()
                     rootView.addView(status)
                     lifecycle.execute { IpcNative.stop(ownerToken) }
@@ -472,7 +438,7 @@ private class IpcWebView(private val context: Context, root: File, private val c
         try { reply.postMessage(result.toString()) } catch (_: Exception) { }
     }
 
-    override fun getView(): View = rootView
+    fun getView(): View = rootView
 
     // Invoked only by platform methods on the main thread.
     private fun detachWebView() {
@@ -487,7 +453,7 @@ private class IpcWebView(private val context: Context, root: File, private val c
         view.destroy()
     }
 
-    override fun dispose() {
+    fun dispose() {
         if (disposed) return
         disposed = true
         try {
