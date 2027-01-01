@@ -60,9 +60,16 @@ class IpcWebRuntimeTest {
     }
     private fun web(activity: Activity): WebView {
         var result: WebView? = null
-        waitFor("real WebView") {
-            inst.runOnMainSync { result = findWeb(activity.window.decorView) }
-            result != null
+        try {
+            waitFor("real WebView") {
+                inst.runOnMainSync { result = findWeb(activity.window.decorView) }
+                result != null
+            }
+        } catch (failure: AssertionError) {
+            inst.runOnMainSync {
+                android.util.Log.e("OpenBookNative", "runtime test launcher: " + activity.javaClass.simpleName + ", finishing=" + activity.isFinishing + ", destroyed=" + activity.isDestroyed)
+            }
+            throw failure
         }
         return requireNotNull(result)
     }

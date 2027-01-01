@@ -568,7 +568,13 @@ private final class OpenBookIPCView: NSObject, WKUIDelegate, WKNavigationDelegat
     config.userContentController.addScriptMessageHandler(handler, contentWorld: .page, name: "openBookRead")
     // Prevent outgoing ordinary network requests independently of CSP.
     let rules = """
-      [{"trigger":{"url-filter":"^(https?|wss?|file)://"},"action":{"type":"block"}}]
+      [
+        {"trigger":{"url-filter":"^http://"},"action":{"type":"block"}},
+        {"trigger":{"url-filter":"^https://"},"action":{"type":"block"}},
+        {"trigger":{"url-filter":"^ws://"},"action":{"type":"block"}},
+        {"trigger":{"url-filter":"^wss://"},"action":{"type":"block"}},
+        {"trigger":{"url-filter":"^file://"},"action":{"type":"block"}}
+      ]
       """
     WKContentRuleListStore.default().compileContentRuleList(
       forIdentifier: "OpenBookIPCBlockExternal", encodedContentRuleList: rules

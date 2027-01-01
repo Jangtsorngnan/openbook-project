@@ -5,6 +5,11 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_MOBILE_IPC").is_none() {
         return;
     }
+    // Android JNI links a cdylib; an explicit SONAME prevents the NDK linker
+    // from embedding the absolute host build path as DT_NEEDED.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-soname,libopenbook_server.so");
+    }
     println!("cargo:rerun-if-changed=web");
     let mut entries = Vec::new();
     for file in std::fs::read_dir("web").unwrap() {

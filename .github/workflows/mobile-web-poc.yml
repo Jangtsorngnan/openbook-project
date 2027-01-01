@@ -74,6 +74,13 @@ jobs:
           for abi in arm64-v8a x86_64; do
             grep "lib/$abi/libopenbook_server.so" /tmp/files
             grep "lib/$abi/libopenbook_ipc_jni.so" /tmp/files
+            unzip -p "$apk" "lib/$abi/libopenbook_server.so" > /tmp/server.so
+            unzip -p "$apk" "lib/$abi/libopenbook_ipc_jni.so" > /tmp/jni.so
+            readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+            "$readelf" -d /tmp/server.so | grep -E 'SONAME.*\[libopenbook_server\.so\]'
+            "$readelf" -d /tmp/jni.so > /tmp/jni-dynamic
+            grep -E 'NEEDED.*\[libopenbook_server\.so\]' /tmp/jni-dynamic
+            ! grep -E 'NEEDED.*\[[^]]*/' /tmp/jni-dynamic
           done
           ! grep 'libflutter.so' /tmp/files
       - uses: actions/upload-artifact@v4

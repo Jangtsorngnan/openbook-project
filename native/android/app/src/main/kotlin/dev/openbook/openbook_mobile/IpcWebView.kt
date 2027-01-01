@@ -41,7 +41,10 @@ internal object IpcNative {
     private external fun stopCore(): Boolean
 
     fun start(root: File, token: Any, catalog: Boolean): Boolean = access.write {
-        if (active) return@write false
+        if (active) {
+            android.util.Log.w("OpenBookNative", "start rejected: already active")
+            return@write false
+        }
         try {
             if (!loaded) {
                 System.loadLibrary("openbook_ipc_jni")
@@ -50,15 +53,27 @@ internal object IpcNative {
             val parsed = startCore(root.path.toByteArray(Charsets.UTF_8), catalog)
                 ?.let { JSONObject(it.toString(Charsets.UTF_8)) }
             active = parsed?.optBoolean("ok") == true
+            if (!active) {
+                val error = parsed?.optString("error")
+                // Only fixed Rust startup labels, never raw paths or payloads.
+                val known = setOf("missing sandbox", "invalid UTF8 sandbox", "sandbox must be absolute", "adapter unavailable", "adapter already started", "runtime startup failed", "bundled UI unavailable", "sandbox init failed", "staging unavailable", "native adapter panic")
+                android.util.Log.e("OpenBookNative", "core start failed: " + if (error in known) error else "unknown response")
+            }
             if (active && !healthCore()) {
+                android.util.Log.e("OpenBookNative", "core health check failed")
                 stopCore()
                 active = false
             }
-            if (active) owner = token
+            if (active) {
+                owner = token
+                android.util.Log.i("OpenBookNative", "core started")
+            }
             active
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.e("OpenBookNative", "core start exception: " + e.javaClass.simpleName)
             false
-        } catch (_: LinkageError) {
+        } catch (e: LinkageError) {
+            android.util.Log.e("OpenBookNative", "core link exception: " + e.javaClass.simpleName)
             false
         }
     }
@@ -362,7 +377,8 @@ internal class IpcWebView(private val context: android.app.Activity, private val
                 }
                 try {
                     attachWebView()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    android.util.Log.e("OpenBookNative", "WebView attach failed: " + e.javaClass.simpleName)
                     detachWebView()
                     status.text = "请更新系统 WebView 后重试。"
                     rootView.removeAllViews()

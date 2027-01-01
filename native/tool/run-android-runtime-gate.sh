@@ -16,7 +16,7 @@ if [[ -n "${ANDROID_SERIAL:-}" ]]; then ADB+=(-s "$ANDROID_SERIAL"); fi
 "${ADB[@]}" shell pm list instrumentation | grep "$TEST_PKG"
 nonce="$(date +%s)-$$-$RANDOM"
 out="$(mktemp)"
-trap 'rm -f "$out"' EXIT
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then "${ADB[@]}" logcat -d -s OpenBookNative AndroidRuntime linker chromium || true; fi; rm -f "$out"; exit "$rc"' EXIT
 phase() {
     "${ADB[@]}" shell am instrument -w -e gateNonce "$nonce" -e class "$CLASS#$1" "$TEST_PKG/androidx.test.runner.AndroidJUnitRunner" | tee "$out"
     # am instrument can exit 0 on a failed test, check actual report.
