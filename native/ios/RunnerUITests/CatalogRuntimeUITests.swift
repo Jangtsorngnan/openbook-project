@@ -11,7 +11,7 @@ final class CatalogRuntimeUITests: XCTestCase {
     root.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR identifier == %@ OR (%@ != '' AND identifier == %@)", label, label, identifier, identifier)).firstMatch
   }
   private func tap(_ root: XCUIElement, _ label: String, identifier: String = "", timeout: TimeInterval = 30) {
-    let button = root.buttons[label]
+    let button = root.buttons.matching(NSPredicate(format:"label == %@",label)).firstMatch
     let item = button.exists ? button : element(root,label,identifier:identifier)
     XCTAssertTrue(item.waitForExistence(timeout: timeout), "Missing \(label)")
     if item.exists { item.tap() }
@@ -49,7 +49,7 @@ final class CatalogRuntimeUITests: XCTestCase {
     tap(web,"关闭",identifier:"closeSources")
     tap(web,"公共")
     tap(web,"来源",identifier:"sourcePicker")
-    let option = app.descendants(matching:.any).matching(NSPredicate(format:"label == %@ OR label == %@",source,source+"（非官方）")).firstMatch
+    let option = app.descendants(matching:.any).matching(NSPredicate(format:"label == %@",source+"（非官方）")).firstMatch
     if option.waitForExistence(timeout: 10) { option.tap() }
     else {
       let wheel = app.pickerWheels.firstMatch
@@ -59,7 +59,7 @@ final class CatalogRuntimeUITests: XCTestCase {
       if done.exists { done.tap() }
     }
     tap(web,title+" · 获取",timeout:100); confirm(app)
-    XCTAssertTrue(web.buttons[title+" · 阅读"].waitForExistence(timeout:320),"Public acquisition did not finish")
+    XCTAssertTrue(web.buttons.matching(NSPredicate(format:"label == %@",title+" · 阅读")).firstMatch.waitForExistence(timeout:320),"Public acquisition did not finish")
     // The hosted test independently checks the actual private copy and chapter.
   }
 }

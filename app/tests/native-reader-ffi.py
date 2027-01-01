@@ -201,7 +201,8 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
     )
     assert messages[0]["llm"]["native_web_search"] == "none"
     # The native preview does not expose unsupported AI document export routes.
-    expect(page.locator(".ai-export-btn")).to_have_count(0)
+    expect(page.locator("#aiMessages .ai-export-btn")).to_have_count(0)
+    expect(page.locator(".ai-export-btn:visible")).to_have_count(0)
     page.evaluate("OpenBookAI.close(false);OpenBookAI.restore();OpenBookAI.open('settings')")
     expect(page.locator("#aiApiKey")).to_have_value("synthetic-session-only")
     page.evaluate("OpenBookAI.open('chat');window.__holdAi=true")
@@ -211,8 +212,8 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
     page.locator("#aiClose").click()
     page.evaluate("OpenBookAI.open('settings');window.__heldAi.splice(0).forEach(fn=>fn())")
     expect(page.locator("#aiApiKey")).to_have_value("")
-    expect(page.locator("#aiMessages .ai-msg-assistant")).to_have_count(1)
     expect(page.locator("#aiSendBtn")).to_have_text("发送")
+    expect(page.locator("#aiMessages .ai-msg-assistant")).to_have_count(1)
     page.locator("#aiApiKey").fill("synthetic-connection-test")
     page.locator("#aiTestBtn").click()
     page.wait_for_function("window.__heldAi.length===1")

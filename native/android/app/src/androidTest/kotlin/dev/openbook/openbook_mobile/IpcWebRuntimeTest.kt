@@ -261,26 +261,29 @@ class IpcWebRuntimeTest {
         }
         return d
     }
-    private fun downloads(d: UiDevice) {
-        // API 35 AOSP/Google DocumentsUI (English CI emulator).
-        if (d.hasObject(By.text(zipName)) || d.hasObject(By.text(zipName.removeSuffix(".zip")))) return
-        val drawer = d.findObject(By.descContains("Show roots"))
-            ?: d.findObject(By.descContains("Open navigation drawer"))
-        if (drawer != null) drawer.click()
-        val dest = d.wait(Until.findObject(By.text("Downloads")), 15000)
-        assertNotNull("Downloads location in DocumentsUI", dest)
-        dest!!.click()
+    private fun pickerAction(d: UiDevice, what: String, vararg selectors: BySelector, action: (UiObject2) -> Unit) {
+        waitFor(what, 30) {
+            try {
+                val node = selectors.firstNotNullOfOrNull { d.findObject(it) }
+                if (node == null) false else { action(node); true }
+            } catch (_: StaleObjectException) { false }
+        }
         d.waitForIdle()
+    }
+    private fun downloads(d: UiDevice) {
+        // Restrict the match to the system drawer, excluding the same-named toolbar.
+        val roots = By.res(java.util.regex.Pattern.compile("""(?:com\.google\.android\.documentsui|com\.android\.documentsui):id/roots_list"""))
+        if (!d.hasObject(roots)) {
+            pickerAction(d, "open system roots drawer", By.descContains("Show roots"),
+                By.descContains("Open navigation drawer")) { it.click() }
+        }
+        pickerAction(d, "Downloads root in system drawer", By.text("Downloads").hasAncestor(roots)) { it.click() }
     }
     private fun pickZip() {
         val d = documentPicker()
         downloads(d)
-        var selected: UiObject2? = null
-        waitFor("unique synthetic ZIP in system picker", 30) {
-            selected = d.findObject(By.text(zipName)) ?: d.findObject(By.text(zipName.removeSuffix(".zip")))
-            selected != null
-        }
-        selected!!.click()
+        pickerAction(d, "unique synthetic ZIP in system picker", By.text(zipName),
+            By.text(zipName.removeSuffix(".zip"))) { it.click() }
         confirm() // existing native consent, never a fabricated activity result.
     }
     private fun openImported(w: WebView, expected: String) {
@@ -296,15 +299,11 @@ class IpcWebRuntimeTest {
     }
     private fun saveDocument(extension: String) {
         val d = documentPicker()
-        // Open Downloads explicitly. The picker often remembers the import folder;
-        // if no drawer is present, its toolbar should already say Downloads.
-        if (!d.hasObject(By.text("Downloads"))) downloads(d)
-        val input = d.wait(Until.findObject(By.clazz("android.widget.EditText")), 20000)
-        assertNotNull("system save filename field", input)
-        input!!.text = "OpenBook-runtime-${nonce}.$extension"
-        val save = d.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)^save$"))), 15000)
-        assertNotNull("system save button", save)
-        save!!.click()
+        downloads(d)
+        pickerAction(d, "system save filename field", By.clazz("android.widget.EditText")) {
+            it.text = "OpenBook-runtime-${nonce}.$extension"
+        }
+        pickerAction(d, "system save button", By.text(java.util.regex.Pattern.compile("(?i)^save$"))) { it.click() }
         waitFor("return from system save", 30) { d.currentPackageName == ctx.packageName }
     }
 
