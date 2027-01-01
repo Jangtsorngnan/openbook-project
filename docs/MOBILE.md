@@ -18,11 +18,12 @@ Web 是功能与交互的唯一基准。Android、iOS 优先复用随应用打�
 ## 已验证的实验进度（2027-01-01）
 
 - [隔离分支 CI](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53049406248)：Rust 本地 IPC（模拟远端目录）、共享 Web 浏览器交互（模拟原生桥）、Flutter 自动回归、iOS arm64 无签名 IPA、Android arm64-v8a/x86_64 APK 均通过。实验支持 HTTPS Git 目录来源、私人副本和离线重开；这不是手机实机证明。
-- 下一关：签名安装、真实公共目录订阅→下载→关闭应用→断网重启→阅读；核对 WebView 存储、权限和生命周期。旧书库、草稿、密钥不进入实验数据目录。参照、校订、AI、导入导出与迁移仍按矩阵逐项验收，正式应用及主线不切换。
+- [无 Flutter 原生预览 CI](https://github.com/Jangtsorngnan/openbook-project/actions/runs/53141355566)（`9b81644`）：五项成功，直接系统 WebView + Rust + 同一 Web。Android x86_64 模拟器真实订阅公版目录、下载书籍、关闭进程、飞行模式重启、可见章节和 Web 存储通过；iOS ARM64 Simulator 真实 WKWebView、IPC、拒绝非法请求、页面重载 localStorage 通过，尚不等于进程冷启/订阅/实际 iPhone 验收。Rust+Chromium 通过 ZIP、参照、草稿重启、JSON、DOCX、明确确认的模拟伴读；不是移动端系统文件选择器或真实 AI 供应商证明。iOS 无签名 IPA 6.1 MB，Android 双 ABI APK 28.9 MB，分别较 Flutter 实验包 15.3/69.5 MB 缩小约 60%/58%；尚未测冷启动及内存。保留独立应用 ID 和旧正式入口。
+- 下一关：iOS 订阅、下载、冷启与 IndexedDB；双端系统选文件、校订/导出、拒权、长书、真实 iPhone/Android 安装、完整 AI 和旧数据复制迁移。旧书库、草稿、密钥不进入测试数据目录；正式应用及主线不切换。
 
 ## 可行性关卡
 
-1. 隔离试验：同一 Web 资产从构建时打包并可核对哈希。初代 HTTP 试验通过自动测试，但固定 origin 存在同机端口抢占风险，后续实验改为无 TCP、类型化 IPC，将只读请求交给共用 Rust Router；iOS 使用私有 scheme，Android 使用保留虚拟 HTTPS origin。拒绝外部来源、任意路径和写请求。独立实验 App ID、仅合成书，保留 Flutter 正式入口。
+1. 隔离试验：同一 Web 资产从构建时打包并可核对哈希。初代 HTTP 试验通过自动测试，但固定 origin 存在同机端口抢占风险，后续实验改为无 TCP、类型化 IPC，将只读请求交给共用 Rust Router；iOS 使用私有 scheme，Android 使用保留虚拟 HTTPS origin。拒绝外部 WebView 来源、任意路径和未授权写请求；明确许可后经 Rust HTTPS 访问订阅来源。独立实验 App ID、独立合成及公版目录测试，保留 Flutter 正式入口。
 2. iOS arm64 / Android ABI 构建与真实打开；同一稳定 origin 与持久 Web 数据，进程终止/重启恢复。不以 ServiceWorker 为唯一离线手段，不弱化 ATS 或网络安全。
 3. 原生桥仅处理显式用户动作（文件/目录选择、持久授权、ZIP、安全分享、音量键、生命周期）；权限限定文件/相对路径，禁止任意 URL 或命令。先只读盘点旧私库、草稿/续读/收藏/来源与版次映射，隔离复制验证，保留旧数据。重复升级幂等；撤权、失败和回滚不丢稿。
 4. 同一 Web 行为合同在 Web、Android、iOS 逐项跑上表的历史场景，含无官网、无公网、同源/异源、冷启动、升级、双语长书、输入法及隐私。原生真机未完成前保留旧版；不得把同一源码、绿色编译或新增版本号当作全功能完成。
