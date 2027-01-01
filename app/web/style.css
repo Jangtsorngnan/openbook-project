@@ -300,7 +300,7 @@ html.eink-mode #notice{
 .ipc-lab #account,.ipc-lab #reviewButton,
 .ipc-lab:not(.ipc-companion) #aiDrawer,.ipc-lab:not(.ipc-companion) #aiToggleShelf,.ipc-lab:not(.ipc-companion) #aiToggleReader,
 .ipc-lab:not(.ipc-companion) #aiEnabled,.ipc-lab:not(.ipc-companion) #aiOpenShortcut,.ipc-lab:not(.ipc-companion) #selection-ask-ai,.ipc-lab:not(.ipc-companion) #blk-ask-ai,
-.ipc-lab .issue-link,.ipc-lab #browserImport,.ipc-lab #importWork { display:none!important; }
+.ipc-lab .issue-link,.ipc-lab #browserImport,.ipc-lab:not(.ipc-native-catalog) #importWork { display:none!important; }
 
 .ipc-lab [data-ai-tab="research"],.ipc-lab .ai-attach-btn,.ipc-lab #aiExtraBodyWrap,
 .ipc-lab .ai-field:has(#aiNativeSearch),.ipc-lab .ai-field-grid:has(#aiSearchProvider),
