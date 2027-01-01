@@ -1,3 +1,4 @@
+import Darwin
 import WebKit
 import UIKit
 import XCTest
@@ -124,5 +125,87 @@ extension RunnerTests {
     let reloaded = try await ready()
     let stored = try await reloaded.evaluateJavaScript("!window.__oldDocument && localStorage.getItem('obl.test')==='reader'")
     XCTAssertEqual(stored as? Bool, true)
+  }
+}
+
+extension RunnerTests {
+  @MainActor private func catalogView() async throws -> WKWebView {
+    guard Bundle.main.bundleIdentifier == "dev.openbook.openbookMobile.nativepreview" else {
+      throw NSError(domain:"Disposable preview app required",code:1)
+    }
+    func find(_ view: UIView) -> WKWebView? {
+      if let web = view as? WKWebView { return web }
+      for child in view.subviews { if let web = find(child) { return web } }
+      return nil
+    }
+    let delegate = try XCTUnwrap(UIApplication.shared.delegate as? AppDelegate)
+    let window = try XCTUnwrap(delegate.window)
+    for _ in 0..<150 {
+      if let web = find(window),
+         (try? await web.evaluateJavaScript("location.href.startsWith('openbook-app://reader/') && document.readyState==='complete' && window.OpenBookTransport?.native===true && typeof nativeCatalogEnabled!=='undefined' && nativeCatalogEnabled") as? Bool) == true {
+        return web
+      }
+      try await Task.sleep(nanoseconds: 200_000_000)
+    }
+    throw NSError(domain:"Native catalog view never ready",code:1)
+  }
+  @MainActor private func untilCatalog(_ web:WKWebView,_ predicate:String) async throws {
+    for _ in 0..<240 {
+      if (try? await web.evaluateJavaScript(predicate) as? Bool) == true { return }
+      try await Task.sleep(nanoseconds:250_000_000)
+    }
+    throw NSError(domain:"Native catalog gate condition failed: \(predicate)",code:1)
+  }
+  @MainActor private func readPinnedPrivate(_ web:WKWebView) async throws {
+    let copy = try await web.callAsyncJavaScript("""
+      const r=await OpenBookTransport.request('/api/books'); if(!r.ok)throw Error('books '+r.status);
+      const data=await r.json(); const c=data.books.find(x=>x.title==='克苏鲁的呼唤' && x.local===true && /^r[0-9a-f]{64}$/.test(x.id));
+      if(!c)throw Error('missing verified catalog copy'); return c.id;
+      """,arguments:[:],in:nil,contentWorld:.page)
+    let id = try XCTUnwrap(copy as? String)
+    _ = try await web.evaluateJavaScript("location.hash='#/'")
+    try await untilCatalog(web,"!document.querySelector('#shelf').hidden && !!document.querySelector('#shelves [data-shelf=local]')")
+    _ = try await web.evaluateJavaScript("document.querySelector('#shelves [data-shelf=local]').click();true")
+    try await untilCatalog(web,"!!document.querySelector('#grid [data-book-id=\"\(id)\"] .book-link')")
+    _ = try await web.evaluateJavaScript("document.querySelector('#grid [data-book-id=\"\(id)\"] .book-link').click();true")
+    try await untilCatalog(web,"!document.querySelector('#reader').hidden && location.hash.includes('\(id)') && location.hash.includes('/C001/') && location.hash.includes('~private')")
+    _ = try await web.evaluateJavaScript("document.querySelector('#mode-zh').click();true")
+    try await untilCatalog(web,"document.querySelector('#content')?.getClientRects().length>0 && document.querySelector('#content')?.innerText.includes('无知的宁静小岛上')")
+    let result = try await web.callAsyncJavaScript("""
+      const r=await OpenBookTransport.request('/api/book/'+id+'/chapter/C001');
+      if(!r.ok)throw Error('private chapter '+r.status); const body=await r.text();
+      let blocked=false;try{await OpenBookTransport.request('/api/admin')}catch(_){blocked=true}
+      return blocked && body.includes('C001-B0005');
+      """,arguments:["id":id],in:nil,contentWorld:.page)
+    XCTAssertEqual(result as? Bool,true)
+  }
+  private func markerURL() throws -> URL {
+    try XCTUnwrap(FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first).appendingPathComponent("openbook-ci-relaunch.json")
+  }
+  @MainActor private func verifyStorage(_ web:WKWebView,token:String,write:Bool) async throws {
+    let result=try await web.callAsyncJavaScript("""
+      const db=await new Promise((res,rej)=>{const q=indexedDB.open('obl.ios-runtime-gate',1);q.onupgradeneeded=()=>q.result.createObjectStore('probe');q.onerror=()=>rej(q.error);q.onsuccess=()=>res(q.result);});
+      if(write){localStorage.setItem('obl.ios-runtime-gate',token);await new Promise((res,rej)=>{const t=db.transaction('probe','readwrite');t.objectStore('probe').put(token,'marker');t.oncomplete=()=>res(true);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error);});}
+      const value=await new Promise((res,rej)=>{const q=db.transaction('probe').objectStore('probe').get('marker');q.onerror=()=>rej(q.error);q.onsuccess=()=>res(q.result);});db.close();
+      return value===token && localStorage.getItem('obl.ios-runtime-gate')===token;
+      """,arguments:["token":token,"write":write],in:nil,contentWorld:.page)
+    XCTAssertEqual(result as? Bool,true)
+  }
+  @MainActor func testPublicCopyWritesStorage() async throws {
+    continueAfterFailure=false
+    let web=try await catalogView(); try await readPinnedPrivate(web)
+    let token=UUID().uuidString;try await verifyStorage(web,token:token,write:true)
+    let marker:[String:Any]=["nonce":token,"pid":Int(getpid())]
+    try JSONSerialization.data(withJSONObject:marker).write(to:markerURL(),options:.atomic)
+  }
+  @MainActor func testPublicCopyColdRelaunch() async throws {
+    continueAfterFailure=false
+    let web=try await catalogView();let path=try markerURL()
+    let marker=try XCTUnwrap(try JSONSerialization.jsonObject(with:Data(contentsOf:path)) as? [String:Any])
+    let old=try XCTUnwrap(marker["pid"] as? Int),token=try XCTUnwrap(marker["nonce"] as? String)
+    XCTAssertNotEqual(old,Int(getpid()),"Must start a different app process")
+    try await verifyStorage(web,token:token,write:false)
+    try await readPinnedPrivate(web)
+    try FileManager.default.removeItem(at:path)
   }
 }

@@ -339,7 +339,7 @@
   if (!drawer) return;
   if (companionOnly) {
     const privacy=drawer.querySelector('.ai-privacy-note');
-    if(privacy)privacy.textContent='确认后仅发送本次问题、会话历史和勾选的阅读内容。密钥只保留在当前页面，关闭伴读或刷新即清除。';
+    if(privacy)privacy.textContent='确认后仅发送本次问题、会话历史和勾选的阅读内容。密钥只保留在当前页面，手动关闭伴读、停用或刷新即清除。';
   }
 
   const shelfBtn = $('#aiToggleShelf');
@@ -397,6 +397,13 @@
 
   function closeDrawer(remember=true) {
     if(remember)setPreference('obl.ai.open',false);
+    if(companionOnly&&remember){
+      // Abort the local consumer so late replies cannot restore the key or appear
+      // in the drawer. A request already sent to the provider may still complete.
+      chatRequest?.abort();cancelConnectionTest();
+      config.api_key='';config.search_api_key='';config.extra_body_text='';
+      populateSettingsForm();$('#aiSettingsStatus').hidden=true;syncConfigIndicators();
+    }
     drawerOpen = false;
     pinnedQuote = null;
     drawer.hidden = true;
@@ -695,7 +702,7 @@
           wrap.append(filesWrap);
         }
 
-        if (!msg.error && msg.content) {
+        if (!companionOnly && !msg.error && msg.content) {
           const foot = el('div', null, 'ai-msg-actions');
           foot.append(el('span', '导出本条回复：', 'ai-caption'));
           for (const fmt of ['md', 'docx', 'pdf']) {

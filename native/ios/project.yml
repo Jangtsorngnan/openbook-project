@@ -32,10 +32,20 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
     dependencies:
       - target: Runner
+  RunnerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [RunnerUITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.openbook.openbookMobile.nativepreview.uitests
+        TEST_TARGET_NAME: Runner
+    dependencies:
+      - target: Runner
 schemes:
   Runner:
     build:
       targets:
         Runner: all
     test:
-      targets: [RunnerTests]
+      targets: [RunnerTests, RunnerUITests]

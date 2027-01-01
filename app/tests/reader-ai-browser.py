@@ -384,6 +384,9 @@ def check_cancelled_requests(page,tab):
     page.evaluate("lateAI.resolve(new Response(JSON.stringify({model:'stale-test-model'})))")
     expect(page.locator('#aiTestBtn')).to_be_enabled()
     assert page.evaluate('JSON.parse(localStorage.getItem("obl.ai.config.v1")).model')=='newly-saved-model'
+    # Desktop sessions retain their existing close/reopen behavior.
+    page.evaluate("OpenBookAI.close();OpenBookAI.open('settings')")
+    expect(page.locator('#aiApiKey')).to_have_value('synthetic-not-a-real-secret')
 
 
 if __name__=='__main__':

@@ -91,16 +91,17 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
     messages = []
 
     def bridge(source, req):
-        if req["path"] == "/api/ai/chat":
+        if req["path"] in ("/api/ai/chat", "/api/ai/test"):
             # No model or network in CI. Verify the Web request independently
             # from the Rust authorization tests.
             messages.append(json.loads(req["body"]))
+            response = b'{"answer":"mock reply"}' if req["path"].endswith("/chat") else b'{"model":"fixture","latency_ms":1}'
             return {
                 "id": req["id"],
                 "result": {
                     "status": 200,
                     "headers": {"content-type": "application/json"},
-                    "body_b64": base64.b64encode(b'{"answer":"mock reply"}').decode(),
+                    "body_b64": base64.b64encode(response).decode(),
                 },
             }
         if req["method"] != "GET":
@@ -121,7 +122,7 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
     page.route("**/*", assets)
     page.expose_binding("nativeMessage", bridge)
     page.add_init_script(
-        """window.openBookRead={postMessage(raw){if(raw.startsWith('paging:'))return;window.nativeMessage(JSON.parse(raw)).then(r=>this.onmessage({data:JSON.stringify(r)}))}}"""
+        """window.__holdAi=false;window.__heldAi=[];window.openBookRead={postMessage(raw){if(raw.startsWith('paging:'))return;const req=JSON.parse(raw);window.nativeMessage(req).then(r=>{const deliver=()=>this.onmessage({data:JSON.stringify(r)});if(window.__holdAi&&req.path.startsWith('/api/ai/'))window.__heldAi.push(deliver);else deliver()})}}"""
     )
     page.goto(origin)
     page.set_default_timeout(10000)
@@ -199,6 +200,29 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
         and messages[0]["attachments"] == []
     )
     assert messages[0]["llm"]["native_web_search"] == "none"
+    # The native preview does not expose unsupported AI document export routes.
+    expect(page.locator(".ai-export-btn")).to_have_count(0)
+    page.evaluate("OpenBookAI.close(false);OpenBookAI.restore();OpenBookAI.open('settings')")
+    expect(page.locator("#aiApiKey")).to_have_value("synthetic-session-only")
+    page.evaluate("OpenBookAI.open('chat');window.__holdAi=true")
+    page.locator("#aiPrompt").fill("迟到的回复")
+    page.locator("#aiSendBtn").click()
+    page.wait_for_function("window.__heldAi.length===1")
+    page.locator("#aiClose").click()
+    page.evaluate("OpenBookAI.open('settings');window.__heldAi.splice(0).forEach(fn=>fn())")
+    expect(page.locator("#aiApiKey")).to_have_value("")
+    expect(page.locator("#aiMessages .ai-msg-assistant")).to_have_count(1)
+    expect(page.locator("#aiSendBtn")).to_have_text("发送")
+    page.locator("#aiApiKey").fill("synthetic-connection-test")
+    page.locator("#aiTestBtn").click()
+    page.wait_for_function("window.__heldAi.length===1")
+    page.locator("#aiClose").click()
+    page.evaluate("OpenBookAI.open('settings');window.__heldAi.splice(0).forEach(fn=>fn())")
+    expect(page.locator("#aiApiKey")).to_have_value("")
+    expect(page.locator("#aiTestBtn")).to_have_text("测试连接")
+    expect(page.locator("#aiSettingsStatus")).not_to_contain_text("连接成功")
+    storage=page.evaluate("JSON.stringify(localStorage)")
+    assert "synthetic-session-only" not in storage and "synthetic-connection-test" not in storage
     assert not errors, errors
     print("PASS Rust + Chromium ZIP, reference, draft restart, JSON, DOCX and explicit mock companion reply")
     browser.close()

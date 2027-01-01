@@ -39,3 +39,36 @@ phase offlineColdStartReadsStorage
 test -s public-offline.png
 test "$gate" = 0
 echo "PASS Android WebView subscription, acquisition, local book, force-stop, offline storage and public-domain chapter"
+
+# Extra standalone system-picker gate. The old public/offline gate above
+# must still pass unchanged; run the file gate while the emulator is offline.
+files="$(mktemp -d)"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then "${ADB[@]}" logcat -d -s OpenBookNative AndroidRuntime linker chromium || true; fi; rm -f "$out"; rm -rf "$files"; exit "$rc"' EXIT
+python3 - "$files/fixture.zip" <<'PY'
+import json, sys, zipfile
+root="system-fixture/数据/"
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    def put(path,obj):
+        z.writestr(root+path,json.dumps(obj,ensure_ascii=False))
+    put("项目.json",{"schema":2,"title":"Runtime document fixture","author":"Test","edition":"V1","source_language":"en","target_language":"zh","start":"C001","tags":["文学"]})
+    put("原文/C001.json",[{"id":"C001-B0001","kind":"heading","level":1,"text":"Runtime document fixture"},{"id":"C001-B0002","kind":"paragraph","text":"System package original"}])
+    put("译文/zh/V1/C001.json",{"C001-B0001":"Runtime document fixture","C001-B0002":"原始系统包译文"})
+PY
+"${ADB[@]}" shell mkdir -p /sdcard/Download
+"${ADB[@]}" push "$files/fixture.zip" "/sdcard/Download/OpenBook-runtime-$nonce.zip"
+"${ADB[@]}" shell am force-stop "$PKG"
+phase systemImportEditAndExport
+"${ADB[@]}" pull "/sdcard/Download/OpenBook-runtime-$nonce.json" "$files/saved.json"
+"${ADB[@]}" pull "/sdcard/Download/OpenBook-runtime-$nonce.docx" "$files/saved.docx"
+python3 - "$files/saved.json" "$files/saved.docx" <<'PY'
+import json, sys, zipfile
+with open(sys.argv[1],encoding="utf-8") as f:
+    draft=json.load(f)
+assert "Runtime document draft" in json.dumps(draft,ensure_ascii=False)
+with zipfile.ZipFile(sys.argv[2]) as z:
+    assert z.testzip() is None
+    assert "Runtime document draft" in z.read("word/document.xml").decode("utf-8")
+PY
+"${ADB[@]}" shell am force-stop "$PKG"
+phase systemImportColdStartKeepsDraft
+echo "PASS Android real system document picker, ZIP import, reference, draft cold-start, JSON and DOCX export"

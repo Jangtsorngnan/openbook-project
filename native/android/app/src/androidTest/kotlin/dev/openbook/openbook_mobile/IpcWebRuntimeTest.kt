@@ -231,4 +231,156 @@ class IpcWebRuntimeTest {
         }
         shot.recycle()
     }
+
+    // These extra phases run only on the disposable emulator after the existing
+    // public-offline gate. All files use a per-run name and synthetic contents.
+    private val fileTitle = "Runtime document fixture"
+    private val fileMarker = "原始系统包译文"
+    private val editMarker = "Runtime document draft"
+    private val zipName get() = "OpenBook-runtime-${nonce}.zip"
+
+    private fun physicalTap(w: WebView, selector: String) {
+        val expr = JSONObject.quote(selector)
+        val bounds = JSONObject(js(w, """(()=>{const e=document.querySelector($expr);
+            if(!e || !e.getClientRects().length)throw Error('target not visible');
+            e.scrollIntoView({block:'center',inline:'center'});
+            const r=e.getBoundingClientRect();
+            return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2,vw:innerWidth});})()""") as String)
+        val loc = IntArray(2)
+        var width = 0
+        inst.runOnMainSync { w.getLocationOnScreen(loc); width = w.width }
+        assertTrue(width > 0)
+        val scale = width.toDouble() / bounds.getDouble("vw")
+        assertTrue(UiDevice.getInstance(inst).click(loc[0] + (bounds.getDouble("x") * scale).toInt(),
+            loc[1] + (bounds.getDouble("y") * scale).toInt()))
+    }
+    private fun documentPicker(): UiDevice {
+        val d = UiDevice.getInstance(inst)
+        waitFor("system DocumentsUI", 30) {
+            d.currentPackageName in setOf("com.google.android.documentsui", "com.android.documentsui")
+        }
+        return d
+    }
+    private fun downloads(d: UiDevice) {
+        // API 35 AOSP/Google DocumentsUI (English CI emulator).
+        if (d.hasObject(By.text(zipName)) || d.hasObject(By.text(zipName.removeSuffix(".zip")))) return
+        val drawer = d.findObject(By.descContains("Show roots"))
+            ?: d.findObject(By.descContains("Open navigation drawer"))
+        if (drawer != null) drawer.click()
+        val dest = d.wait(Until.findObject(By.text("Downloads")), 15000)
+        assertNotNull("Downloads location in DocumentsUI", dest)
+        dest!!.click()
+        d.waitForIdle()
+    }
+    private fun pickZip() {
+        val d = documentPicker()
+        downloads(d)
+        var selected: UiObject2? = null
+        waitFor("unique synthetic ZIP in system picker", 30) {
+            selected = d.findObject(By.text(zipName)) ?: d.findObject(By.text(zipName.removeSuffix(".zip")))
+            selected != null
+        }
+        selected!!.click()
+        confirm() // existing native consent, never a fabricated activity result.
+    }
+    private fun openImported(w: WebView, expected: String) {
+        js(w, """document.querySelector('#shelves [data-shelf=local]').click();true""")
+        waitFor("system-imported book on private shelf") {
+            js(w, """[...document.querySelectorAll('#grid .book-link')].some(e=>e.getClientRects().length&&e.textContent.includes('$fileTitle'))""") == true
+        }
+        js(w, """[...document.querySelectorAll('#grid .book-link')].find(e=>e.textContent.includes('$fileTitle')).click();true""")
+        waitFor("system-imported chapter: $expected") {
+            js(w, """!document.querySelector('#reader').hidden &&
+                document.querySelector('#content').innerText.includes(${JSONObject.quote(expected)})""") == true
+        }
+    }
+    private fun saveDocument(extension: String) {
+        val d = documentPicker()
+        // Open Downloads explicitly. The picker often remembers the import folder;
+        // if no drawer is present, its toolbar should already say Downloads.
+        if (!d.hasObject(By.text("Downloads"))) downloads(d)
+        val input = d.wait(Until.findObject(By.clazz("android.widget.EditText")), 20000)
+        assertNotNull("system save filename field", input)
+        input!!.text = "OpenBook-runtime-${nonce}.$extension"
+        val save = d.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)^save$"))), 15000)
+        assertNotNull("system save button", save)
+        save!!.click()
+        waitFor("return from system save", 30) { d.currentPackageName == ctx.packageName }
+    }
+
+    @Test fun systemImportEditAndExport() {
+        val w=web(launch())
+        ready(w)
+        js(w, """document.querySelector('#shelves [data-shelf=local]').click();
+            document.querySelector('#advancedSearch').open=true;
+            document.querySelector('#sourcesButton').click();true""")
+        waitFor("native ZIP entry visible") {
+            js(w, """document.querySelector('#sourcesDialog').open &&
+                !document.querySelector('#nativeImport').hidden &&
+                !document.querySelector('#publicCatalog').hasAttribute('aria-busy')""") == true
+        }
+        val before = async(w, """return (await (await OpenBookTransport.request('/api/books')).json()).books.map(x=>x.id).sort().join(',');""").getString("value")
+        physicalTap(w, "#nativeImport")
+        val picker = documentPicker()
+        picker.pressBack()
+        waitFor("return from cancelled ZIP picker", 30) { picker.currentPackageName == ctx.packageName }
+        assertEquals(before, async(w, """return (await (await OpenBookTransport.request('/api/books')).json()).books.map(x=>x.id).sort().join(',');""").getString("value"))
+        physicalTap(w, "#nativeImport")
+        pickZip()
+        waitFor("native ZIP validation and imported status", 90) {
+            js(w, """document.querySelector('#copiesStatus').textContent==='已导入私人书架'""") == true
+        }
+        js(w, "document.querySelector('#closeSources').click();true")
+        openImported(w, fileMarker)
+        js(w, "document.querySelector('#mode-en').click();true")
+        waitFor("reference text") {
+            js(w, """document.querySelector('#content').innerText.includes('System package original')""") == true
+        }
+        js(w, """document.querySelector('#mode-zh').click();
+            document.querySelector('#size').click();
+            document.querySelector('#preferences button[data-view=desk]').click();
+            document.querySelector('#preferences button[aria-label=关闭]').click();true""")
+        waitFor("real editable paragraph") {
+            js(w, """[...document.querySelectorAll('#content [contenteditable=true]')].some(e=>e.innerText.includes('$fileMarker'))""") == true
+        }
+        js(w, """(()=>{const e=[...document.querySelectorAll('#content [contenteditable=true]')].find(e=>e.innerText.includes('$fileMarker'));
+            e.focus();e.textContent='$editMarker';e.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'$editMarker'}));e.blur();return true;})()""")
+        waitFor("actual reader draft saved") {
+            js(w, """Object.entries(localStorage).some(([k,v])=>k.startsWith('obl.edits.')&&v.includes('$editMarker'))""") == true
+        }
+        js(w, "document.querySelector('#exportDraft').click();true")
+        val cancelSave = documentPicker()
+        cancelSave.pressBack()
+        waitFor("return from cancelled save", 30) { cancelSave.currentPackageName == ctx.packageName }
+        waitFor("cancelled save left draft intact and export usable") {
+            js(w, """!document.querySelector('#exportDraft').disabled &&
+                document.querySelector('#content').innerText.includes('$editMarker')""") == true
+        }
+        js(w, "document.querySelector('#exportDraft').click();true")
+        saveDocument("json")
+        waitFor("JSON export completed") { js(w, "!document.querySelector('#exportDraft').disabled") == true }
+        js(w, """document.querySelector('#exportWord').click();
+            document.querySelector('#word-translation').click();true""")
+        saveDocument("docx")
+        waitFor("Word export completed") { js(w, "!document.querySelector('#word-dialog').open") == true }
+    }
+
+    @Test fun systemImportColdStartKeepsDraft() {
+        val w=web(launch())
+        ready(w)
+        openImported(w, editMarker)
+        js(w, "document.querySelector('#mode-en').click();true")
+        waitFor("unchanged reference after restart") {
+            js(w, """document.querySelector('#content').innerText.includes('System package original')""") == true
+        }
+        js(w, "document.querySelector('#mode-zh').click();true")
+        waitFor("restored edited translation") {
+            js(w, """document.querySelector('#content').innerText.includes('$editMarker')""") == true
+        }
+        val originals = File(ctx.filesDir, "openbook-ipc-catalog/books")
+            .walkTopDown().filter { it.isFile && it.name == "C001.json" }
+            .map { it.readText(Charsets.UTF_8) }.filter { it.contains(fileMarker) }.toList()
+        assertEquals(1, originals.size)
+        assertFalse(originals.single().contains(editMarker))
+    }
 }
