@@ -257,7 +257,13 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as p:
     assert page.evaluate("async()=> (await (await OpenBookTransport.request('/api/books')).json()).books.length") == original_count+1
     page.locator("#closeSources").click()
     page.locator("#grid .book-link").filter(has_text="Native TXT fixture").click()
-    expect(page.locator("#content")).to_contain_text("原生本地文本第一段。")
+    expect(page.locator("#size")).to_be_visible()
+    page.locator("#size").click()
+    page.locator("#preferences button[data-view=pure]").click()
+    page.locator("#preferences button[aria-label=关闭]").click()
+    expect(page.locator("#content .read-cell[data-display=source]").filter(has_text="原生本地文本第一段。")).to_be_visible()
+    expect(page.locator("#content .read-cell[data-display=source]").filter(has_text="第二段。")).to_be_visible()
+    assert "~private" in page.url
     assert not errors, errors
     print("PASS Rust + Chromium local TXT import, ZIP, reference, draft restart, JSON, DOCX and explicit mock companion reply")
     browser.close()

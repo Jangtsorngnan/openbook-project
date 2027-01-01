@@ -68,7 +68,7 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           cargo install cargo-ndk --version 4.1.2 --locked
           bash native/tool/build_android_ipc.sh
-          gradle --stacktrace -p native/android assembleRelease assembleDebug assembleDebugAndroidTest
+          gradle --stacktrace '-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8' -p native/android assembleRelease assembleDebug assembleDebugAndroidTest
           apk=native/android/app/build/outputs/apk/release/app-release.apk
           unzip -Z1 "$apk" > /tmp/files
           for abi in arm64-v8a x86_64; do

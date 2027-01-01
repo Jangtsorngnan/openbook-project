@@ -424,7 +424,15 @@ class IpcWebRuntimeTest {
         waitFor("TXT private card") { js(w,"""[...document.querySelectorAll('#grid .book-link')]
             .some(e=>e.textContent.includes('$title'))""") == true }
         js(w,"""[...document.querySelectorAll('#grid .book-link')].find(e=>e.textContent.includes('$title')).click();true""")
+        waitFor("TXT reader loaded") { js(w,"""!document.querySelector('#reader').hidden &&
+            !!document.querySelector('#content .blk,#content .read-cell') &&
+            location.hash.includes('~private')""") == true }
+        js(w,"""document.querySelector('#size').click();
+            document.querySelector('#preferences button[data-view=pure]').click();
+            document.querySelector('#preferences button[aria-label=关闭]').click();true""")
         waitFor("TXT chapter offline") { js(w,"""!document.querySelector('#reader').hidden &&
-            document.querySelector('#content').innerText.includes('$marker') && location.hash.includes('~private')""") == true }
+            [...document.querySelectorAll('#content .read-cell[data-display=source]')]
+                .some(e=>e.getClientRects().length&&e.textContent.includes('$marker')) &&
+            location.hash.includes('~private')""") == true }
     }
 }
