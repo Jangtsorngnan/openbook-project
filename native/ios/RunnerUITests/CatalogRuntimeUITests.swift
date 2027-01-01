@@ -42,7 +42,17 @@ final class CatalogRuntimeUITests: XCTestCase {
     name.tap(); name.typeText(source)
     let address = web.textFields.matching(NSPredicate(format:"label == %@ OR identifier == %@ OR placeholderValue == %@", "源地址", "url", "GitHub 仓库或 catalog.json")).firstMatch
     XCTAssertTrue(address.waitForExistence(timeout: 15))
-    address.tap(); address.typeText(url)
+    // The software keyboard and input accessory cover the lower field. Navigate
+    // using the real WebKit keyboard accessory rather than tapping behind it.
+    let nextField = app.toolbars.buttons.matching(NSPredicate(format:"label IN %@",["Next","下一项","下一个"])).firstMatch
+    XCTAssertTrue(nextField.waitForExistence(timeout: 10) && nextField.isEnabled && nextField.isHittable)
+    nextField.tap()
+    address.typeText(url)
+    let doneTyping = app.toolbars.buttons.matching(NSPredicate(format:"label IN %@",["Done","完成"])).firstMatch
+    XCTAssertTrue(doneTyping.waitForExistence(timeout: 10) && doneTyping.isHittable)
+    doneTyping.tap()
+    let keyboardGone = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.keyboards.firstMatch)
+    XCTAssertEqual(XCTWaiter.wait(for:[keyboardGone],timeout:10),.completed)
     tap(web,"订阅"); confirm(app); confirm(app)
     let selected = web.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@ OR value CONTAINS %@",source,source)).firstMatch
     XCTAssertTrue(selected.waitForExistence(timeout: 100),"New subscription not displayed")
