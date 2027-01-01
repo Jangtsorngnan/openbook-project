@@ -968,7 +968,7 @@ async function route(){
     if(current!==ticket)return;
     if(ipcLab){
       if(!nativeCatalogEnabled)shelf='local';
-      else if(initialShelf&&kind!=='read')shelf=pref('obl.shelf')==='local'?'local':'catalog';
+      else if(initialShelf&&kind!=='read')shelf=pref('obl.shelf')||(state.books.some(b=>b.local)?'local':'catalog');
     }
     admin=!!state.admin;library=state.books;
     try{favorites=JSON.parse(pref('obl.favorites')||'{}')||{}}catch{}shelfOffline=state.offline===true;

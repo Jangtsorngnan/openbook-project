@@ -1,7 +1,7 @@
 'use strict';
 
 const OpenBookOffline = (() => {
-  const available = window.isSecureContext && 'serviceWorker' in navigator;
+  const available = !window.OpenBookTransport?.native && window.isSecureContext && 'serviceWorker' in navigator;
   let worker;
   function active() {
     if (!worker) worker = navigator.serviceWorker.register('/offline-worker.js', { scope: '/' })

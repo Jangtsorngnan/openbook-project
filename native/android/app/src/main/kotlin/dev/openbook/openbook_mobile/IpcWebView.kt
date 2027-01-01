@@ -199,7 +199,7 @@ internal object IpcWebGate {
                 val catalogQuery = parts.size == 4 && parts[1] == "libraries" && validSource && parts[3] == "catalog"
                 val searchQuery = parts == listOf("api", "search")
                 val catalogCover = parts.size == 6 && parts[1] == "libraries" && validSource && parts[3] == "books" && parts[5] == "cover"
-                val catalogRead = parts == listOf("api", "libraries") || catalogQuery || searchQuery || catalogCover
+                val catalogRead = parts == listOf("api", "libraries") || parts == listOf("api", "search", "status") || catalogQuery || searchQuery || catalogCover
                 if (!basic && !(catalog && catalogRead)) return null
                 val allowed = when {
                     catalog && catalogQuery -> setOf("q", "field", "language", "page")

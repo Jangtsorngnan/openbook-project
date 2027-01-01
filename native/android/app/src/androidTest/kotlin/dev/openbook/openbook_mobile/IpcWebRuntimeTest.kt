@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.uiautomator.*
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -135,11 +136,76 @@ class IpcWebRuntimeTest {
             if(stored!==token || localStorage.getItem('obl.runtime-gate')!==token) throw Error('Web storage did not persist');return true;""")
         assertTrue(result.getBoolean("value"))
     }
+    private fun confirm() {
+        val device = UiDevice.getInstance(inst)
+        val button = device.wait(Until.findObject(By.res("android", "button1")), 30000)
+        assertNotNull("Missing native consent", button)
+        assertEquals("确认", button!!.text)
+        button.click()
+        device.waitForIdle()
+    }
+
+    // Pinned, public-domain upstream. Network failures must fail this phase,
+    // never silently turn it into a local fixture test.
+    private fun acquire(w: WebView) {
+        js(w, """document.querySelector('#advancedSearch').open=true;
+            document.querySelector('#sourcesButton').click();true""")
+        waitFor("subscription controls") {
+            js(w, """document.querySelector('#sourcesDialog').open &&
+                !document.querySelector('#publicCatalog').hasAttribute('aria-busy')""") == true
+        }
+        js(w, """document.querySelector('#sourceOptions').open=true;
+            const form=document.querySelector('#addSource');
+            form.elements.namedItem('name').value='CI public catalog';
+            form.elements.namedItem('url').value='https://raw.githubusercontent.com/Jangtsorngnan/openbook-public-library/e3a91571ed650db0f8e785836c8e8a24d3909f8a/catalog.json';
+            form.requestSubmit();true""")
+        confirm()
+        confirm()
+        waitFor("catalog cached", 100) {
+            js(w, """!document.querySelector('#publicCatalog').hasAttribute('aria-busy') &&
+                document.querySelector('#privateSourcePicker').selectedOptions[0].text.includes('CI public catalog')""") == true
+        }
+        js(w, """document.querySelector('#closeSources').click();
+            document.querySelector('#shelves [data-shelf=catalog]').click();true""")
+        waitFor("choose source") {
+            js(w, """!document.querySelector('#publicCatalog').hasAttribute('aria-busy') &&
+                [...document.querySelector('#sourcePicker').options].some(o=>o.text.includes('CI public catalog'))""") == true
+        }
+        js(w, """(()=>{const picker=document.querySelector('#sourcePicker');
+            picker.value=[...picker.options].find(o=>o.text.includes('CI public catalog')).value;
+            picker.dispatchEvent(new Event('change'));return true})()""")
+        waitFor("pinned public book") {
+            js(w, """!!document.querySelector('#catalogBooks button[aria-label="克苏鲁的呼唤 · 获取"]') &&
+                !document.querySelector('#publicCatalog').hasAttribute('aria-busy')""") == true
+        }
+        js(w, """document.querySelector('#catalogBooks button[aria-label="克苏鲁的呼唤 · 获取"]').click();true""")
+        confirm()
+        waitFor("download persisted", 320) {
+            js(w, """!!document.querySelector('#catalogBooks button[aria-label="克苏鲁的呼唤 · 阅读"]') &&
+                !document.querySelector('#publicCatalog').hasAttribute('aria-busy')""") == true
+        }
+        js(w, """document.querySelector('#shelves [data-shelf=local]').click();true""")
+    }
+
+    private fun readDownloaded(w: WebView) {
+        js(w, """document.querySelector('#shelves [data-shelf=local]').click();true""")
+        waitFor("download in private shelf") {
+            js(w, """[...document.querySelectorAll('#grid .book-link')].some(e=>e.textContent.includes('克苏鲁的呼唤'))""") == true
+        }
+        js(w, """[...document.querySelectorAll('#grid .book-link')].find(e=>e.textContent.includes('克苏鲁的呼唤')).click();true""")
+        waitFor("real offline book") {
+            js(w, """!document.querySelector('#reader').hidden &&
+                document.querySelector('#content').innerText.includes('克苏鲁') &&
+                location.hash.includes('~private')""") == true
+        }
+    }
+
     @Test fun firstLaunchWritesStorage() {
         fixture()
         val a=launch()
         val w=web(a)
         ready(w)
+        acquire(w)
         readFixture(w)
         storage(w, true)
         assertIsolation(w)
@@ -150,7 +216,7 @@ class IpcWebRuntimeTest {
         val w=web(launch())
         ready(w)
         storage(w, false)
-        readFixture(w)
+        readDownloaded(w)
         assertIsolation(w)
     }
 }

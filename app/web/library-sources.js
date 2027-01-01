@@ -211,7 +211,7 @@
     mutate('正在获取目录…',async()=>{
       const selected=await loadSources(preferred);
       if(!visible)return;
-      if(selected&&!selected.cached)await refresh();
+      if(selected&&!selected.cached&&!ipcLab)await refresh();
       else await drawCatalog();
     });
   }

@@ -5,6 +5,10 @@ plugins {
 android {
     namespace = "dev.openbook.openbook_mobile"
     compileSdk = 35
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
     ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "dev.openbook.openbook_mobile.nativepreview"
@@ -23,4 +27,5 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }

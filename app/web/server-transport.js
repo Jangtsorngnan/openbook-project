@@ -72,6 +72,7 @@
     } finally { removeAbort(); if (id !== undefined) androidPending.delete(id); }
   }
   window.OpenBookTransport = Object.freeze({
+    native: isIOS || isAndroid,
     request: (path, options) => (isIOS || isAndroid) ? nativeRequest(path, options) : fetch(path, options)
   });
 })();
